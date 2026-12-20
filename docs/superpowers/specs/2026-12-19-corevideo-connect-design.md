@@ -1,0 +1,315 @@
+# CoreVideo Connect: production intercom for web, iPhone, Mac and Windows
+
+Status: draft for owner approval, 2026-12-19. Decisions marked **(owner)** were made by the owner in
+conversation on 2026-12-19; decisions marked **(call)** were made by the designer and can be overruled.
+
+## 1. Why
+
+Unity Intercom is the software intercom most small and mid-size productions use: phones and computers
+replace beltpacks and keypanels over IP. It has real gaps:
+
+- **Server is Mac-only** and capped (58 or 63 users depending on which page you read; "each Mac server
+  computer will have limits").
+- **No browser client.** A guest or remote talent cannot join from a link.
+- **No published latency or codec.** Independent reports: about 100 ms on a good LAN, plus about 200 ms
+  Australia to a US cloud server.
+- **Everything is an add-on.** $659.99 base (3 users, 1 group, 1 feed), then users, I/O ($259.99), tally
+  ($659.99), channels ($789.99), feeds ($529.99), encryption via Pro ($599.99/year), Connect server
+  linking ($659.99 per Mac). Cloud Standard is unencrypted.
+- **Six channels on screen at a time**, a holdover from hardware panels.
+- No public API; tally needs extra hardware for anything but ATEM.
+
+CoreVideo already has the pieces a production intercom needs around it: CoreVideo Pro (program audio,
+tally), the CoreVideo platform (one account, organisations, seats; spec `2026-12-19-corevideo-platform-design.md`
+in the Pro repo), tally.corevideo.io, remote.corevideo.io, and ZComms (push-to-talk, latch, sidetone,
+speexdsp echo cancellation, channel isolation proven live, and the chirp-probe end-to-end detector).
+Connect is the intercom in that ecosystem and a standalone Unity replacement.
+
+## 2. Goals, non-goals, anti-goals
+
+**Customers (owner): all equally** — CVP show crews, broadcast and event crews, remote talent and guests.
+
+Goals:
+
+1. Full-duplex party-line intercom with talk/listen keys, latch and momentary, on **web, iPhone, Mac and
+   Windows (owner)**.
+2. First customer release includes **(owner)**: party lines, private calls, IFB with ducking, program
+   feeds with per-feed volume, tally (CVP, ATEM, vMix, OBS), and hardware bridging (4-wire, 2-wire via
+   an interface, Dante, audio interfaces).
+3. **Hosted cloud plus a local box (owner)** on Windows or Mac running the same server code, for shows
+   with poor or no internet. **The box links to the cloud (owner)** so venue crew and remote people share
+   party lines, and keeps working when the internet drops.
+4. **Measured, published latency (call).** Targets, mouth to ear, p95: LAN 50 ms; same-region internet
+   120 ms; further = network round trip / 2 + 60 ms. Measured automatically with the ZComms chirp probe.
+   (The owner was shown "under 40 ms LAN" earlier; server mixing adds a hop and a jitter buffer, so 50 ms
+   is the honest target. 40 ms remains the stretch goal for wired clients in low-latency mode.)
+   **The gate applies to wired native clients (call).** Browser and iPhone-on-Wi-Fi are measured and
+   published per client type, with their own numbers, and are not release gates. Phase 0 opens with a
+   latency spike that measures the full budget before the mixer design is locked.
+5. Encryption always on, every tier **(call)**.
+6. All of a user's channels visible at once, no group paging **(call)**.
+7. **Per seat, every feature included (owner)**: subscription per concurrent user plus a weekly event
+   pass; the local box and box-to-cloud linking are included.
+8. One CoreVideo account: sign-in, organisations and seats come from the platform.
+
+Non-goals (first release) **(call)**: Android; Apple Watch; our own beltpack hardware; Stream Deck and
+Bluetooth PTT buttons; GPIO; Linux as a product platform (Linux only as the cloud server host, as CI
+runners are today); video.
+
+Anti-goals — a release that does any of these has failed even if it works:
+
+- **Someone hears a channel they are not assigned to**, or a private call leaks. Zero tolerance, gated
+  like CVP outputs.
+- **Audio drops because of a licence, platform or Stripe problem.** Never on air: enforcement only at join.
+- Latency we have not measured, or a number on the website we cannot reproduce.
+- An operator has to type IP addresses or open ports for a normal cloud show.
+
+## 3. Owner decisions (2026-12-19)
+
+| Topic | Decision |
+|---|---|
+| Customers | All equally: CVP crews, broadcast/event crews, remote talent/guests |
+| Hosting | Cloud plus a local box (Windows/Mac), same server code |
+| Box and cloud | Linked: chosen channels trunk to the cloud; box keeps working offline |
+| Desktop/mobile clients | Native, on one shared core: SwiftUI for iPhone + Mac, WinUI for Windows |
+| First release scope | Party lines + private calls + IFB + program feeds + tally + hardware bridging |
+| Pricing | Per seat (concurrent user), every feature included, plus weekly event pass |
+| Audio path | Server mixes: one personal mix per listener |
+| Offline joins | The box admits new joins with no internet: cached crew list, box-signed join tokens, local guest links |
+| Box-cloud link scope | Everything crosses: party lines, private calls, IFB, feeds, tally, one roster; box runs the show while linked; LAN clients fail over to the cloud if the box dies |
+| Event pass | Standalone (no subscription) or top-up for subscribers; expiry mid-show cuts nobody off |
+| Dante | Customer's Dante Virtual Soundcard or Dante interface, seen as an ordinary audio device; native Dante SDK later if customers ask |
+
+## 4. Approaches considered
+
+**Audio path (owner picked A):**
+
+- **A. Server mixes.** Each talker sends one stream; the server builds a mix-minus per listener and sends
+  one stream back. Bandwidth is 1 up + 1 down whatever the number of talkers. IFB ducking, feeds, hardware
+  ports and the cloud trunk are just more mixer inputs and outputs. Costs server CPU (about 100 Opus
+  encodes per 10 ms per show, fine on one box). This is how hardware matrices work.
+- B. Forward streams (SFU, e.g. LiveKit), clients mix. Cheaper server, off the shelf; bandwidth grows with
+  talkers, every client reimplements ducking and feeds, and bridging still needs a server mixer.
+- C. Hybrid of A and B. Two audio paths to build and keep identical. Rejected.
+
+**Clients (owner picked native on a shared core):** rejected a web app in a Tauri/Electron shell (browser
+audio limits: latency, device routing, global PTT hotkeys) and Flutter/React Native (every audio feature
+needs a native plugin per platform anyway).
+
+**Hosting (owner picked cloud + box):** rejected cloud only (loses offline venue shows) and local only
+(remote talent needs port forwarding).
+
+## 5. Architecture
+
+```
+                    manage.corevideo.io (platform: people, orgs, seats, shows, JWKS)
+                                   |  tokens verified locally
+   connect.corevideo.io (Worker: show config, mixer allocation, web app)
+                                   |
+             +---------------------+----------------------+
+             |                                            |
+   Cloud mixer node (AWS, per region)            Local box (Windows/Mac, venue LAN)
+   connect-server, many shows per node           connect-server, one show at a time
+     ^      ^        ^                             ^      ^          ^
+   web   iPhone  Mac/Windows                     clients  audio ports  trunk --> cloud node
+                                                          (ASIO/WASAPI/CoreAudio, Dante DVS)
+```
+
+**One server binary, `connect-server` (call: Rust, tokio).** The same crate runs as the cloud mixer
+(Linux container) and inside the local box app (Windows service with tray UI; macOS launchd agent with
+menu-bar UI). Rust because the mixer is hard real time (no GC pauses) and the same audio code is reused
+in the native client core.
+
+**Transport: WebRTC everywhere (call).** Browsers require it; it gives DTLS-SRTP encryption, ICE/NAT
+traversal and Opus for free. The server uses **str0m** (sans-IO Rust WebRTC), so the mixer owns its
+clock and threads. Native clients use the same crate in the shared core. TURN over TCP/TLS 443 is the
+fallback for locked-down networks (cloud only; coturn alongside each node, call).
+
+**Control: one WebSocket per client to its mixer node** (versioned JSON messages, schema in
+`protocol/`). Carries join, key state, private-call signalling, IFB, levels, tally, roster and
+config changes. Key state also travels in-band so the mixer reacts within one tick.
+
+**Shows (call).** A Connect show **is** the platform's Show record (same id, org, slug, crew
+allow-list). Connect adds its config (channels, roles, feeds, ports, tally bindings) keyed by the
+platform show id. That is what makes "Pro attached to the same show = tally with nothing typed" work.
+
+**Show allocation (call).** `connect.corevideo.io` (Cloudflare Worker + D1, matching the platform's
+build approach) holds Connect show config and assigns each live show to one cloud mixer node in the
+region the show owner chose. A cloud-only show lives on exactly one node; clients get the node URL and a
+short-lived join token from the Worker. A linked show runs on a box and one cloud node (section 9).
+
+**Cloud hosting (call): AWS EC2 in us-east-1 first**, more regions as customers need them. Cloudflare
+Workers cannot run a UDP real-time mixer; the platform's control plane stays on Cloudflare. Production
+deploys need the owner's yes, as for the platform.
+
+## 6. Audio
+
+- **Codec (call):** Opus 48 kHz. Uplink mono voice, 10 ms frames, ~32 kbit/s, in-band FEC on, DTX off.
+  Downlink stereo personal mix, 10 ms frames, ~64 kbit/s (stereo so feeds and channels can be panned, as
+  Unity pans feeds L/R).
+- **Mixer tick:** 10 ms. Per tick: decode active inputs (keyed talkers, feeds, hardware ports, trunk),
+  then for each listener sum the channels they listen to, minus their own voice, apply per-channel and
+  per-feed gain, pan, priority ducking and IFB ducking, limit, encode. Listeners whose mix would be
+  identical (same listen set, no own voice in it, same gains) share one encoder.
+- **Talk gating:** a client sends audio only while a talk key is down or latched (track muted otherwise),
+  and the mixer also ignores input from anyone not keyed on a channel. Two independent gates protect the
+  "never hear what you shouldn't" anti-goal.
+- **Jitter buffers:** adaptive, server side 10-30 ms per input, client side 20-60 ms; low-latency mode
+  for wired LAN clients pins both to the minimum.
+- **Echo, noise, gain:** browsers use their built-in processing. iPhone and Mac use Apple voice
+  processing I/O. Windows uses WebRTC APM (AEC3, noise suppression, AGC) via the
+  `webrtc-audio-processing` crate (call: replaces ZComms speexdsp, which measured 40.6 dB ERLE but is
+  weaker on double talk). Sidetone is local, never round-tripped.
+- **Hardware ports** (local box only) are mixer members like users: a 4-wire port has an input (talks
+  into its channels) and an output (its own mix-minus). 2-wire party lines connect through an external
+  2-wire/4-wire interface (e.g. Studio Technologies 545DR) and appear as 4-wire ports with a return trim.
+  **Dante (owner):** through the customer's Dante Virtual Soundcard or a Dante audio interface, which
+  appears as an ordinary ASIO/WASAPI/CoreAudio device. No Audinate SDK in the first release.
+
+## 7. What users can do
+
+Model (stored per show in the Connect Worker):
+
+- **Channel** (party line): name, colour, number. Up to 128 per show.
+- **Member**: a person, guest, hardware port or trunk. Per channel: talk, listen, both; default
+  listen level; pan; priority listen.
+- **Roles (call):** templates of channel assignments (Producer, TD, Camera, Talent, A1, Stage). The
+  platform's crew role (`td`, `a1`, `producer`, ...) picks the default template at join.
+- **Private call:** member to member, off the party lines; ring, answer, hang up.
+- **IFB:** a feed path into a talent member's ear. An IFB key on a producer's panel talks into that
+  talent's ear and ducks their program feed by a set amount (default 12 dB, call).
+- **Program feeds:** listen-only sources (show audio, mix-minus, a director's return). Sources: a desktop
+  client or the local box publishing an audio input as a feed (first release); CVP publishing program
+  audio directly (later, own spec). Up to 64 per show; per-listener volume and pan.
+- **Tally:** members are bound to a source (camera or input). States: program (red), preview (green),
+  none. Sources: **CVP via tally.corevideo.io** (cloud side, no LAN needed; signed-in Pro attached to the
+  same show = tally with nothing typed, matching the platform ruling); **ATEM, vMix, OBS** over the LAN
+  through the local box, or through any signed-in Mac/Windows client that turns on "tally bridge"
+  (call), which relays to the show's mixer. iPhone: full-screen colour edge, optional torch flash on program.
+- **Panel layout:** all assigned channels at once, each a strip with talk and listen keys, level, and
+  activity light; private calls, IFB keys and feeds in their own rows. Visual design is done with the
+  owner per client, using mockups, before each client is built.
+- **Admin page** (web, org admins): channels, roles, members, feeds, hardware ports, trunked channels,
+  tally bindings, guest links. Org, people and seats stay in manage.corevideo.io.
+
+## 8. Clients
+
+- **Shared native core, `connect-core` (call: Rust).** Network (str0m, WebSocket), Opus, jitter buffer,
+  local sidetone and mix of key tones, state machine, reconnect. Bound to Swift with UniFFI and to C#
+  through a C ABI. Platform code owns audio devices, AEC, UI, hotkeys and OS integration.
+- **Web (call: TypeScript + React + Vite, served by the Connect Worker).** Join from a link; guests need
+  no account. Browser WebRTC.
+- **iPhone (SwiftUI, iOS 17+, call).** Background audio mode keeps a live session running with the
+  screen off; AirPods and wired headsets; page notifications (APNs) when the app is not running; tally
+  edge and torch.
+- **Distribution (call):** iPhone through the App Store; Mac app and Mac box as a notarized direct
+  download (the App Store sandbox blocks global hotkeys and the background box); Windows app and box as
+  a signed installer, like CVP.
+- **Mac (SwiftUI, macOS 14+, call; mostly shared with iPhone).** Menu-bar presence, global PTT hotkeys,
+  separate input/output device choice, float-on-top mini panel, tally bridge.
+- **Windows (WinUI 3, Windows 10 22H2+, call; matches CVP).** Global PTT hotkeys that work while CVP or
+  OBS has focus, WASAPI device choice, tray presence, mini panel, tally bridge.
+
+## 9. Local box and the cloud link
+
+- The box is the same server packaged as an app on Windows or Mac, with a tray/menu-bar UI for status,
+  audio ports and the cloud link. Clients on the LAN find it by mDNS and by the show's join link (the
+  Worker hands out both the box and cloud addresses; clients prefer the box when reachable).
+- The box signs in to the platform as a machine (product `connect-box`, no seat taken, venue lease 14
+  days) so it works offline for two weeks, and caches the show config, crew list and platform public keys.
+
+**Offline joins (owner: the box admits).** With no internet the box still lets new people in:
+
+- **Crew:** the box caches the show's crew allow-list and each member's device public key from their
+  last online sign-in. A known device proves possession of its key to the box; the box issues a
+  short-lived join token signed with its own machine key. Mixers accept box-signed tokens only for shows
+  assigned to that box.
+- **Guests:** the box admin can create local guest links (QR code on the box UI) valid only on that box
+  and only for that show, with expiry and max uses.
+- **Revocation offline:** removing someone in the box UI disconnects them and blocks rejoin at once.
+  Online revocations are pulled when the box reconnects. A person removed in manage.corevideo.io while
+  the box is offline can still join that box until it reconnects or its 14-day lease ends (accepted
+  risk, call; the box UI shows when it last synced).
+- Security-critical: built subagent-driven with an adversarial reviewer, as for platform tokens.
+
+**The link (owner: everything crosses).** A linked show behaves as one system:
+
+- **While linked, the box runs the show** (authoritative config, roster, and mixing for venue members)
+  and the cloud node hosts remote members. The nodes exchange per-channel audio for every party line in
+  use on both sides (each side sends only its own talkers, so loops are impossible), private-call audio
+  and signalling, IFB audio and duck commands, program feeds requested by the other side, tally state,
+  and roster presence. One WebRTC connection carries the audio tracks; a control WebSocket carries the
+  rest. Cross-site audio adds one hop of latency.
+- **Internet drops:** venue members carry on untouched; remote members carry on among themselves on the
+  cloud node with the last config. Each side shows the other's members as offline and a "link down"
+  banner. On reconnect, audio resumes within one second.
+- **Config edits while split (call):** the box wins. Edits made in the cloud while the link is down are
+  held as pending and shown to the admin, who applies or drops them on reconnect. No silent merge.
+- **Box dies (owner: fail over):** LAN clients that have internet reconnect to the cloud node for the
+  same show within a few seconds, channels intact. When the box returns, clients move back at the next
+  idle moment (no key held), never mid-talk.
+- **Hardware ports and LAN-only tally** live on the box and go silent if the box dies; the clients and
+  admin page say so.
+
+## 10. Accounts, seats and licensing
+
+- Sign-in is the CoreVideo platform's (Google, Microsoft). Connect is a new platform product, `connect`,
+  with a seat pool like Pro and Edge.
+- **A seat = one person connected to a live show (owner: per concurrent user).** The same person on
+  phone and Mac at once is one seat (call). A join that fails holds nothing. Guests on a link use one of
+  the show owner's seats. Hardware ports and the box-cloud link use none (call).
+- **Counting (call):** the mixer counts and reports seats to the platform. This is a new kind of seat
+  pool beside the platform's machine leases (a concurrent count reported by a service), built in the
+  platform repo during Connect phase 6 with a short platform-spec addendum. A box counts offline joins
+  locally and reports them on reconnect; offline it admits up to the seat count in its last-synced lease.
+- **Event pass (owner):** 7 days from purchase, through Stripe. **Standalone or top-up (owner):** an
+  organisation with no subscription can buy one for a one-off event, and a subscriber can add pass seats
+  for a big show. When a pass expires mid-show nobody is disconnected; they cannot rejoin. A box lease
+  carries the pass end date, so offline joins stop at the same moment.
+- **Never on air (call, follows the platform):** seats are checked only when someone joins. A lapsed
+  subscription or lowered seat count never disconnects a connected member.
+
+## 11. Security
+
+- WebRTC DTLS-SRTP on every media path; WSS on control; no unencrypted mode exists.
+- Join tokens are short-lived, signed, show-scoped; the mixer verifies them locally with the platform
+  JWKS. Guest links have expiry and max uses, and the admin can revoke them.
+- Channel access is enforced in the mixer from show config, never from client claims.
+- Tenant isolation: every record carries `org_id`; a node never mixes across shows.
+- Phase-end security review by fresh reviewers, as in the platform spec section 12.1.
+
+## 12. Proof and release gate
+
+- **Channel isolation tests (zero tolerance):** for every channel and private call, a chirp probe keyed
+  in one member is detected only at members assigned to listen. Runs in CI against an in-process mixer
+  and live against a cloud node and a box before each release.
+- **Latency:** chirp-probe mouth-to-ear measurement (ZComms `tools/tap-detect`, ported) for each client
+  type on LAN and same-region internet; p95 must meet section 2 goal 4. Numbers published only from
+  these runs.
+- **Soak:** 100 members, 32 channels, 8 feeds, 4 hours, no dropouts or drift; claims bounded by the run.
+- **Network faults:** loss/jitter injection (5% loss, 40 ms jitter) stays intelligible; internet drop on
+  the box leaves local channels unaffected.
+
+## 13. Phases
+
+Each phase lands on `main` in a few PRs, each merged before the next (merge as we go). Execution per
+task follows the platform spec section 12.1 table.
+
+| Phase | Delivers | Done when |
+|---|---|---|
+| 0 | Latency spike (full budget measured, browser and native), repo, protocol, `connect-server` mixer (party lines, private calls), web client, Connect Worker, platform sign-in and guest links, CI isolation and latency harness | Two browsers talk on two channels with isolation proven and latency measured on one cloud node |
+| 1 | Feeds, IFB, tally (CVP via tally service), admin page, roles | A CVP show's producer IFBs talent while tally shows on air |
+| 2 | `connect-core` + iPhone | iPhone member with headset meets latency target, keeps working with the screen off |
+| 3 | Mac | Global PTT hotkey, device choice, tally bridge (ATEM/vMix/OBS) |
+| 4 | Windows | Same as Mac, PTT works while CVP has focus |
+| 5 | Local box (Windows, Mac), hardware ports, offline joins, cloud link (everything crosses), failover | Venue show with a 4-wire port and Dante, linked to a remote producer who IFBs venue talent; survives an internet pull (new crew still join) and a box kill (clients fail over) |
+| 6 | Seats, event pass, Stripe, security review, website, first customer release | Section 12 gates pass on all clients |
+
+Owner steps: Apple developer account and App Store listing, Microsoft Store/signing, AWS account and
+region, `connect.corevideo.io` DNS, each production deploy, and the visual design of each client.
+
+## 14. Left to the builder
+
+Message schema details; jitter-buffer algorithm; Opus encoder settings beyond those above; how mixer
+threads are laid out; node sizing; TURN deployment details; crate choices other than those named;
+test-tool porting; exact Worker/D1 schema; error copy (reviewed with the owner at design time).
