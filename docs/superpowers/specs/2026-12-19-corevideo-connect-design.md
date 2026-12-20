@@ -70,7 +70,7 @@ Anti-goals — a release that does any of these has failed even if it works:
 |---|---|
 | Customers | All equally: CVP crews, broadcast/event crews, remote talent/guests |
 | Hosting | Cloud plus a local box (Windows/Mac), same server code |
-| Box and cloud | Linked: chosen channels trunk to the cloud; box keeps working offline |
+| Box and cloud | Linked to the cloud so venue and remote people share the show; box keeps working offline |
 | Desktop/mobile clients | Native, on one shared core: SwiftUI for iPhone + Mac, WinUI for Windows |
 | First release scope | Party lines + private calls + IFB + program feeds + tally + hardware bridging |
 | Pricing | Per seat (concurrent user), every feature included, plus weekly event pass |
@@ -86,7 +86,7 @@ Anti-goals — a release that does any of these has failed even if it works:
 
 - **A. Server mixes.** Each talker sends one stream; the server builds a mix-minus per listener and sends
   one stream back. Bandwidth is 1 up + 1 down whatever the number of talkers. IFB ducking, feeds, hardware
-  ports and the cloud trunk are just more mixer inputs and outputs. Costs server CPU (about 100 Opus
+  ports and the box-cloud link are just more mixer inputs and outputs. Costs server CPU (about 100 Opus
   encodes per 10 ms per show, fine on one box). This is how hardware matrices work.
 - B. Forward streams (SFU, e.g. LiveKit), clients mix. Cheaper server, off the shelf; bandwidth grows with
   talkers, every client reimplements ducking and feeds, and bridging still needs a server mixer.
@@ -147,7 +147,7 @@ deploys need the owner's yes, as for the platform.
 - **Codec (call):** Opus 48 kHz. Uplink mono voice, 10 ms frames, ~32 kbit/s, in-band FEC on, DTX off.
   Downlink stereo personal mix, 10 ms frames, ~64 kbit/s (stereo so feeds and channels can be panned, as
   Unity pans feeds L/R).
-- **Mixer tick:** 10 ms. Per tick: decode active inputs (keyed talkers, feeds, hardware ports, trunk),
+- **Mixer tick:** 10 ms. Per tick: decode active inputs (keyed talkers, feeds, hardware ports, the cloud link),
   then for each listener sum the channels they listen to, minus their own voice, apply per-channel and
   per-feed gain, pan, priority ducking and IFB ducking, limit, encode. Listeners whose mix would be
   identical (same listen set, no own voice in it, same gains) share one encoder.
@@ -171,7 +171,7 @@ deploys need the owner's yes, as for the platform.
 Model (stored per show in the Connect Worker):
 
 - **Channel** (party line): name, colour, number. Up to 128 per show.
-- **Member**: a person, guest, hardware port or trunk. Per channel: talk, listen, both; default
+- **Member**: a person, guest, hardware port or the cloud link. Per channel: talk, listen, both; default
   listen level; pan; priority listen.
 - **Roles (call):** templates of channel assignments (Producer, TD, Camera, Talent, A1, Stage). The
   platform's crew role (`td`, `a1`, `producer`, ...) picks the default template at join.
@@ -189,7 +189,7 @@ Model (stored per show in the Connect Worker):
 - **Panel layout:** all assigned channels at once, each a strip with talk and listen keys, level, and
   activity light; private calls, IFB keys and feeds in their own rows. Visual design is done with the
   owner per client, using mockups, before each client is built.
-- **Admin page** (web, org admins): channels, roles, members, feeds, hardware ports, trunked channels,
+- **Admin page** (web, org admins): channels, roles, members, feeds, hardware ports, cloud link,
   tally bindings, guest links. Org, people and seats stay in manage.corevideo.io.
 
 ## 8. Clients
