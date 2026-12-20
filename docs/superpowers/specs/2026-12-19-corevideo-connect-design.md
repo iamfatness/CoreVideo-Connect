@@ -1,6 +1,6 @@
 # CoreVideo Connect: production intercom for web, iPhone, Mac and Windows
 
-Status: draft for owner approval, 2026-12-19. Decisions marked **(owner)** were made by the owner in
+Status: **approved by the owner 2026-12-19**. Decisions marked **(owner)** were made by the owner in
 conversation on 2026-12-19; decisions marked **(call)** were made by the designer and can be overruled.
 
 ## 1. Why
