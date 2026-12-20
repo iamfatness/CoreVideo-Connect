@@ -111,7 +111,7 @@ needs a native plugin per platform anyway).
    Cloud mixer node (AWS, per region)            Local box (Windows/Mac, venue LAN)
    connect-server, many shows per node           connect-server, one show at a time
      ^      ^        ^                             ^      ^          ^
-   web   iPhone  Mac/Windows                     clients  audio ports  trunk --> cloud node
+   web   iPhone  Mac/Windows                     clients  audio ports   link --> cloud node
                                                           (ASIO/WASAPI/CoreAudio, Dante DVS)
 ```
 
