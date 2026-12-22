@@ -2,20 +2,23 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Two browsers talk on two party lines through one cloud mixer node, with channel isolation
-proven by chirp probe and latency measured and published.
+**Goal:** Two browsers talk on two party lines through a cloud mixer node, with channel isolation
+proven by chirp probe and latency measured and published; cloud nodes are placed, started, launched and
+stopped by a capacity manager, with node capacity measured on the real instance.
 
 **Architecture:** A Rust workspace holds the protocol types, a pure mixer (no I/O, fully unit-tested),
 token verification, and `connect-server` (str0m WebRTC + Opus on one media thread, tokio for WebSocket
 control). A Cloudflare Worker (`services/connect`) stores show config in D1, mints short-lived ES256 join
-tokens, and serves the React web client. A headless Rust test client drives end-to-end isolation and
-latency tests in CI; Playwright does the same through real browsers.
+tokens, and serves the React web client. A per-region allocator (Durable Object) in the same Worker
+places shows on nodes by capacity and drives AWS EC2 start/stop/launch through a narrow `Cloud`
+interface. A headless Rust test client drives end-to-end isolation and latency tests in CI; Playwright
+does the same through real browsers.
 
 **Tech Stack:** Rust stable (tokio, str0m, opus/audiopus, p256, serde, ts-rs, rayon, proptest),
 TypeScript (Cloudflare Workers + D1, wrangler 4.176.0, vitest), React + Vite, Playwright, GitHub Actions.
 
 **Spec:** `docs/superpowers/specs/2026-12-19-corevideo-connect-design.md` (approved 2026-12-19). Phase 0
-row of section 13. Platform token contract: `D:\dev\cvp-platform-core\services\platform\src\verify\`
+row of section 13; cloud capacity is spec section 5 "Cloud capacity" (amended 2026-12-22). Platform token contract: `D:\dev\cvp-platform-core\services\platform\src\verify\`
 (platform spec section 7.3).
 
 ## Global Constraints
@@ -36,6 +39,11 @@ row of section 13. Platform token contract: `D:\dev\cvp-platform-core\services\p
 - Merge as we go: each PR branches from fresh `main` and merges before the next starts. Never stack.
 - Visual design of the web panel is approved by the owner on mockups before the UI is built (spec 7).
 - Production deploys, DNS and AWS changes need the owner's explicit yes.
+- **Never on air:** nothing stops a node that has sessions. Stopping needs both the allocator's view
+  (no live show) and the node's own drain answer (zero sessions). Live shows are never moved.
+- Capacity numbers: place against 70% of measured node capacity, refuse joins above 100%; maximum node
+  count default 10; one stopped spare per region; show start lead 5 min; idle grace 15 min; extra
+  stopped nodes terminated after 24 h; node reports every 10 s, unhealthy after 3 missed.
 - Commit attribution: end commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## Dependencies outside this repo
@@ -60,6 +68,9 @@ row of section 13. Platform token contract: `D:\dev\cvp-platform-core\services\p
    so, and talk keys are disabled. Test in Task 10.
 5. **A burst of lost or late packets.** Loss concealment, no clicks, and the jitter buffer never grows
    past its cap. Test in Task 6.
+6. **Someone joins while their node is draining.** The node refuses with `Draining`, the client goes
+   back to the Worker and is placed on another node; the drain never completes with that person on it.
+   Tests in Tasks 6, 12 and 10.
 
 ## File structure
 
@@ -73,12 +84,15 @@ crates/connect-testclient/      headless WebRTC client for e2e tests
 crates/chirp/                   probe signal + matched-filter detector (lib + CLI), port of ZComms
 services/connect/               Cloudflare Worker: D1, join, guest links, admin, JWKS, serves web/dist
 services/connect/src/platform-verify/   vendored copy of cvp-platform-core services/platform/src/verify/
+services/connect/src/alloc/     capacity manager: allocator Durable Object, Cloud (AWS) and Dns interfaces, cron
+infra/aws/                      scoped IAM policy, launch template notes, node image build
 web/                            React + Vite client
 tests/e2e-browser/              Playwright isolation + latency
 tests/fixtures/                 test keypairs + signed token vectors shared by Rust and TS
 infra/node/                     Dockerfile, Caddyfile, coturn config, runbook
 spikes/latency/                 throwaway spike (Task 1), report kept in docs/spikes/
 docs/latency.md                 published numbers (only from measured runs)
+docs/capacity.md                measured node capacity per instance type
 CLAUDE.md, README.md
 .github/workflows/ci.yml
 ```
@@ -119,7 +133,7 @@ pub struct ChannelView { pub channel: Channel, pub talk: bool, pub listen: bool,
 pub struct ShowView { pub name: String, pub channels: Vec<ChannelView> }
 pub struct RosterEntry { pub session: SessionId, pub member: MemberId, pub name: String }
 pub enum CallState { Ringing, Active, Ended { reason: String } }
-pub enum ErrorCode { BadVersion, BadToken, NotAMember, ShowFull, NotPermitted, Internal }
+pub enum ErrorCode { BadVersion, BadToken, NotAMember, ShowFull, NotPermitted, Draining, Internal }
 pub enum ServerMsg {
   Welcome { session: SessionId, member: MemberId, sdp_answer: String, show: ShowView },
   Config { show: ShowView },
@@ -137,6 +151,13 @@ pub fn validate(cfg: &ShowConfig) -> Result<(), ConfigError>; // ids unique, cha
 `iss = "https://connect.corevideo.io"`, `aud = "connect-node"`, `sub` (MemberId), `show`, `org`,
 `name`, `iat`, `exp = iat + 120`, `jti` (128-bit random, base64url). Single use per node.
 
+**Node ↔ Worker (capacity manager).** Node identity: env `CONNECT_NODE_ID`, secret from bootstrap
+(Task 12). Node → Worker every 10 s: `POST {worker}/internal/nodes/:id/report`
+`{sessions: {[show]: number}, overruns_per_min: number, cpu: number}` with `Authorization: Bearer <node secret>`.
+Worker → node: `POST https://<node>/internal/drain` → `200 {drained: true}` only with zero sessions
+(node then refuses `Hello` with `Draining`), else `409 {sessions: number}`; `POST /internal/undrain` → `200`.
+Both authenticated with the same node secret.
+
 ## Execution
 
 Per platform spec 12.1. "Most capable model" = Fable 5.1 today; the executor confirms it is still the
@@ -152,11 +173,14 @@ strongest before starting.
 | 6 Server | Subagent, concurrency | Opus | per-task Fable |
 | 7 Test client + e2e | Subagent | Opus | per-task Sonnet spec check |
 | 8 Worker | Subagent, security-critical | Opus | per-task Fable, briefed to attack |
+| 12 Capacity manager | Subagent, security-critical (AWS spend, never on air) | Opus | per-task Fable, briefed to attack |
 | 9 Panel design round | Native, impeccable skill | session | **owner** |
 | 10 Web client | Subagent with impeccable | Opus | impeccable design review + per-task Sonnet |
-| 11 Cloud node + live proof | **Native only** | session | **owner yes** for every deploy |
+| 11 Cloud nodes, capacity + live proof | **Native only** | session | **owner yes** for every deploy and AWS change |
 
-PRs: (A) Tasks 2-3, (B) Task 4, (C) Task 5, (D) Tasks 6-7, (E) Task 8, (F) Task 10, (G) Task 11. Task 1
+Run order is the table order: Task 12 runs after Task 8 and before Task 9 (numbered 12 because it was
+added 2026-12-22). PRs: (A) Tasks 2-3, (B) Task 4, (C) Task 5, (D) Tasks 6-7, (E) Task 8, (F) Task 12,
+(G) Task 10, (H) Task 11. Task 1
 is a spike branch that is never merged; only its report is committed (in PR A). Whole-branch review on
 the most capable model before each merge.
 
@@ -373,7 +397,7 @@ assert_eq!(heard, reference_hears(&state, l, t), "talker {t} listener {l}");
 ### Task 6: connect-server
 
 **Files:**
-- Create: `crates/connect-server/src/{main.rs,config.rs,control.rs,session.rs,media/mod.rs,media/jitter.rs,media/codec.rs,media/rtc.rs,showsource.rs}`
+- Create: `crates/connect-server/src/{main.rs,config.rs,control.rs,session.rs,nodeagent.rs,media/mod.rs,media/jitter.rs,media/codec.rs,media/rtc.rs,showsource.rs}`
 - Test: `crates/connect-server/tests/{jitter.rs,control.rs}`, unit tests in `media/jitter.rs`
 
 **Interfaces:**
@@ -385,7 +409,10 @@ assert_eq!(heard, reference_hears(&state, l, t), "talker {t} listener {l}");
   - `pub struct ServerConfig { http_addr: SocketAddr, udp_addr: SocketAddr, public_ip: IpAddr, worker_url: Url, node_secret: String, jwks_url: Url, iss: String }`
     from env `CONNECT_HTTP_ADDR` (default `127.0.0.1:8080`), `CONNECT_UDP_ADDR` (default `0.0.0.0:40000`),
     `CONNECT_PUBLIC_IP`, `CONNECT_WORKER_URL`, `CONNECT_NODE_SECRET`, `CONNECT_JWKS_URL`,
-    `CONNECT_ISS` (default `https://connect.corevideo.io`).
+    `CONNECT_ISS` (default `https://connect.corevideo.io`), plus `node_id: Option<String>` from
+    `CONNECT_NODE_ID` (unset = local dev/test: no reports, drain endpoints disabled).
+  - `crates/connect-server/src/nodeagent.rs`: the report loop and `/internal/drain`, `/internal/undrain`
+    (contract in Shared interfaces, "Node ↔ Worker").
   - `pub async fn run(cfg: ServerConfig, shows: Arc<dyn ShowSource>, verifier: Verifier, shutdown: CancellationToken) -> Result<()>`
     and `pub async fn run_for_test(...) -> (SocketAddr /* ws */, SocketAddr /* udp */)` for Task 7.
   - WebSocket endpoint `GET /ws`; health `GET /healthz` → `200 ok`.
@@ -421,7 +448,10 @@ Design the tests pin:
   `unknown_member_rejected`; `101st_session_gets_show_full`; `welcome_carries_show_view_for_member`;
   `key_without_permission_returns_not_permitted`; `ws_close_releases_latched_key` (Review Focus 1:
   latch ch1, drop socket, other session's `Talking` for ch1 becomes empty within 500 ms);
-  `config_version_bump_applies_within_3s` (Review Focus 3); `plain_ws_refused_on_non_loopback_bind`.
+  `config_version_bump_applies_within_3s` (Review Focus 3); `plain_ws_refused_on_non_loopback_bind`;
+  `drain_refused_with_sessions_409`; `drain_ok_when_empty_then_hello_gets_draining` (Review Focus 6);
+  `undrain_accepts_hello_again`; `drain_requires_node_secret`;
+  `report_counts_sessions_per_show` (fake Worker endpoint receives `{sessions: {show: 2}}` within 11 s).
 - [ ] **Step 3: Run** `cargo test -p connect-server` — fails.
 - [ ] **Step 4: Implement** the files above.
 - [ ] **Step 5: Run** — passes; `cargo clippy` clean on all three OSes.
@@ -469,21 +499,30 @@ Design the tests pin:
 **Interfaces:**
 - Consumes: `tests/fixtures/*` (signer key and vectors), proto TS types (`web/src/protocol`).
 - Produces (HTTP):
-  - `POST /api/guest/:code` body `{name}` (1-40 chars, trimmed) → `200 {node, token}`; `404` unknown,
+  - `interface Placer { place(show: ShowId, reservation: number): Promise<Placement> }` with
+    `type Placement = {state: "ready", node: string} | {state: "starting", retry_after_s: number} | {state: "at_capacity"}`,
+    and `StaticPlacer` (always `ready` on the node URL in var `STATIC_NODE_URL`; local dev and e2e).
+    Task 12 adds the capacity placer; the join code only sees `Placer`.
+  - Both join endpoints, after auth: `Placer.place` → `ready`: `200 {node, token}`; `starting`:
+    `202 {status: "starting", retry_after_s}` (the guest link use is **not** counted until a `200`);
+    `at_capacity`: `503 {status: "at_capacity"}`.
+  - `POST /api/guest/:code` body `{name}` (1-40 chars, trimmed) → as above; `404` unknown,
     revoked or expired link; `409` max uses reached.
-  - `POST /api/join` `Authorization: Bearer <platform access token>` body `{show}` → `200 {node, token}`;
+  - `POST /api/join` `Authorization: Bearer <platform access token>` body `{show}` → as above;
     `401` bad token; `403` wrong org, show not in `shows`, or person not a member of the show.
   - `GET /.well-known/jwks.json` → Connect public keys.
   - `GET /internal/shows/:id/config` and `/version`, `Authorization: Bearer <NODE_SECRET>` → `ShowConfig` / `{version}`.
   - Bootstrap admin (phase 0 only, `Authorization: Bearer <ADMIN_KEY>`, constant-time compare):
-    `PUT /api/admin/shows/:id {org,name,node}`, `PUT /api/admin/shows/:id/channels Channel[]`,
+    `PUT /api/admin/shows/:id {org,name,region,starts_at?,ends_at?,guest_slots?}` (region default
+    `us-east-1`, guest_slots default 5), `PUT /api/admin/shows/:id/channels Channel[]`,
     `PUT /api/admin/shows/:id/members/:mid MemberConfig`, `DELETE /api/admin/shows/:id/members/:mid`,
     `POST /api/admin/shows/:id/links {member,expires_at,max_uses}` → `{code,url}`,
     `DELETE /api/admin/links/:id`. Every config write validates (same rules as `connect-proto::validate`)
     and bumps `shows.version`.
-  - Secrets: `CONNECT_SIGNING_JWK` (private P-256 JWK), `NODE_SECRET`, `ADMIN_KEY`. Vars:
-    `PLATFORM_ISSUER = "https://manage.corevideo.io"`, `PLATFORM_JWKS_URL`.
-- D1 tables: `shows(id, org, name, node, version)`, `channels(show_id, id, name, color)`,
+  - Secrets: `CONNECT_SIGNING_JWK` (private P-256 JWK), `NODE_SECRET` (static node only; Task 12
+    replaces it with per-node secrets), `ADMIN_KEY`. Vars:
+    `PLATFORM_ISSUER = "https://manage.corevideo.io"`, `PLATFORM_JWKS_URL`, `STATIC_NODE_URL`.
+- D1 tables: `shows(id, org, name, region, starts_at, ends_at, guest_slots, version)`, `channels(show_id, id, name, color)`,
   `members(show_id, id, kind, person, name)`, `assigns(show_id, member_id, channel_id, talk, listen, level_db, pan)`,
   `guest_links(id, code_hash, show_id, member_id, expires_at, max_uses, uses, revoked)`. Guest codes are
   128-bit random, base32 (26 chars); only the SHA-256 is stored.
@@ -496,7 +535,9 @@ Design the tests pin:
   `signed_in_join_wrong_org_403`; `signed_in_join_not_member_403`; `machine_token_rejected_for_join`;
   `internal_requires_node_secret`; `admin_requires_admin_key_constant_time`;
   `admin_write_bumps_version`; `admin_rejects_invalid_config` (channel 129, member assign to missing
-  channel); `code_hash_only_stored` (no plaintext code in D1).
+  channel); `code_hash_only_stored` (no plaintext code in D1);
+  `join_202_while_starting_does_not_consume_guest_use` (fake placer returns `starting` then `ready`:
+  first call 202 with `uses` unchanged, second 200 with `uses + 1`); `join_503_at_capacity`.
 - [ ] **Step 2: Run** `npm test -w services/connect` — fails.
 - [ ] **Step 3: Implement.** Signing with WebCrypto ECDSA P-256 SHA-256 (IEEE P1363 signature format,
   as JWS requires).
@@ -504,14 +545,84 @@ Design the tests pin:
 - [ ] **Step 5: Commit** `feat(worker): show config, guest links, join tokens`; PR E with a per-task
   adversarial review.
 
+### Task 12: Capacity manager (runs after Task 8, before Task 9)
+
+Spec section 5 "Cloud capacity". Every number below is in Global Constraints.
+
+**Files:**
+- Create: `services/connect/src/alloc/{allocator.ts,placer.ts,cloud.ts,aws.ts,dns.ts,cron.ts,nodes.ts}`,
+  `services/connect/migrations/0002_capacity.sql`, `infra/aws/{iam-policy.json,README.md}`
+- Modify: `services/connect/wrangler.jsonc` (Durable Object binding `ALLOCATOR`, cron `* * * * *`),
+  `services/connect/src/internal.ts` (per-node secrets), `services/connect/scripts/admin.ts` (servers commands)
+- Test: `services/connect/test/alloc/{placement.test.ts,lifecycle.test.ts,nodes.test.ts,aws.test.ts}`
+
+**Interfaces:**
+- Consumes: `Placer`/`Placement` (Task 8); node report/drain contract (Shared interfaces, Task 6).
+- Produces:
+  - `class Allocator` Durable Object, one per region (`idFromName("alloc:" + region)`), methods
+    `place(show, reservation, now): Promise<Placement>`, `report(node, NodeReport, now)`, `tick(now)`.
+    All placement state changes go through it, so placements never race.
+  - `CapacityPlacer implements Placer` (routes to the show's region allocator; reservation = crew-list
+    size + `guest_slots`).
+  - `interface Cloud { list(region): Promise<Instance[]>; start(id): Promise<void>; stop(id): Promise<void>; launch(region, bootstrapCode): Promise<Instance>; terminate(id): Promise<void> }`,
+    `type Instance = {id: string, state: "pending"|"running"|"stopping"|"stopped"|"terminated", publicIp: string | null}`;
+    `AwsCloud` (EC2 Query API signed with `aws4fetch`; `RunInstances` uses only `LaunchTemplate.LaunchTemplateId`
+    from var `AWS_LAUNCH_TEMPLATE_ID`, tags `corevideo-connect=node`, user data carries only the bootstrap
+    code) and `FakeCloud` (tests: settable boot delay, quota, and failures).
+  - `interface Dns { setA(name: string, ip: string): Promise<void> }`: `CloudflareDns` (zone-scoped
+    token, DNS only, TTL 60) and `FakeDns`.
+  - `POST /internal/nodes/bootstrap {code}` → `{node_id, secret}`; code single-use, 10-minute life, only
+    hashes stored; secret only hashed in D1. `/internal/shows/:id/config|version` now accept a node secret
+    only for shows placed on that node (`403` otherwise).
+  - Admin (bootstrap key now; platform-admin token in phase 1 for the Servers page): `GET /api/admin/nodes`
+    (state, shows, slots used/cap, health, hours this month, estimated cost from var `NODE_HOURLY_USD`),
+    `POST /api/admin/nodes/:id/start|stop|keep_on|keep_off` (stop → `409` while it has sessions),
+    `PUT /api/admin/settings {max_nodes, capacity, spare_per_region}`, `POST /api/admin/shows/:id/start`.
+  - `infra/aws/iam-policy.json`: `ec2:DescribeInstances` on `*`; `ec2:StartInstances`,
+    `ec2:StopInstances`, `ec2:TerminateInstances` only where `aws:ResourceTag/corevideo-connect = node`;
+    `ec2:RunInstances` only with the Connect launch template ARN (`ec2:LaunchTemplate` condition);
+    `ec2:CreateTags` only when `ec2:CreateAction = RunInstances`. Nothing else.
+- D1 (`0002_capacity.sql`): `nodes(id, region, instance_id, name, state, capacity, secret_hash, keep_on, last_report_at, last_sessions_json, public_ip, hours_month)`,
+  `node_bootstrap(code_hash, node_id, expires_at, used)`, `placements(show_id, node_id, reserved, placed_at, last_member_at, ended_at)`,
+  `settings(max_nodes, capacity, spare_per_region)`. Node `state` ∈ `launching|starting|running|draining|stopping|stopped|unhealthy|terminated`.
+
+- [ ] **Step 1: Failing tests** (fake clock, `FakeCloud`, `FakeDns`, fake node drain endpoint):
+  - placement: `best_fit_picks_fullest_node_that_fits`; `places_against_70_percent_of_capacity`;
+    `no_room_starts_spare_before_launching`; `no_spare_launches_new_node`;
+    `fifty_parallel_places_never_overcommit` (sum of reservations ≤ 70% cap on every node);
+    `max_nodes_reached_returns_at_capacity_and_flags`; `starting_returns_retry_after`;
+    `show_stays_on_its_node_when_node_fills`; `oversize_reservation_gets_an_empty_node_to_itself`
+    (reservation above 70% of capacity is placed alone on an empty node, never refused for size); `region_isolated` (us-east-1 show never on another region's node).
+  - lifecycle: `scheduled_show_starts_node_5_min_before`; `show_ends_15_min_after_last_member`;
+    `idle_node_drained_then_stopped`; `node_with_show_due_in_30_min_not_stopped`;
+    `drain_409_blocks_stop_even_when_db_idle` (never on air); `report_with_sessions_blocks_stop`;
+    `join_while_draining_placed_elsewhere` (Review Focus 6); `three_missed_reports_unhealthy_no_new_shows_not_stopped`;
+    `keep_on_node_never_idle_stopped`; `one_spare_kept_extra_stopped_terminated_after_24h`;
+    `dns_rewritten_when_ip_changes_on_start`; `launch_failure_retried_once_then_flagged`
+    (`FakeCloud` throws `InsufficientInstanceCapacity`).
+  - nodes: `bootstrap_code_single_use_and_expires_10_min`; `node_secret_reads_only_its_own_shows`;
+    `secrets_and_codes_stored_hashed_only`; `admin_stop_409_while_sessions`.
+  - aws: `run_instances_uses_launch_template_only_and_tags` (snapshot of the signed EC2 query: no
+    instance type, AMI or security group parameters); `requests_signed_sigv4`;
+    `iam_policy_allows_only_listed_actions` (parse `iam-policy.json`, assert the action set and conditions).
+- [ ] **Step 2: Run** `npm test -w services/connect` — fails.
+- [ ] **Step 3: Implement.** `cron.ts` calls `tick` on each region's allocator every minute; `tick`
+  handles scheduled starts, idle detection, drain-then-stop, spare upkeep, unhealthy marking and DNS.
+  Add `servers list|start|stop|keep-on|keep-off|settings` to the admin CLI.
+- [ ] **Step 4: Run** — passes; `npm run typecheck` clean.
+- [ ] **Step 5: Commit** `feat(worker): capacity manager and node lifecycle`; PR F with a per-task
+  adversarial review on the most capable model, briefed to find a way to stop a node with someone on
+  it, overcommit a node, or make the Worker spend past `max_nodes`.
+
 ### Task 9: Panel design round with the owner
 
 Spec section 7: all assigned channels at once, each a strip with talk and listen keys, level and
 activity light; calls and roster in their own rows. The look is the owner's to decide.
 
 - [ ] **Step 1:** Load the impeccable skill. Build 2-3 clickable HTML mockups of the web panel (desktop
-  and phone widths) for a 12-channel show: the join screen, the panel idle, two talkers active, an
-  incoming call, listen-only (no mic) state, and a connection-lost state. Include the keyboard map
+  and phone widths) for a 12-channel show: the join screen, a "Starting" state (node booting), an
+  "at capacity" state, the panel idle, two talkers active, an incoming call, listen-only (no mic) state,
+  and a connection-lost state. Include the keyboard map
   proposal (keys 1-9 momentary talk on strips 1-9; Shift+key latches).
 - [ ] **Step 2:** Show them to the owner (Artifact or local page) and ask them to pick and mark up,
   using the pick-one tool.
@@ -541,14 +652,17 @@ activity light; calls and roster in their own rows. The look is the owner's to d
   `munge_leaves_non_opus_lines_untouched`; `reducer_track_enabled_only_while_keyed`;
   `reducer_latch_survives_key_up`; `reducer_no_mic_disables_talk_keys_and_sets_listen_only`
   (Review Focus 4); `reducer_config_message_removes_lost_channel_and_its_key`;
-  `reducer_connection_lost_releases_all_keys`.
+  `reducer_connection_lost_releases_all_keys`; `join_202_shows_starting_and_retries_after_retry_after_s`;
+  `join_503_shows_at_capacity_no_retry_loop`; `draining_error_rejoins_through_worker_once` (Review Focus 6).
 - [ ] **Step 2: Run** `npm test -w web` — fails. **Step 3: Implement** state, net, and UI per the
-  Task 9 design. Join flow: `/j/:code` → name field → `POST /api/guest/:code` → mic permission
+  Task 9 design. Join flow: `/j/:code` → name field → `POST /api/guest/:code` (`202` → "Starting",
+  retry after `retry_after_s`, give up after 3 minutes; `503` → "at capacity") → mic permission
   (denied/absent → listen-only, said on screen) → `ConnectSession.join`. No sign-in button yet
   (platform phase 3 dependency).
 - [ ] **Step 4: Run** — passes.
 - [ ] **Step 5: Failing Playwright tests** (`tests/e2e-browser`): `seed.ts` starts `wrangler dev` with
-  a local D1 seeded through the admin CLI and `cargo run -p connect-server`; `testhooks.ts` (e2e mode
+  a local D1 seeded through the admin CLI, `STATIC_NODE_URL` pointing at the local server, and
+  `cargo run -p connect-server`; `testhooks.ts` (e2e mode
   only) replaces the mic with a WebAudio chirp generator and records the remote stream to PCM.
   - `isolation.spec.ts`: three browser contexts A, B, C; A latches ch1; B listens ch1; C listens ch2
     only → B's recording has ≥ 90% of bursts (via `cargo run -p chirp -- detect`), C's has 0.
@@ -560,25 +674,43 @@ activity light; calls and roster in their own rows. The look is the owner's to d
   violations.
 - [ ] **Step 7: Commit** `feat(web): guest join and party-line panel`; PR F.
 
-### Task 11: Cloud node and live proof (native only, owner yes for every deploy)
+### Task 11: Cloud nodes, capacity and live proof (native only, owner yes for every deploy and AWS change)
 
 **Files:**
-- Create: `infra/node/{Dockerfile,Caddyfile,turnserver.conf,README.md}`, `docs/latency.md`
+- Create: `infra/node/{Dockerfile,Caddyfile,turnserver.conf,boot.sh,README.md}`,
+  `crates/connect-testclient/src/bin/connect-load.rs`, `docs/latency.md`, `docs/capacity.md`
 
-- [ ] **Step 1:** `Dockerfile` (multi-stage, `cargo build --release -p connect-server`, distroless
-  runtime). `Caddyfile` terminates TLS on 443 for `node1.connect.corevideo.io` and proxies `/ws` to
-  `127.0.0.1:8080`. coturn on 3478 UDP/TCP and 5349 TLS with REST-API shared-secret credentials
-  (the Worker adds short-lived TURN credentials to the join response: `{node, token, ice: RTCIceServer[]}`
-  — extend Task 8's join tests for it in this task). `README.md`: EC2 `c7i.large` in `us-east-1`,
-  security group (443/tcp, 3478/udp+tcp, 5349/tcp, 40000/udp), env vars, and how to roll.
-- [ ] **Step 2: Owner steps** (ask, then wait): AWS account access and region; DNS
-  `connect.corevideo.io` (Worker) and `node1.connect.corevideo.io` (EC2); yes to deploy the Worker and
-  the node.
-- [ ] **Step 3:** Deploy; create a test show and two guest links with the admin CLI.
-- [ ] **Step 4: Live proof (phase 0 done-when):** run the Playwright isolation and latency specs
-  against production from this box (one context on wired, one via a phone hotspot), plus one manual
-  check by the owner with two real browsers. Record p50/p95 per path in `docs/latency.md` with date,
-  region, client types, and the words "network + server + browser buffers, excluding device I/O".
-- [ ] **Step 5: Commit** `feat(infra): first cloud node and measured latency`; PR G. Before saying
-  "ready to test", list for the owner what does not work yet (signed-in joins, IFB, feeds, tally,
-  native apps) and rehearse the guest-link flow end to end.
+- [ ] **Step 1: Node image.** `Dockerfile` (multi-stage, `cargo build --release -p connect-server`,
+  distroless runtime). `boot.sh` (runs from the launch template's user data on first boot): exchanges the
+  bootstrap code at `POST /internal/nodes/bootstrap`, writes `CONNECT_NODE_ID` and the node secret to a
+  root-only file, then starts the server, Caddy and coturn. `Caddyfile` terminates TLS on 443 for the
+  node's own `n-<id>.connect.corevideo.io` (certificate kept on the instance disk across stop/start) and
+  proxies `/ws` and `/internal/*` to `127.0.0.1:8080`. coturn on 3478 UDP/TCP and 5349 TLS with REST-API
+  shared-secret credentials (the Worker adds short-lived TURN credentials to the join response:
+  `{node, token, ice: RTCIceServer[]}` — extend Task 8's join tests for it in this task). `README.md`:
+  EC2 `c7i.large` in `us-east-1`, launch template, security group (443/tcp, 3478/udp+tcp, 5349/tcp,
+  40000/udp), how to build and roll the image.
+- [ ] **Step 2: Owner steps** (ask, then wait): AWS account access and region; apply
+  `infra/aws/iam-policy.json` to a Connect-only IAM user and create the launch template; the billing-alarm
+  amount; a Cloudflare DNS token scoped to `connect.corevideo.io`; DNS for `connect.corevideo.io`
+  (Worker); yes to deploy the Worker and to the first node launch.
+- [ ] **Step 3: Measure capacity.** `connect-load` drives N listeners (and talkers at 1 in 10) against
+  one node from a second EC2 instance in the same region, stepping N by 20 until tick overruns pass 0.1%
+  of ticks over 2 minutes. Write the result, instance type and date into `docs/capacity.md` and set
+  `capacity` with `servers settings`. If it is below 143, lower the per-show member limit to
+  floor(capacity × 0.7) in `connect-proto::validate` and the Worker, in this PR (spec section 5).
+- [ ] **Step 4:** Deploy; create a test show and two guest links with the admin CLI.
+- [ ] **Step 5: Live proof (phase 0 done-when):**
+  - Run the Playwright isolation and latency specs against production from this box (one context on
+    wired, one via a phone hotspot), plus one manual check by the owner with two real browsers. Record
+    p50/p95 per path in `docs/latency.md` with date, region, client types, and the words "network +
+    server + browser buffers, excluding device I/O".
+  - Capacity: with `max_nodes 2` and `capacity` set temporarily to 6, start two shows of 3 members and
+    `guest_slots 0` each (one show fits 70% of 6, two do not) →
+    the second show launches a second node; both shows pass isolation. Leave both → each node drains and
+    stops after the grace period; a member who stays connected keeps their node running (check by
+    leaving one session up past the grace period). Record the cold-start join time (stopped → first
+    audio). Restore `capacity` to the measured value.
+- [ ] **Step 6: Commit** `feat(infra): cloud nodes, measured capacity and latency`; PR H. Before saying
+  "ready to test", list for the owner what does not work yet (signed-in joins, IFB, feeds, tally, the
+  Servers page, native apps) and rehearse the guest-link flow end to end, including a cold start.
