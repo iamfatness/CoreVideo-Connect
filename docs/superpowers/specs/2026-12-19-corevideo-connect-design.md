@@ -1,7 +1,8 @@
 # CoreVideo Connect: production intercom for web, iPhone, Mac and Windows
 
-Status: **approved by the owner 2026-12-19**. Decisions marked **(owner)** were made by the owner in
-conversation on 2026-12-19; decisions marked **(call)** were made by the designer and can be overruled.
+Status: **approved by the owner 2026-12-19; cloud capacity amended at the owner's request 2026-12-22**.
+Decisions marked **(owner)** were made by the owner in conversation; decisions marked **(call)** were
+made by the designer and can be overruled.
 
 ## 1. Why
 
@@ -79,6 +80,8 @@ Anti-goals — a release that does any of these has failed even if it works:
 | Box-cloud link scope | Everything crosses: party lines, private calls, IFB, feeds, tally, one roster; box runs the show while linked; LAN clients fail over to the cloud if the box dies |
 | Event pass | Standalone (no subscription) or top-up for subscribers; expiry mid-show cuts nobody off |
 | Dante | Customer's Dante Virtual Soundcard or Dante interface, seen as an ordinary audio device; native Dante SDK later if customers ask |
+| Cloud capacity (2026-12-22) | Cloud servers start and stop on their own so idle time costs nothing; organisations share servers; each server has a member limit, shows are placed by capacity, and new AWS servers start when the running ones are full |
+| Managing it (2026-12-22) | Everything from manage.corevideo.io: customers see shows and seats only; the owner gets a Servers page (platform admin) to watch and override |
 
 ## 4. Approaches considered
 
@@ -134,13 +137,58 @@ allow-list). Connect adds its config (channels, roles, feeds, ports, tally bindi
 platform show id. That is what makes "Pro attached to the same show = tally with nothing typed" work.
 
 **Show allocation (call).** `connect.corevideo.io` (Cloudflare Worker + D1, matching the platform's
-build approach) holds Connect show config and assigns each live show to one cloud mixer node in the
+build approach) holds Connect show config and places each live show on one cloud mixer node in the
 region the show owner chose. A cloud-only show lives on exactly one node; clients get the node URL and a
 short-lived join token from the Worker. A linked show runs on a box and one cloud node (section 9).
 
 **Cloud hosting (call): AWS EC2 in us-east-1 first**, more regions as customers need them. Cloudflare
-Workers cannot run a UDP real-time mixer; the platform's control plane stays on Cloudflare. Production
-deploys need the owner's yes, as for the platform.
+Workers cannot run a UDP real-time mixer; the platform's control plane stays on Cloudflare. AWS over
+cheaper always-on hosts because a stopped EC2 instance costs only its disk, which suits start/stop;
+revisit if the fleet ends up always on. Production deploys need the owner's yes, as for the platform.
+
+### Cloud capacity (owner 2026-12-22; the numbers and mechanics are calls)
+
+Customers never see servers: they schedule or start a show and join. The Connect Worker runs the
+capacity manager.
+
+- **Slots.** A node's capacity is the number of members it can mix with tick overruns under 0.1%,
+  measured on the real instance type (phase 0). Shows are placed against 70% of that, leaving headroom
+  for a show that grows; joins are refused (`ShowFull`) only above 100%. A show is limited to 100
+  members, so one show always fits one node if capacity is at least 143; if the measurement comes in
+  lower, the per-show limit is lowered to fit.
+- **Reservation.** A show reserves its crew-list size plus its guest slots (show setting, default 5).
+  A reservation bigger than 70% of a node gets an empty node to itself rather than being refused.
+- **Placement.** One allocator per region (a Durable Object, so two placements can never race) puts a
+  show on the running node with the least free space that still fits its reservation, so other nodes
+  empty out and can stop. No room: start the stopped spare. No spare: launch a new node from the
+  Connect launch template. **A show stays on its node from start to end; live shows are never moved.**
+- **When nodes start.** A show with a start time is placed and its node started 5 minutes before.
+  "Start show" (admin) or the first join of an unscheduled show places it at once; joiners see
+  "Starting" and the client retries until the node is up (about a minute from stopped).
+- **When nodes stop.** A show ends 15 minutes after its last member leaves, or at its scheduled end
+  if nobody joined. A node with no live shows and none due in the next 30 minutes is drained, then
+  stopped. Draining is two gates: the Worker asks the node to drain; the node agrees only with zero
+  sessions and then refuses new joins (the client goes back to the Worker and is placed elsewhere);
+  only then is the instance stopped. A stop never cuts audio (never on air).
+- **Spare.** One stopped node per region is kept ready (disk cost only). Stopped nodes beyond the spare
+  are terminated after 24 hours.
+- **Health.** Nodes report every 10 s: sessions per show, tick overruns, CPU. A node that misses three
+  reports gets no new shows and is flagged; it is never stopped automatically while it last reported
+  sessions.
+- **Cost limits.** A maximum node count (default 10) caps spend; at the cap a new show gets "at
+  capacity" and the Servers page flags it. The AWS account's own instance quota is shown beside it,
+  and an AWS billing alarm is set at an amount the owner picks.
+- **Names and TLS.** Each node is `n-<id>.connect.corevideo.io`. The Worker rewrites its DNS record
+  (DNS only, TTL 60) whenever the node's public IP changes on start; the node gets its own certificate
+  on first boot and keeps it on disk across stop and start.
+- **Servers page (manage.corevideo.io, platform admin only).** Per node: region, state, shows on it,
+  slots used and cap, health, hours and estimated cost this month. Actions: Start, Stop (refused while
+  it has sessions), Keep on (exempt from idle stop), and the maximum node count. Built in the platform
+  repo in Connect phase 1 against the Worker's admin API; phase 0 has the same actions in the admin CLI.
+  "Keep on" across the fleet turns this into always-on servers with no code change.
+- **Shows bigger than one node (later).** The box-to-cloud link (section 9) reused between two cloud
+  nodes: one show spans both, everyone still hears one mix, members on the second node gain one hop.
+  Built only when a show actually nears node capacity.
 
 ## 6. Audio
 
@@ -276,6 +324,13 @@ Model (stored per show in the Connect Worker):
   JWKS. Guest links have expiry and max uses, and the admin can revoke them.
 - Channel access is enforced in the mixer from show config, never from client claims.
 - Tenant isolation: every record carries `org_id`; a node never mixes across shows.
+- **AWS access (call):** the Worker's AWS key can only list instances, start, stop and terminate
+  instances tagged as Connect nodes, and launch instances from the one Connect launch template (which
+  fixes the instance type). It cannot touch anything else in the account. The node-count cap is
+  enforced by the allocator. The Cloudflare DNS token edits only `connect.corevideo.io` records.
+- **Node credentials (call):** each node has its own secret, obtained on first boot by exchanging a
+  single-use, 10-minute bootstrap code from its launch data; only a hash is stored. A node can read
+  config only for shows placed on it, and one node's secret can be revoked alone.
 - Phase-end security review by fresh reviewers, as in the platform spec section 12.1.
 
 ## 12. Proof and release gate
@@ -287,6 +342,9 @@ Model (stored per show in the Connect Worker):
   type on LAN and same-region internet; p95 must meet section 2 goal 4. Numbers published only from
   these runs.
 - **Soak:** 100 members, 32 channels, 8 feeds, 4 hours, no dropouts or drift; claims bounded by the run.
+- **Capacity:** node capacity is measured on the real instance type by stepping load until tick
+  overruns pass 0.1%; the capacity manager uses only that measured number. Live proof that a second
+  node launches when the first is full and that idle nodes stop, with no session ever cut.
 - **Network faults:** loss/jitter injection (5% loss, 40 ms jitter) stays intelligible; internet drop on
   the box leaves local channels unaffected.
 
@@ -297,19 +355,22 @@ task follows the platform spec section 12.1 table.
 
 | Phase | Delivers | Done when |
 |---|---|---|
-| 0 | Latency spike (full budget measured, browser and native), repo, protocol, `connect-server` mixer (party lines, private calls), web client, Connect Worker, platform sign-in and guest links, CI isolation and latency harness | Two browsers talk on two channels with isolation proven and latency measured on one cloud node |
-| 1 | Feeds, IFB, tally (CVP via tally service), admin page, roles | A CVP show's producer IFBs talent while tally shows on air |
+| 0 | Latency spike (full budget measured, browser and native), repo, protocol, `connect-server` mixer (party lines, private calls), web client, Connect Worker, platform sign-in and guest links, CI isolation and latency harness, capacity manager (placement, automatic start/stop and launch of AWS nodes), measured node capacity | Two browsers talk on two channels with isolation proven and latency measured on a cloud node; a full node causes a second to launch and idle nodes stop, with no session cut |
+| 1 | Feeds, IFB, tally (CVP via tally service), admin page, roles, Servers page in manage.corevideo.io | A CVP show's producer IFBs talent while tally shows on air; the owner runs the fleet from the Servers page |
 | 2 | `connect-core` + iPhone | iPhone member with headset meets latency target, keeps working with the screen off |
 | 3 | Mac | Global PTT hotkey, device choice, tally bridge (ATEM/vMix/OBS) |
 | 4 | Windows | Same as Mac, PTT works while CVP has focus |
 | 5 | Local box (Windows, Mac), hardware ports, offline joins, cloud link (everything crosses), failover | Venue show with a 4-wire port and Dante, linked to a remote producer who IFBs venue talent; survives an internet pull (new crew still join) and a box kill (clients fail over) |
 | 6 | Seats, event pass, Stripe, security review, website, first customer release | Section 12 gates pass on all clients |
+| Later | Shows spanning two cloud nodes (cloud-to-cloud link) | When a show nears node capacity |
 
 Owner steps: Apple developer account and App Store listing, Microsoft Store/signing, AWS account and
-region, `connect.corevideo.io` DNS, each production deploy, and the visual design of each client.
+region, applying the scoped AWS policy and launch template, the billing-alarm amount, a Cloudflare DNS
+token for `connect.corevideo.io`, `connect.corevideo.io` DNS, each production deploy, and the visual
+design of each client.
 
 ## 14. Left to the builder
 
 Message schema details; jitter-buffer algorithm; Opus encoder settings beyond those above; how mixer
-threads are laid out; node sizing; TURN deployment details; crate choices other than those named;
+threads are laid out; node image build; allocator internals beyond section 5; TURN deployment details; crate choices other than those named;
 test-tool porting; exact Worker/D1 schema; error copy (reviewed with the owner at design time).
