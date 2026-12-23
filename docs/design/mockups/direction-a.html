@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Running Lights</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/* Mockup chrome only: frame + state switcher. */
+html, body { margin: 0; }
+body { min-height: 100vh; }
+.stage { min-height: 100vh; }
+.app { container: app / inline-size; min-height: 100vh; box-sizing: border-box; }
+.app *, .app *::before, .app *::after { box-sizing: border-box; }
+body[data-frame="phone"] { background: #3a3d44; }
+body[data-frame="phone"] .stage { display: grid; place-items: start center; padding: 24px 0 72px; min-height: 0; }
+body[data-frame="phone"] .app { width: 390px; height: 844px; min-height: 0; overflow-y: auto; overflow-x: hidden; border-radius: 28px; box-shadow: 0 0 0 10px #15171b, 0 24px 60px rgba(0,0,0,.5); }
+.ic { width: 1.25em; height: 1.25em; flex: none; display: block; }
+.mk { position: fixed; z-index: 99; right: 12px; bottom: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px; border-radius: 10px; background: rgba(20,22,26,.92); color: #e8e8ea; font: 500 12px/1 system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.35); max-width: calc(100vw - 24px); }
+.mk a, .mk select, .mk button { font: inherit; color: inherit; background: #2b2e35; border: 1px solid #444852; border-radius: 6px; padding: 6px 8px; text-decoration: none; cursor: pointer; }
+.mk-seg { display: flex; }
+.mk-seg button { border-radius: 0; margin-left: -1px; }
+.mk-seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.mk-seg button:last-child { border-radius: 0 6px 6px 0; }
+.mk [aria-pressed="true"] { background: #e8e8ea; color: #15171b; }
+.mk-vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.mk-hidden .mk { display: none; }
+@media (max-width: 520px) { .mk { left: 8px; right: 8px; bottom: 8px; justify-content: center; } .mk [data-mk-frame] { display: none; } }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+:root {
+  --ground: oklch(97.5% 0.006 255); --surface: oklch(100% 0 0); --raise: oklch(95% 0.01 255);
+  --line: oklch(86% 0.015 255); --ink: oklch(22% 0.03 260); --ink-2: oklch(44% 0.03 260); --ink-3: oklch(52% 0.025 260);
+  --inverse: oklch(18% 0.03 260); --on-inverse: oklch(98% 0 0);
+  --ok: oklch(52% 0.13 150); --warn: oklch(55% 0.14 70); --bad: oklch(53% 0.19 25);
+  --ch-l: 56%; --ch-c: 0.16; --glow: 34%; --on-ch: oklch(99% 0 0);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --ground: oklch(15% 0.025 262); --surface: oklch(19.5% 0.03 262); --raise: oklch(24% 0.035 262);
+  --line: oklch(30% 0.035 262); --ink: oklch(95% 0.01 255); --ink-2: oklch(78% 0.02 255); --ink-3: oklch(68% 0.025 255);
+  --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
+  --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
+  --ch-l: 76%; --ch-c: 0.15; --glow: 42%; --on-ch: oklch(16% 0.03 262);
+  color-scheme: dark;
+} }
+:root[data-theme="dark"] {
+  --ground: oklch(15% 0.025 262); --surface: oklch(19.5% 0.03 262); --raise: oklch(24% 0.035 262);
+  --line: oklch(30% 0.035 262); --ink: oklch(95% 0.01 255); --ink-2: oklch(78% 0.02 255); --ink-3: oklch(68% 0.025 255);
+  --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
+  --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
+  --ch-l: 76%; --ch-c: 0.15; --glow: 42%; --on-ch: oklch(16% 0.03 262);
+  color-scheme: dark;
+}
+body { background: var(--ground); color: var(--ink); font: 500 15px/1.35 Barlow, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.app { background: var(--ground); }
+::selection { background: var(--inverse); color: var(--on-inverse); }
+:focus-visible { outline: 3px solid var(--inverse); outline-offset: 2px; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+[data-strip="1"]{--h:15} [data-strip="2"]{--h:45} [data-strip="3"]{--h:80} [data-strip="4"]{--h:115}
+[data-strip="5"]{--h:145} [data-strip="6"]{--h:175} [data-strip="7"]{--h:200} [data-strip="8"]{--h:235}
+[data-strip="9"]{--h:265} [data-strip="10"]{--h:295} [data-strip="11"]{--h:325} [data-strip="12"]{--h:350}
+[data-strip] { --ch: oklch(var(--ch-l) var(--ch-c) var(--h)); }
+
+/* Shell */
+.top { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mark { width: 28px; height: 28px; flex: none; color: var(--ink); }
+.show { margin: 0; font: 700 18px/1.1 "Barlow Semi Condensed", Barlow, sans-serif; letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.me { color: var(--ink-2); white-space: nowrap; }
+.me b { color: var(--ink); font-weight: 600; }
+.spacer { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raise); white-space: nowrap; color: var(--ink-2); }
+.chip b { color: var(--ink); font-weight: 600; }
+.meter { width: 44px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 100%; background: var(--ok); transform-origin: left; transform: scaleX(var(--mic, 0)); transition: transform 90ms linear; }
+.keys { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); white-space: nowrap; font-size: 13px; }
+kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); color: var(--ink-2); font: 600 12px/1 Barlow, sans-serif; }
+.leave { margin-left: 12px; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink-2); }
+.leave:hover { border-color: var(--bad); color: var(--bad); }
+.status-ok { color: var(--ok); } .status-bad { color: var(--bad); }
+
+.top { position: relative; }
+.livebar { position: absolute; inset: 0; display: none; align-items: center; gap: 12px; padding: 0 20px; font-size: 20px !important; background: var(--inverse); color: var(--on-inverse); font: 700 16px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.app[data-live="on"] .livebar { display: flex; }
+.livebar .ic { width: 22px; height: 22px; }
+.livebar .meter { margin-left: auto; width: 120px; height: 8px; background: color-mix(in oklab, var(--on-inverse) 20%, transparent); }
+.alertbar { display: flex; align-items: center; gap: 12px; padding: 10px 20px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.alertbar.bad { background: color-mix(in oklch, var(--bad) 16%, var(--surface)); color: var(--ink); }
+.alertbar.bad .ic { color: var(--bad); }
+.alertbar .btn { margin-left: auto; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-weight: 600; }
+.btn.primary { background: var(--inverse); color: var(--on-inverse); border-color: var(--inverse); }
+.btn.go { background: var(--ok); color: var(--on-ch); border-color: var(--ok); }
+.btn.stop { border-color: var(--bad); color: var(--bad); background: transparent; }
+
+/* Calls + crew row */
+.row { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); min-height: 64px; }
+.row h2 { margin: 0; font: 700 13px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); width: 44px; flex: none; }
+.crew { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: thin; padding: 2px; margin: -2px; }
+.person { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px 0 10px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); white-space: nowrap; }
+.person .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.person[aria-disabled="true"] { opacity: .5; cursor: default; }
+.person[aria-disabled="true"] .dot { background: var(--ink-3); }
+.person small { color: var(--ink-3); font-size: 13px; }
+.call { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; padding: 8px 8px 8px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+.call.ringing { border-color: var(--ok); background: color-mix(in oklch, var(--ok) 14%, var(--surface)); }
+.call .who { font: 700 18px/1.1 "Barlow Semi Condensed", sans-serif; }
+.call .role { color: var(--ink-2); }
+.call .ic.ring { width: 24px; height: 24px; color: var(--ok); }
+@media (prefers-reduced-motion: no-preference) { .call.ringing .ring { animation: ring 1s ease-in-out infinite; } }
+@keyframes ring { 0%,100% { transform: rotate(0) } 20% { transform: rotate(-14deg) } 40% { transform: rotate(12deg) } 60% { transform: rotate(-6deg) } }
+.call .acts { margin-left: auto; display: flex; gap: 8px; }
+.call .acts .stop { margin-left: 16px; }
+
+/* Channel tiles */
+.grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 16px 20px 96px; }
+.tile { --act: 0; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 24px 1fr auto; gap: 8px; min-height: 272px; padding: 12px; border-radius: 14px; border: 1px solid var(--line);
+  background: color-mix(in oklab, var(--ch) calc(var(--act) * var(--glow)), var(--surface)); transition: background-color 90ms linear, border-color 150ms; }
+.tile[data-active="on"] { border-color: var(--ch); }
+.tile header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.num { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--ch); color: var(--on-ch); font: 700 17px/1 "Barlow Semi Condensed", sans-serif; flex: none; }
+.tile h2 { margin: 0; font: 700 19px/1.05 "Barlow Semi Condensed", sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.tile kbd { margin-left: auto; }
+.who { margin: 0; font: 700 18px/1.2 "Barlow Semi Condensed", sans-serif; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.talk { display: grid; place-items: center; align-content: center; gap: 2px; width: 100%; min-height: 96px; border-radius: 10px; border: 2px solid var(--ch); background: transparent; color: var(--ink);
+  font: 700 22px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; touch-action: none; user-select: none; -webkit-user-select: none; transition: background-color 60ms; }
+.talk small { font: 600 12px/1 Barlow, sans-serif; letter-spacing: .04em; text-transform: none; min-height: 12px; }
+.talk:hover { background: color-mix(in oklch, var(--ch) 12%, transparent); }
+.talk[aria-pressed="true"] { background: var(--ch); color: var(--on-ch); }
+.talk[aria-disabled="true"] { border-style: dashed; border-color: var(--line); color: var(--ink-3); cursor: not-allowed; background: transparent; }
+.plate { display: grid; place-items: center; min-height: 96px; border-radius: 10px; border: 1px solid var(--line); color: var(--ink-3); font: 700 15px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.lis { display: flex; align-items: center; gap: 10px; }
+.ear { display: grid; place-items: center; width: 44px; height: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--raise); color: var(--ink-3); flex: none; }
+.ear .on, .ear[aria-pressed="true"] .off { display: none; }
+.ear[aria-pressed="true"] .on { display: block; }
+.ear[aria-pressed="true"] { background: var(--ch); border-color: var(--ch); color: var(--on-ch); }
+.tile[data-listening="off"] { --glow: 8%; }
+.tile[data-listening="off"] h2, .tile[data-listening="off"] .who { color: var(--ink-3); }
+input[type=range] { --v: 50%; -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 40px; background: transparent; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--ch) var(--v), var(--line) var(--v)); }
+input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--line); }
+input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--ch); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; background: var(--surface); border: 2px solid var(--ch); }
+input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--surface); border: 2px solid var(--ch); }
+
+.app[data-link="down"] .grid, .app[data-link="down"] .row { opacity: .62; filter: saturate(.4); }
+
+/* Join, starting, full */
+.gate { min-height: 100%; display: grid; place-items: center; padding: 32px 20px 96px; }
+.card { width: min(440px, 100%); display: grid; gap: 20px; padding: 28px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
+.card .brand { gap: 10px; color: var(--ink-2); font-weight: 600; }
+.card h1 { margin: 0; font: 700 34px/1 "Barlow Semi Condensed", sans-serif; }
+.card .sub { margin: -12px 0 0; color: var(--ink-2); font-size: 17px; }
+.field { display: grid; gap: 6px; }
+.field label { font-weight: 600; font-size: 13px; color: var(--ink-2); }
+.field input, .field select { height: 48px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--raise); }
+.field .with-meter { display: grid; grid-template-columns: 1fr 64px; gap: 10px; align-items: center; }
+.field .with-meter .meter { width: 100%; height: 8px; }
+.btn.big { height: 56px; font-size: 18px; border-radius: 12px; }
+.card .big-state { font: 700 54px/1 "Barlow Semi Condensed", sans-serif; margin: 0; }
+.progress { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.progress i { display: block; height: 100%; background: var(--ink); transform-origin: left; transform: scaleX(var(--p, 0)); transition: transform 400ms linear; }
+.clock { font: 600 22px/1 Barlow, sans-serif; color: var(--ink-2); }
+.meta { display: flex; justify-content: space-between; align-items: baseline; }
+
+/* Phone */
+@container app (max-width: 720px) {
+  .top { flex-wrap: wrap; gap: 8px 10px; padding: 10px 14px; }
+  .top .brand { flex: 1 1 100%; }
+  .keys, .top .me { display: none; }
+  .top .spacer { display: none; }
+  .chip { height: 34px; padding: 0 10px; }
+  .leave { margin-left: auto; height: 34px; padding: 0 10px; }
+  .leave span { display: none; }
+  .livebar { padding: 0 14px; }
+  .alertbar { padding: 10px 14px; flex-wrap: wrap; }
+  .row { padding: 10px 14px; }
+  .row h2 { display: none; }
+  .call { flex-wrap: wrap; }
+  .call .acts { margin-left: 0; width: 100%; }
+  .call .acts .btn { flex: 1; height: 48px; }
+  .call .acts .stop { margin-left: 24px; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 88px; }
+  .tile { min-height: 0; padding: 10px; grid-template-rows: auto 22px auto auto; gap: 6px; }
+  .who { font-size: 16px; }
+  .tile kbd { display: none; }
+  .tile h2 { font-size: 18px; }
+  .talk, .plate { min-height: 72px; }
+}
+</style>
+</head>
+<body>
+<div class="stage"><div id="app" class="app" data-dir="a"></div></div>
+<script>
+/* Icons: one 24px grid, 2px round stroke. */
+const ICON = (() => {
+  const s = (d, extra = '') => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"${extra}>${d}</svg>`;
+  return {
+    ear: s('<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4.5" height="7" rx="1.5"/><rect x="16.5" y="14" width="4.5" height="7" rx="1.5"/>'),
+    earOff: s('<path d="M4 15v-3a8 8 0 0 1 12.7-6.5M20 12v3"/><rect x="3" y="14" width="4.5" height="7" rx="1.5"/><rect x="16.5" y="14" width="4.5" height="7" rx="1.5"/><path d="M3 3l18 18"/>'),
+    mic: s('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>'),
+    micOff: s('<path d="M15 10V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 4.6 2.5M5 11a7 7 0 0 0 11.2 5.6M19 11a7 7 0 0 1-.6 2.8M12 18v3M3 3l18 18"/>'),
+    phone: s('<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>'),
+    hang: s('<path d="M3 14.5c5-4.7 13-4.7 18 0l-2.3 2.6-3.2-1.6.2-2.6a12 12 0 0 0-7.4 0l.2 2.6-3.2 1.6z"/>'),
+    link: s('<path d="M2 9a14 14 0 0 1 20 0M5.5 12.5a9 9 0 0 1 13 0M9 16a4 4 0 0 1 6 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/>'),
+    linkOff: s('<path d="M2 9a14 14 0 0 1 6.5-3.5M22 9a14 14 0 0 0-8-3.9M5.5 12.5a9 9 0 0 1 4-2.3M18.5 12.5a9 9 0 0 0-2-1.4M9 16a4 4 0 0 1 6 0M3 3l18 18"/>'),
+    leave: s('<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/>'),
+    gear: s('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+    users: s('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>'),
+    lock: s('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
+    alert: s('<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h0"/>'),
+  };
+})();
+
+/* CoreVideo Connect web panel mockup engine. Synthetic show data. */
+const SHOW = { name: 'Harbour Lights Live', seats: 24 };
+const ME = { name: 'Sam Ortiz', role: 'Camera 3' };
+const CHANNELS = [
+  { n: 1, name: 'Production', short: 'PROD', talk: true, listen: true, level: 70 },
+  { n: 2, name: 'Director', short: 'DIR', talk: true, listen: true, level: 85 },
+  { n: 3, name: 'Cameras', short: 'CAMS', talk: true, listen: true, level: 80 },
+  { n: 4, name: 'TD', short: 'TD', talk: true, listen: true, level: 60 },
+  { n: 5, name: 'Audio', short: 'A1', talk: true, listen: true, level: 55 },
+  { n: 6, name: 'Stage Mgmt', short: 'SM', talk: true, listen: true, level: 65 },
+  { n: 7, name: 'Lighting', short: 'LX', talk: false, listen: false, level: 40 },
+  { n: 8, name: 'Graphics', short: 'GFX', talk: false, listen: false, level: 40 },
+  { n: 9, name: 'Replay', short: 'RPLY', talk: true, listen: true, level: 50 },
+  { n: 10, name: 'Talent', short: 'TLNT', talk: false, listen: true, level: 45 },
+  { n: 11, name: 'Floor', short: 'FLR', talk: true, listen: true, level: 60 },
+  { n: 12, name: 'All Call', short: 'ALL', talk: false, listen: true, level: 90 },
+];
+const ROSTER = [
+  { name: 'Kim Hale', role: 'Director', on: true },
+  { name: 'Ana Ruiz', role: 'Producer', on: true },
+  { name: 'Ray Moss', role: 'TD', on: true },
+  { name: 'Lee Chen', role: 'A1', on: true },
+  { name: 'Priya Nair', role: 'Stage Mgr', on: true },
+  { name: 'Dev Rao', role: 'Camera 1', on: true },
+  { name: 'Tom Byrne', role: 'Camera 2', on: true },
+  { name: 'Mia Grant', role: 'Camera 4', on: false },
+  { name: 'Joe Park', role: 'Replay', on: true },
+  { name: 'Eva Lind', role: 'Host', on: true },
+];
+const STATES = [
+  ['join', 'Join'], ['starting', 'Starting'], ['full', 'At capacity'], ['idle', 'Panel idle'],
+  ['talkers', 'Two talkers'], ['call', 'Incoming call'], ['incall', 'In call'], ['nomic', 'Listen-only'], ['lost', 'Connection lost'],
+];
+
+const S = {
+  view: 'idle', talk: {}, listen: {}, level: {}, talkers: {}, call: null, mic: true, link: 'up', callT0: 0, startT0: 0,
+};
+CHANNELS.forEach(c => { S.listen[c.n] = c.listen; S.level[c.n] = c.level; });
+
+function applyScenario(v) {
+  S.view = v; S.talk = {}; S.talkers = {}; S.call = null; S.mic = true; S.link = 'up';
+  if (v === 'talkers' || v === 'lost') { S.talkers = { 2: ['Kim Hale'], 4: ['Ray Moss'] }; }
+  if (v === 'call') S.call = { who: 'Ana Ruiz', role: 'Producer', state: 'ringing' };
+  if (v === 'incall') { S.call = { who: 'Ana Ruiz', role: 'Producer', state: 'live' }; S.callT0 = Date.now() - 47000; }
+  if (v === 'nomic') S.mic = false;
+  if (v === 'lost') S.link = 'down';
+  if (v === 'starting') S.startT0 = Date.now() - 23000;
+}
+
+const root = () => document.getElementById('app');
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+const canTalk = n => { const c = CHANNELS[n - 1]; return c && c.talk && S.mic && S.link === 'up'; };
+const isPanel = () => !['join', 'starting', 'full'].includes(S.view);
+const liveChannels = () => Object.keys(S.talk).map(Number).sort((a, b) => a - b);
+const mmss = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+function render() {
+  root().innerHTML = window.RENDER[S.view === 'join' || S.view === 'starting' || S.view === 'full' ? S.view : 'panel']();
+  root().dataset.view = S.view;
+  sync();
+  const sel = document.getElementById('mk-state'); if (sel) sel.value = S.view;
+}
+
+function sync() {
+  const r = root();
+  r.dataset.link = S.link; r.dataset.mic = S.mic ? 'ok' : 'none';
+  const live = liveChannels();
+  r.dataset.live = live.length ? 'on' : 'off';
+  CHANNELS.forEach(c => {
+    const t = S.talk[c.n], who = S.talkers[c.n] || [];
+    r.querySelectorAll(`[data-strip="${c.n}"]`).forEach(el => {
+      el.dataset.talking = t ? t : 'off';
+      el.dataset.listening = S.listen[c.n] ? 'on' : 'off';
+      el.dataset.active = who.length ? 'on' : 'off';
+      el.dataset.cantalk = canTalk(c.n) ? 'yes' : (c.talk ? 'blocked' : 'no');
+    });
+    r.querySelectorAll(`[data-talk="${c.n}"]`).forEach(b => {
+      b.setAttribute('aria-pressed', t ? 'true' : 'false');
+      if (!canTalk(c.n)) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
+    });
+    r.querySelectorAll(`[data-listen="${c.n}"]`).forEach(b => b.setAttribute('aria-pressed', S.listen[c.n] ? 'true' : 'false'));
+    r.querySelectorAll(`[data-talkers="${c.n}"]`).forEach(el => { el.textContent = who.join(', '); });
+    r.querySelectorAll(`[data-latch="${c.n}"]`).forEach(el => { el.textContent = t === 'latch' ? 'Latched' : (t ? 'Talking' : ''); });
+  });
+  r.querySelectorAll('[data-live-label]').forEach(el => {
+    el.textContent = live.map(n => CHANNELS[n - 1].short).join(' + ');
+  });
+  r.querySelectorAll('[data-now]').forEach(el => {
+    const items = [];
+    live.forEach(n => items.push({ who: ME.name, n, me: true }));
+    Object.entries(S.talkers).forEach(([n, ws]) => ws.forEach(w => items.push({ who: w, n: Number(n) })));
+    el.innerHTML = window.RENDER.now ? window.RENDER.now(items) : '';
+  });
+}
+
+/* Talk keys: tap latches, hold is momentary. Keys 1-9 momentary, Shift+key latches. */
+let press = null;
+function startTalk(n, mode) { if (!canTalk(n)) return false; S.talk[n] = mode; sync(); return true; }
+function stopTalk(n) { delete S.talk[n]; sync(); }
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('[data-talk]'); if (!b || !isPanel()) return;
+  const n = Number(b.dataset.talk); e.preventDefault();
+  if (S.talk[n] === 'latch') { stopTalk(n); return; }
+  if (startTalk(n, 'mom')) { press = { n, t0: Date.now() }; try { b.setPointerCapture(e.pointerId); } catch (_) {} }
+});
+const endPress = () => {
+  if (!press) return; const { n, t0 } = press; press = null;
+  if (Date.now() - t0 < 260) { S.talk[n] = 'latch'; sync(); } else stopTalk(n);
+};
+document.addEventListener('pointerup', endPress); document.addEventListener('pointercancel', endPress);
+document.addEventListener('keydown', e => {
+  if (e.target.matches && e.target.matches('input[type=text], input:not([type]), select, textarea')) return;
+  const m = /^(Digit|Numpad)([1-9])$/.exec(e.code);
+  if (m && isPanel()) {
+    e.preventDefault(); if (e.repeat) return; const n = Number(m[2]);
+    if (e.shiftKey) { if (S.talk[n] === 'latch') stopTalk(n); else startTalk(n, 'latch'); }
+    else if (!S.talk[n]) startTalk(n, 'key');
+    return;
+  }
+  const b = e.target.closest && e.target.closest('[data-talk]');
+  if (b && (e.key === ' ' || e.key === 'Enter')) {
+    e.preventDefault(); if (e.repeat) return; const n = Number(b.dataset.talk);
+    if (S.talk[n]) stopTalk(n); else startTalk(n, 'latch');
+  }
+});
+document.addEventListener('keyup', e => {
+  const m = /^(Digit|Numpad)([1-9])$/.exec(e.code);
+  if (m) { const n = Number(m[2]); if (S.talk[n] === 'key') stopTalk(n); }
+});
+window.addEventListener('blur', () => { Object.keys(S.talk).forEach(n => { if (S.talk[n] !== 'latch') delete S.talk[n]; }); sync(); });
+
+document.addEventListener('click', e => {
+  const l = e.target.closest('[data-listen]');
+  if (l) { const n = Number(l.dataset.listen); S.listen[n] = !S.listen[n]; sync(); return; }
+  const a = e.target.closest('[data-action]'); if (!a) return;
+  const act = a.dataset.action;
+  if (act === 'join') { applyScenario('starting'); render(); }
+  else if (act === 'retry-full') { applyScenario('full'); render(); }
+  else if (act === 'answer') { S.call = { ...S.call, state: 'live' }; S.callT0 = Date.now(); S.view = 'incall'; render(); }
+  else if (act === 'decline' || act === 'hangup') { S.call = null; S.view = 'idle'; render(); }
+  else if (act === 'call') { S.call = { who: a.dataset.who, role: a.dataset.role, state: 'calling' }; render(); }
+  else if (act === 'retry' || act === 'reconnect') { applyScenario('idle'); render(); }
+  else if (act === 'allow-mic') { S.mic = true; S.view = 'idle'; render(); }
+  else if (act === 'leave') { applyScenario('join'); render(); }
+});
+document.addEventListener('input', e => {
+  const s = e.target.closest('[data-level]'); if (!s) return;
+  S.level[Number(s.dataset.level)] = Number(s.value);
+  s.style.setProperty('--v', s.value + '%');
+});
+
+/* Activity: meters move only where someone talks. */
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+let phase = 0;
+setInterval(() => {
+  const r = root(); if (!r) return; phase += 1;
+  if (isPanel()) CHANNELS.forEach(c => {
+    const who = (S.talkers[c.n] || []).length, mine = !!S.talk[c.n];
+    let v = 0;
+    if (S.link === 'up' && (who || mine)) v = reduce.matches ? 0.7 : 0.35 + 0.65 * Math.abs(Math.sin(phase * (0.37 + c.n * 0.07)) * Math.cos(phase * 0.13 + c.n));
+    if (S.link !== 'up' && who) v = 0.15;
+    r.querySelectorAll(`[data-strip="${c.n}"]`).forEach(el => el.style.setProperty('--act', v.toFixed(3)));
+  });
+  const micv = S.mic && liveChannels().length ? (reduce.matches ? 0.7 : 0.3 + 0.7 * Math.abs(Math.sin(phase * 0.5))) : (S.mic ? 0.04 + 0.05 * Math.abs(Math.sin(phase * 0.9)) : 0);
+  r.style.setProperty('--mic', micv.toFixed(3));
+  r.querySelectorAll('[data-clock="call"]').forEach(el => { el.textContent = mmss(Date.now() - S.callT0); });
+  r.querySelectorAll('[data-clock="start"]').forEach(el => { el.textContent = mmss(Date.now() - S.startT0); });
+  r.querySelectorAll('[data-progress="start"]').forEach(el => el.style.setProperty('--p', Math.min(0.97, (Date.now() - S.startT0) / 60000).toFixed(3)));
+}, 90);
+
+/* Mockup chrome: state switcher, frame and theme. Not part of the design. */
+function mountSwitcher() {
+  const bar = document.createElement('div');
+  bar.className = 'mk'; bar.setAttribute('aria-label', 'Mockup controls');
+  bar.innerHTML = `<a class="mk-home" href="index.html">Directions</a>
+    <label><span class="mk-vh">State</span><select id="mk-state">${STATES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+    <div class="mk-seg" role="group" aria-label="Width"><button type="button" data-mk-frame="desk">Desktop</button><button type="button" data-mk-frame="phone">390</button></div>
+    <div class="mk-seg" role="group" aria-label="Theme"><button type="button" data-mk-theme="auto">Auto</button><button type="button" data-mk-theme="light">Light</button><button type="button" data-mk-theme="dark">Dark</button></div>`;
+  document.body.appendChild(bar);
+  bar.querySelector('#mk-state').addEventListener('change', e => { applyScenario(e.target.value); render(); });
+  bar.addEventListener('click', e => {
+    const f = e.target.closest('[data-mk-frame]'); if (f) setFrame(f.dataset.mkFrame);
+    const t = e.target.closest('[data-mk-theme]'); if (t) setTheme(t.dataset.mkTheme);
+  });
+}
+function setFrame(f) {
+  document.body.dataset.frame = f;
+  document.querySelectorAll('[data-mk-frame]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mkFrame === f));
+}
+function setTheme(t) {
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t;
+  document.querySelectorAll('[data-mk-theme]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mkTheme === t));
+}
+function boot() {
+  const q = new URLSearchParams(location.search);
+  mountSwitcher();
+  setFrame(q.get('w') === 'phone' ? 'phone' : 'desk');
+  setTheme(q.get('theme') || 'auto');
+  if (q.get('chrome') === '0') document.body.classList.add('mk-hidden');
+  applyScenario(q.get('state') || 'idle');
+  render();
+}
+document.addEventListener('DOMContentLoaded', boot);
+
+const MARK = `<svg class="mark" viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="none" stroke="currentColor" stroke-width="2"/><rect x="7" y="13" width="3" height="8" rx="1.5" fill="currentColor"/><rect x="12.5" y="7" width="3" height="14" rx="1.5" fill="currentColor"/><rect x="18" y="10" width="3" height="11" rx="1.5" fill="currentColor"/></svg>`;
+const brand = () => `<div class="brand">${MARK}<h1 class="show">${esc(SHOW.name)}</h1></div>`;
+
+function tile(c) {
+  const key = c.n <= 9 ? `<kbd>${c.n}</kbd>` : '';
+  const mid = c.talk
+    ? `<button class="talk" type="button" data-talk="${c.n}" aria-label="Talk ${c.name}">${S.mic ? '' : ICON.micOff}<span>Talk</span><small data-latch="${c.n}"></small></button>`
+    : `<div class="plate">Listen</div>`;
+  return `<section class="tile" data-strip="${c.n}" aria-label="${c.n} ${esc(c.name)}">
+    <header><span class="num" aria-hidden="true">${c.n}</span><h2>${esc(c.name)}</h2>${key}</header>
+    <p class="who" data-talkers="${c.n}"></p>
+    ${mid}
+    <div class="lis"><button class="ear" type="button" data-listen="${c.n}" aria-label="Listen ${esc(c.name)}"><span class="on">${ICON.ear}</span><span class="off">${ICON.earOff}</span></button>
+    <input type="range" min="0" max="100" value="${S.level[c.n]}" style="--v:${S.level[c.n]}%" data-level="${c.n}" aria-label="${esc(c.name)} level"></div>
+  </section>`;
+}
+
+function callRow() {
+  const c = S.call;
+  if (c && c.state === 'ringing') return `<section class="row" role="alert" aria-label="Call"><h2>Call</h2><div class="call ringing">${ICON.phone.replace('class="ic"', 'class="ic ring"')}<div><div class="who">${esc(c.who)}</div><div class="role">${esc(c.role)}</div></div>
+    <div class="acts"><button class="btn go" type="button" data-action="answer">${ICON.phone}Answer</button><button class="btn stop" type="button" data-action="decline">Decline</button></div></div></section>`;
+  if (c) return `<section class="row" aria-label="Call"><h2>Call</h2><div class="call">${ICON.phone}<div><div class="who">${esc(c.who)}</div><div class="role">${c.state === 'live' ? `<span data-clock="call">0:00</span>` : 'Calling'}</div></div>
+    <div class="acts"><button class="btn stop" type="button" data-action="hangup">${ICON.hang}Hang up</button></div></div></section>`;
+  return `<section class="row" aria-label="Crew"><h2>Crew</h2><div class="crew">${ROSTER.map(p => `<button class="person" type="button" ${p.on ? `data-action="call" data-who="${esc(p.name)}" data-role="${esc(p.role)}"` : 'aria-disabled="true"'} aria-label="Call ${esc(p.name)}, ${esc(p.role)}"><span class="dot"></span>${esc(p.name)} <small>${esc(p.role)}</small></button>`).join('')}</div></section>`;
+}
+
+window.RENDER = {
+  join: () => `<main class="gate"><form class="card" onsubmit="event.preventDefault()">
+      <div class="brand">${MARK}<span>CoreVideo Connect</span></div>
+      <h1>${esc(SHOW.name)}</h1><p class="sub">${esc(ME.role)}</p>
+      <div class="field"><label for="nm">Name</label><input id="nm" value="${esc(ME.name)}" autocomplete="name"></div>
+      <div class="field"><label for="mic">Mic</label><div class="with-meter"><select id="mic"><option>Headset Mic (USB)</option><option>MacBook Pro Microphone</option></select><span class="meter"><i></i></span></div></div>
+      <div class="field"><label for="out">Headphones</label><select id="out"><option>Headset (USB)</option><option>System default</option></select></div>
+      <button class="btn primary big" type="submit" data-action="join">Join</button>
+    </form></main>`,
+  starting: () => `<main class="gate"><div class="card" role="status">
+      <div class="brand">${MARK}<span>${esc(SHOW.name)}</span></div>
+      <h1 class="big-state">Starting</h1>
+      <div class="progress" data-progress="start"><i></i></div>
+      <div class="meta"><span class="clock" data-clock="start">0:00</span><span class="me">~1:00</span></div>
+    </div></main>`,
+  full: () => `<main class="gate"><div class="card" role="status">
+      <div class="brand">${MARK}<span>${esc(SHOW.name)}</span></div>
+      <h1 class="big-state">Show full</h1>
+      <div class="meta"><span class="clock">${SHOW.seats} / ${SHOW.seats}</span></div>
+      <button class="btn primary big" type="button" data-action="retry-full">Try again</button>
+    </div></main>`,
+  panel: () => `
+    <header class="top">${brand()}<span class="me"><b>${esc(ME.name)}</b> · ${esc(ME.role)}</span><span class="spacer"></span>
+      <span class="keys"><kbd>1</kbd>–<kbd>9</kbd> Talk <kbd>⇧</kbd> Latch</span>
+      ${S.mic ? `<span class="chip">${ICON.mic}<b>Headset Mic</b><span class="meter"><i></i></span></span>` : `<span class="chip status-bad">${ICON.micOff}<b class="status-bad">No mic</b></span>`}
+      ${S.link === 'up' ? `<span class="chip"><span class="status-ok">${ICON.link}</span><b>42 ms</b></span>` : `<span class="chip"><span class="status-bad">${ICON.linkOff}</span><b>Offline</b></span>`}
+      <button class="leave" type="button" data-action="leave" aria-label="Leave">${ICON.leave}<span>Leave</span></button>
+      <div class="livebar" role="status">${ICON.mic}<span>Mic on</span><span data-live-label></span><span class="meter"><i></i></span></div>
+    </header>
+    ${S.link === 'down' ? `<div class="alertbar bad" role="alert">${ICON.linkOff}<span>Reconnecting · attempt 3</span><button class="btn" type="button" data-action="reconnect">Retry now</button></div>` : ''}
+    ${!S.mic ? `<div class="alertbar bad" role="alert">${ICON.micOff}<span>Mic blocked</span><button class="btn" type="button" data-action="allow-mic">Allow mic</button></div>` : ''}
+    ${callRow()}
+    <main class="grid">${CHANNELS.map(tile).join('')}</main>`,
+};
+</script>
+</body>
+</html>

@@ -518,6 +518,15 @@ Design the tests pin:
     revoked or expired link; `409` max uses reached. The code never appears in any URL path or query
     the Worker sees (request URLs are logged): guest link URLs are `${PUBLIC_ORIGIN}/j#<code>`, a
     fragment the browser never sends, and the web client reads `location.hash`.
+    A `200` also returns `rejoin`: an opaque 128-bit random credential (26 base32), only its SHA-256
+    stored (`guest_rejoins`, migration 0003), bound to the link, the member and the normalized guest
+    name, valid 12 h. `POST /api/guest {code, rejoin}` (any `name` ignored; the bound name is signed)
+    re-mints a join token **without consuming a use**, also when the link is used up, while the link
+    is unrevoked and unexpired and its member is still that guest_link member (revoking the link,
+    deleting the member or changing its kind ends it for good). Unknown, expired or foreign rejoin →
+    `404` like a bad code; rate limited like the rest; `202`/`503` unchanged and never consume.
+    `200 {node, token}` (no new credential). Added in Task 10's fix round (controller ruling) so
+    reconnects and the `Draining` re-join never spend a one-use link.
   - `POST /api/join` `Authorization: Bearer <platform access token>` body `{show}` → as above;
     `401` bad token; `403` wrong org, show not in `shows`, or person not a member of the show.
   - `GET /.well-known/jwks.json` → Connect public keys.
@@ -670,7 +679,10 @@ activity light; calls and roster in their own rows. The look is the owner's to d
   Task 9 design. Join flow: `/j#<code>` (code read from `location.hash`, never sent in a URL) → name field →
   `POST /api/guest {code, name}` (`202` → "Starting",
   retry after `retry_after_s`, give up after 3 minutes; `503` → "at capacity") → mic permission
-  (denied/absent → listen-only, said on screen) → `ConnectSession.join`. No sign-in button yet
+  (denied/absent → listen-only, said on screen) → `ConnectSession.join`. The `rejoin` from the `200`
+  is kept in `sessionStorage` per tab, keyed by the code; every later placement for that code
+  (reconnect loop, the `Draining` re-join, a reload) posts `{code, rejoin}` instead, so it never spends
+  a use (a refused rejoin falls back to the name only when the person presses Join). No sign-in button yet
   (platform phase 3 dependency).
 - [ ] **Step 4: Run** — passes.
 - [ ] **Step 5: Failing Playwright tests** (`tests/e2e-browser`): `seed.ts` starts `wrangler dev` with

@@ -67,13 +67,44 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `insecure-test-key` feature is on; only tests enable it (`cargo test -p connect-auth --features insecure-test-key`,
   a separate CI step), never a node build
 - `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
+- `web/` the React + Vite web client (npm workspace), built to `web/dist`, which the Worker serves
+  (`assets` in `wrangler.jsonc`: SPA fallback, `/api/*`, `/internal/*`, `/.well-known/*` always run the
+  Worker first). Design: `docs/design/web-panel.md` (owner's pick, Direction A "Running lights";
+  mockup in `docs/design/mockups/`). Guest join `/j#<code>`: the code is read from the fragment only and
+  posted in a JSON body (`src/net/join.ts`: 202 "Starting" retried after `retry_after_s` for up to
+  3 minutes, 503 "Show full" never looped, 429 waits `retry-after`, a node `Draining` refusal re-joins
+  through the Worker once; the `rejoin` credential is kept per tab in sessionStorage by code and sent on every
+later placement, so reconnects never spend a use). `src/net/session.ts` `ConnectSession` (WSS control read continuously,
+  2 s pings, WebRTC peer with the munged offer from `src/net/sdp.ts`); `src/state/panel.ts` pure reducer,
+  `outbound(prev, next)` derives every message sent and `txEnabled` is Gate 1 (mic track on only while a
+  talk key is down/latched or a call key is down); listen levels are clamped finite to -60..=6.
+  Keyboard: 1-9 strips 1-9, 0 / - / = strips 10-12, Shift latches, a tap under 260 ms latches.
+  `src/testhooks.ts` (chirp mic, remote-mix recorder) is built only by `vite build --mode e2e` into
+  `target/e2e-web/dist`, never into `web/dist`. No explanatory UI copy (owner rule)
+- `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
+  `devnode` example and the chirp CLI, starts `wrangler dev` (fresh local D1, test key allowed,
+  `STATIC_NODE_URL` at the node) and the node, and seeds a 12-channel show and four guest links through
+  the admin CLI; scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
+  90% of bursts; C on 2 only: zero detections and nothing above -60 dBFS RMS while A talks, then a
+  positive control: A talks on 2 and C hears it), `rejoin` (one-use link: the connection drops, the panel reconnects
+  through the rejoin credential and hears again), `no_mic` (listen-only, keys
+  disabled, still hears), `latency` (30 bursts A to B, p50/p95 to `test-results/latency.json`, reported not
+  gated), `a11y` (axe on join, Starting, Show full and the panel idle, talking, in a call, connection lost and audio
+  did not connect, light and dark: no serious or critical violations; screenshots in
+  `target/e2e-browser/shots/`)
+- `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it
+  trusts the committed test key (examples build with dev-dependencies) and refuses a non-loopback Worker
+  or a `CONNECT_NODE_ID`. Never a node build; the `connect-server` binary still refuses the test key
 - `services/connect/` the Connect Worker (Cloudflare Workers + D1, wrangler 4.176.0; npm workspace of the
   root `package.json`). Show config, guest links (128-bit codes, only SHA-256 stored, uses counted by one
   conditional UPDATE and only on a `200`), signed-in joins (platform person access tokens verified by
   `src/platform-verify/`, a verbatim copy of `cvp-platform-core` `services/platform/src/verify/` at the
   commit named in each file header: never edit it, re-copy it), ES256 join tokens (`src/sign.ts`), JWKS,
   node reads (`/internal/shows/:id/config|version`) and the phase 0 bootstrap admin API
-  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). Join code sees only `Placer` (`src/placer.ts`):
+  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). A guest `200` also returns `rejoin` (128-bit,
+only its SHA-256 in `guest_rejoins`, bound to link + member + name, 12 h); `POST /api/guest {code, rejoin}`
+re-mints a token without consuming a use, even on a used-up link, while the link is unrevoked and unexpired
+and its member is still that guest_link member; anything else is 404 like a bad code. Join code sees only `Placer` (`src/placer.ts`):
   `StaticPlacer` while `STATIC_NODE_URL` is set (local dev, e2e; the static `NODE_SECRET` then reads every
   show), otherwise the capacity placer (`src/alloc/`, Task 12). `/api/guest`, `/api/join` and node bootstrap
   are rate limited per IP (`JOIN_LIMIT`, 1200 a minute) Config writes validate the whole new `ShowConfig`
@@ -107,8 +138,8 @@ The node binary reads its secret from `CONNECT_NODE_SECRET` in the environment; 
 fills it by calling `POST /internal/nodes/bootstrap {code}` (the binary has no bootstrap client).
 
 `infra/aws/` holds the Connect-only IAM policy (`iam-policy.json`, checked by `test/alloc/aws.test.ts`) and
-the launch template and DNS notes. Further crates, `web/` (client) and `infra/node/` arrive with later plan
-tasks; see the plan's file structure.
+the launch template and DNS notes. `infra/node/` arrives with a later plan task; see the plan's file
+structure.
 
 ## Build and test
 
@@ -134,6 +165,16 @@ npm run typecheck -w services/connect
 npm test -w services/connect          # vitest in the Workers runtime, local D1
 ```
 
+The web client and its browser e2e (from the repo root; Playwright needs Chromium once:
+`npx playwright install chromium` in `tests/e2e-browser`, and cargo on PATH):
+
+```sh
+npm run typecheck -w web
+npm test -w web                        # vitest: reducer, SDP munging, join flow
+npm run build -w web                   # web/dist, served by the Worker
+cd tests/e2e-browser && npx playwright test   # about 3 minutes
+```
+
 After changing `services/connect/wrangler.jsonc`, regenerate `worker-configuration.d.ts` with
 `npm run types -w services/connect` (CI runs `wrangler types --check`). Local dev: copy
 `services/connect/.dev.vars.example` to `.dev.vars`, apply migrations with
@@ -141,7 +182,9 @@ After changing `services/connect/wrangler.jsonc`, regenerate `worker-configurati
 it with `CONNECT_URL=... CONNECT_ADMIN_KEY=... npm run admin -w services/connect -- <command>`.
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests and the mixer bench on ubuntu, windows and macos, and the `worker`
-job (ubuntu: npm ci, `wrangler types --check`, typecheck, test). ubuntu, windows and worker gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows and worker
+job (ubuntu: npm ci, `wrangler types --check`, typecheck, test), and the `web` job (ubuntu: web typecheck,
+unit tests and build, then the Playwright browser e2e; latency printed and uploaded with the logs and
+screenshots as the `e2e-browser` artifact). ubuntu, windows, worker and web gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 

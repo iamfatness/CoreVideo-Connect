@@ -5,6 +5,8 @@ import {
   call,
   CONNECT_ISS,
   connectJwks,
+  personId,
+  put,
   createLink,
   post,
   ScriptedPlacer,
@@ -211,5 +213,150 @@ describe("guest join", () => {
     const ok = await post(deps, "/api/guest", { code: link.code, name: "A" });
     expect(ok.status).toBe(200);
     expect(await uses(link.id)).toBe(1);
+  });
+});
+
+// Guest rejoin (controller ruling, Task 10 fix round 1): a 200 also returns `rejoin`, a 128-bit
+// credential bound to the link, member and name, stored only as its SHA-256, valid 12 h. Posting
+// {code, rejoin} re-mints a token without consuming a use, even when the link is used up.
+describe("guest rejoin", () => {
+  type Joined = { node: string; token: string; rejoin: string };
+  const sha256 = async (s: string) =>
+    [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const tokenName = async (deps: ReturnType<typeof testDeps>, token: string) => {
+    const r = await verifyJoinToken(token, (await connectJwks(deps)) as never, CONNECT_ISS, deps.clock.now);
+    return r.ok ? r.claims.name : null;
+  };
+  async function first(deps: ReturnType<typeof testDeps>, max_uses = 1) {
+    const s = await seedShow(deps);
+    const link = await createLink(deps, s, { max_uses });
+    const res = await post(deps, "/api/guest", { code: link.code, name: " Cam 3 " });
+    expect(res.status).toBe(200);
+    return { s, link, body: (await res.json()) as Joined };
+  }
+
+  it("guest_join_returns_rejoin_stored_only_as_hash", async () => {
+    const deps = testDeps();
+    const { link, body } = await first(deps);
+    expect(body.rejoin).toMatch(/^[a-z2-7]{26}$/);
+    expect(body.rejoin).not.toBe(link.code);
+    const rows = await env.DB.prepare("SELECT * FROM guest_rejoins").all<Record<string, unknown>>();
+    const dump = JSON.stringify(rows.results);
+    expect(dump).not.toContain(body.rejoin);
+    expect(dump).toContain(await sha256(body.rejoin));
+  });
+
+  it("rejoin_after_max_uses_reached_200_and_uses_unchanged", async () => {
+    const deps = testDeps();
+    const { link, body } = await first(deps, 1);
+    expect(await uses(link.id)).toBe(1);
+    expect((await post(deps, "/api/guest", { code: link.code, name: "Cam 3" })).status).toBe(409);
+    // The bound name is used; a name in the body is ignored.
+    const res = await post(deps, "/api/guest", { code: link.code, rejoin: body.rejoin, name: "Somebody Else" });
+    expect(res.status).toBe(200);
+    const again = (await res.json()) as Joined;
+    expect(again.node).toBe("wss://node.test");
+    expect(await tokenName(deps, again.token)).toBe("Cam 3");
+    expect(await uses(link.id)).toBe(1);
+    // Without a name too, and many times.
+    for (let i = 0; i < 3; i++) expect((await post(deps, "/api/guest", { code: link.code, rejoin: body.rejoin })).status).toBe(200);
+    expect(await uses(link.id)).toBe(1);
+  });
+
+  it("rejoin_parallel_all_succeed_without_consuming", async () => {
+    const deps = testDeps();
+    const { link, body } = await first(deps, 1);
+    const results = await Promise.all(Array.from({ length: 10 }, () => post(deps, "/api/guest", { code: link.code, rejoin: body.rejoin })));
+    expect(results.map((r) => r.status)).toEqual(Array(10).fill(200));
+    expect(await uses(link.id)).toBe(1);
+  });
+
+  it("rejoin_with_another_links_code_404", async () => {
+    const deps = testDeps();
+    const { s, body } = await first(deps);
+    const other = await createLink(deps, s);
+    expect((await post(deps, "/api/guest", { code: other.code, rejoin: body.rejoin })).status).toBe(404);
+    expect(await uses(other.id)).toBe(0);
+  });
+
+  it("rejoin_unknown_or_malformed_404", async () => {
+    const deps = testDeps();
+    const { link, body } = await first(deps);
+    for (const rejoin of ["a".repeat(26), body.rejoin.slice(1), body.rejoin + "a", body.rejoin.toUpperCase() + "!", "x".repeat(300)]) {
+      expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status, rejoin).toBe(404);
+    }
+    for (const rejoin of [5, null, ["a"]]) {
+      expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status, JSON.stringify(rejoin)).toBe(400);
+    }
+  });
+
+  it("rejoin_expired_after_12h_404", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const link = await createLink(deps, s, { expires_at: deps.clock.now + 48 * 3600 });
+    const { rejoin } = (await (await post(deps, "/api/guest", { code: link.code, name: "A" })).json()) as Joined;
+    deps.clock.now += 12 * 3600 - 1;
+    expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status).toBe(200);
+    deps.clock.now += 1;
+    expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status).toBe(404);
+  });
+
+  it("rejoin_after_link_expired_404", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const link = await createLink(deps, s, { expires_at: deps.clock.now + 600 });
+    const { rejoin } = (await (await post(deps, "/api/guest", { code: link.code, name: "A" })).json()) as Joined;
+    deps.clock.now += 600;
+    expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status).toBe(404);
+  });
+
+  it("rejoin_revoked_link_or_member_gone_or_not_guest_404", async () => {
+    // Link revoked.
+    let deps = testDeps();
+    let j = await first(deps);
+    expect((await call(deps, `/api/admin/links/${j.link.id}`, { method: "DELETE", headers: ADMIN })).status).toBe(200);
+    expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
+    // Member deleted.
+    deps = testDeps();
+    j = await first(deps);
+    expect((await call(deps, `/api/admin/shows/${j.s.show}/members/${j.s.guest}`, { method: "DELETE", headers: ADMIN })).status).toBe(200);
+    expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
+    // Member leaves guest_link kind, then comes back: the credential stays dead.
+    deps = testDeps();
+    j = await first(deps);
+    const member = (kind: string, person: string | null) => ({ kind, person, name: "Guest", assigns: [] });
+    expect((await put(deps, `/api/admin/shows/${j.s.show}/members/${j.s.guest}`, member("person", personId()))).status).toBe(200);
+    expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
+    expect((await put(deps, `/api/admin/shows/${j.s.show}/members/${j.s.guest}`, member("guest_link", null))).status).toBe(200);
+    expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
+  });
+
+  it("rejoin_while_starting_202_and_at_capacity_503_never_consume", async () => {
+    const placer = new ScriptedPlacer([
+      { state: "ready", node: "wss://n1.test" },
+      { state: "starting", retry_after_s: 9 },
+      { state: "at_capacity" },
+      { state: "ready", node: "wss://n2.test" },
+    ]);
+    const deps = testDeps({ placer });
+    const s = await seedShow(deps);
+    const link = await createLink(deps, s, { max_uses: 1 });
+    const { rejoin } = (await (await post(deps, "/api/guest", { code: link.code, name: "A" })).json()) as Joined;
+    const starting = await post(deps, "/api/guest", { code: link.code, rejoin });
+    expect(starting.status).toBe(202);
+    expect(await starting.json()).toEqual({ status: "starting", retry_after_s: 9 });
+    expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status).toBe(503);
+    const ok = await post(deps, "/api/guest", { code: link.code, rejoin });
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as Joined).node).toBe("wss://n2.test");
+    expect(await uses(link.id)).toBe(1);
+  });
+
+  it("rejoin_is_rate_limited", async () => {
+    const deps = testDeps();
+    const { link, body } = await first(deps);
+    deps.limit = async () => false;
+    const res = await post(deps, "/api/guest", { code: link.code, rejoin: body.rejoin });
+    expect(res.status).toBe(429);
   });
 });
