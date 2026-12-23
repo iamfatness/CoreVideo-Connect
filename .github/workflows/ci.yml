@@ -40,6 +40,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --workspace
+      # Reports one 10 ms tick for 100 sessions, 32 channels, 10 talkers (budget: under 1 ms).
+      - name: mixer bench
+        run: cargo bench -p connect-mixer --bench mix -- --warm-up-time 1 --measurement-time 3
       # connect-auth's vector tests need the committed test key trusted (feature
       # insecure-test-key); without it (above, and every node build) that key is refused.
       - name: cargo clippy (connect-auth test key)
