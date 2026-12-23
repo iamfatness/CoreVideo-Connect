@@ -88,6 +88,7 @@ Anti-goals — a release that does any of these has failed even if it works:
 | Event pass | Standalone (no subscription) or top-up for subscribers; expiry mid-show cuts nobody off |
 | Dante | Customer's Dante Virtual Soundcard or Dante interface, seen as an ordinary audio device; native Dante SDK later if customers ask |
 | Cloud capacity (2026-12-22) | Cloud servers start and stop on their own so idle time costs nothing; organisations share servers; each server has a member limit, shows are placed by capacity, and new AWS servers start when the running ones are full |
+| Pro panel keys (2026-12-23) | First release adds call signal, reply key, remote mic kill and all-talk, after a comms-domain design review against professional intercom panels |
 | LAN latency (2026-12-23) | Release gate 75 ms p95 for wired native apps on normal audio settings; opt-in low-latency mode (exclusive device, low-delay codec) aiming at 50 ms, published separately |
 | Managing it (2026-12-22) | Everything from manage.corevideo.io: customers see shows and seats only; the owner gets a Servers page (platform admin) to watch and override |
 
@@ -236,6 +237,17 @@ Model (stored per show in the Connect Worker):
 - **Roles (call):** templates of channel assignments (Producer, TD, Camera, Talent, A1, Stage). The
   platform's crew role (`td`, `a1`, `producer`, ...) picks the default template at join.
 - **Private call:** member to member, off the party lines; ring, answer, hang up.
+- **Call signal (owner 2026-12-23):** a member with talk on a channel can send a call signal on it:
+  every listener's tile flashes and a short tone plays, so people with a headset off or a channel
+  turned down notice. Rate-limited per member; shown on the roster as who called.
+- **Reply key (owner 2026-12-23):** one key that talks back to whoever last spoke to you, on the
+  channel or call they used, while held (latchable like any key). Only routes the member is allowed
+  to talk on.
+- **Remote mic kill (owner 2026-12-23):** roles marked as controllers (Producer, Director, TD by
+  default) can drop another member's latched keys and mute their input until that member presses a
+  key again. Logged on the roster; never disconnects anyone.
+- **All-talk (owner 2026-12-23):** a key, given by role (Producer/Director by default), that talks on
+  every channel the member may talk on at once.
 - **IFB:** a feed path into a talent member's ear. An IFB key on a producer's panel talks into that
   talent's ear and ducks their program feed by a set amount (default 12 dB, call).
 - **Program feeds:** listen-only sources (show audio, mix-minus, a director's return). Sources: a desktop
@@ -368,7 +380,7 @@ task follows the platform spec section 12.1 table.
 | Phase | Delivers | Done when |
 |---|---|---|
 | 0 | Latency spike (full budget measured, browser and native), repo, protocol, `connect-server` mixer (party lines, private calls), web client, Connect Worker, platform sign-in and guest links, CI isolation and latency harness, capacity manager (placement, automatic start/stop and launch of AWS nodes), measured node capacity | Two browsers talk on two channels with isolation proven and latency measured on a cloud node; a full node causes a second to launch and idle nodes stop, with no session cut |
-| 1 | Feeds, IFB, tally (CVP via tally service), admin page, roles, Servers page in manage.corevideo.io | A CVP show's producer IFBs talent while tally shows on air; the owner runs the fleet from the Servers page |
+| 1 | Feeds, IFB, tally (CVP via tally service), admin page, roles, call signal, reply key, remote mic kill, all-talk, Servers page in manage.corevideo.io | A CVP show's producer IFBs talent while tally shows on air; the owner runs the fleet from the Servers page |
 | 2 | `connect-core` + iPhone | iPhone member with headset meets latency target, keeps working with the screen off |
 | 3 | Mac | Global PTT hotkey, device choice, tally bridge (ATEM/vMix/OBS) |
 | 4 | Windows | Same as Mac, PTT works while CVP has focus |
