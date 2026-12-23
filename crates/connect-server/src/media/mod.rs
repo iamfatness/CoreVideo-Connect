@@ -47,6 +47,11 @@ pub const TICK: Duration = Duration::from_millis(10);
 pub const SILENT_LIMIT: Duration = Duration::from_secs(3);
 /// A session whose media never connects is removed after this.
 pub const CONNECT_LIMIT: Duration = Duration::from_secs(20);
+/// The `Error` message (code `Internal`) sent when media never connected within
+/// [`CONNECT_LIMIT`]. The web client matches this exact text (`MEDIA_DID_NOT_CONNECT` in
+/// `web/src/net/session.ts`) to tell "UDP blocked" apart from other failures; phase 0 has no
+/// dedicated `ErrorCode` for it. `tests::media_did_not_connect_text_is_pinned` keeps both in step.
+pub const MEDIA_DID_NOT_CONNECT: &str = "media did not connect";
 /// `Talking` is sent at most this often.
 pub const TALKING_EVERY: Duration = Duration::from_millis(100);
 /// Messages queued per client before it counts as stuck and is dropped.
@@ -868,7 +873,7 @@ impl Show {
             let reason = if s.failed || !s.rtc.is_alive() {
                 Some("media connection closed")
             } else if !s.connected && now.duration_since(s.joined) > CONNECT_LIMIT {
-                Some("media did not connect")
+                Some(MEDIA_DID_NOT_CONNECT)
             } else if let (Some(since), Some(up)) = (s.transmit_since, s.connected_at) {
                 // From the latest of: keyed, media connected, last audio. Keying before ICE has
                 // connected is not a dropped connection (CONNECT_LIMIT covers that case).
@@ -959,6 +964,20 @@ fn call_error(e: MixError) -> ServerMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The web client recognises this failure by its exact text (no `ErrorCode` for it in phase 0):
+    /// change both together. See `MEDIA_DID_NOT_CONNECT` in web/src/net/session.ts.
+    #[test]
+    fn media_did_not_connect_text_is_pinned() {
+        assert_eq!(MEDIA_DID_NOT_CONNECT, "media did not connect");
+        let web = include_str!("../../../../web/src/net/session.ts");
+        assert!(
+            web.contains(&format!(
+                "export const MEDIA_DID_NOT_CONNECT = \"{MEDIA_DID_NOT_CONNECT}\";"
+            )),
+            "web/src/net/session.ts must match the node's media-did-not-connect text"
+        );
+    }
 
     #[test]
     fn tick_guard_leaves_room_for_the_spin() {

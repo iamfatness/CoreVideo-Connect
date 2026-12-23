@@ -2,6 +2,11 @@
   "name": "corevideo-connect",
   "private": true,
   "workspaces": [
-    "services/connect"
-  ]
+    "services/connect",
+    "web",
+    "tests/e2e-browser"
+  ],
+  "overrides": {
+    "playwright-core": "1.65.2"
+  }
 }

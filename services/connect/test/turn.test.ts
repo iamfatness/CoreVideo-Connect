@@ -97,7 +97,7 @@ describe("join answers carry ice", () => {
     const res = await post(deps, "/api/guest", { code: link.code, name: "A" });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { node: string; token: string; ice: Ice[] };
-    expect(Object.keys(body).sort()).toEqual(["ice", "node", "token"]);
+    expect(Object.keys(body).sort()).toEqual(["ice", "node", "rejoin", "token"]);
     expect(body.node).toBe(NODE_URL);
     const [server] = body.ice;
     expect(server!.username).toBe(`${T0 + TURN_TTL_S}:${s.guest}`);
@@ -105,6 +105,27 @@ describe("join answers carry ice", () => {
     const other = await turnSecret(env.NODE_SECRET_KEY, "bbbbbbbbbbbbbbbb");
     expect(server!.credential).toBe(await coturn(mine, server!.username));
     expect(server!.credential).not.toBe(await coturn(other, server!.username));
+  });
+
+  it("guest_rejoin_carries_ice_for_the_same_member", async () => {
+    const deps = testDeps({ placer: new ScriptedPlacer([{ state: "ready", node: NODE_URL }]) });
+    const s = await seedShow(deps);
+    const link = await createLink(deps, s);
+    const first = (await (await post(deps, "/api/guest", { code: link.code, name: "A" })).json()) as { rejoin: string };
+    deps.clock.now += 600;
+    const res = await post(deps, "/api/guest", { code: link.code, rejoin: first.rejoin });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { node: string; token: string; ice: Ice[] };
+    expect(Object.keys(body).sort()).toEqual(["ice", "node", "token"]);
+    expect(body.ice[0]!.username).toBe(`${deps.clock.now + TURN_TTL_S}:${s.guest}`);
+    expect(body.ice[0]!.credential).toBe(await coturn(await turnSecret(env.NODE_SECRET_KEY, NODE_ID), body.ice[0]!.username));
+    // The static node: an empty list, on rejoin too.
+    const st = testDeps();
+    const s2 = await seedShow(st);
+    const l2 = await createLink(st, s2);
+    const f2 = (await (await post(st, "/api/guest", { code: l2.code, name: "B" })).json()) as { rejoin: string };
+    const r2 = (await (await post(st, "/api/guest", { code: l2.code, rejoin: f2.rejoin })).json()) as { ice: Ice[] };
+    expect(r2.ice).toEqual([]);
   });
 
   it("guest_join_without_node_secret_key_500_and_use_not_counted", async () => {

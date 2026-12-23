@@ -1,0 +1,150 @@
+# Web panel design: Direction A "Running lights"
+
+Owner pick from the Task 9 design round (three directions, 2026-12-19). The real panel in `web/`
+follows this document; the mockup it came from is `mockups/direction-a.html` (open it in a browser,
+use the state switcher bottom right) with screenshots `mockups/a-*.png`.
+
+Product notes the mockups were built against: crews glance at the panel between other tasks, often
+in a dark control room, sometimes on a phone in a venue; guests join from a link with no account. A
+crew member must find and key the right channel in under a second without looking twice. Every
+assigned channel is visible at once, with no group paging.
+
+## Principles
+
+- Glanceable first: talk state and activity readable from across a desk.
+- Every channel at once.
+- Big, unambiguous talk keys; a live mic is never subtle.
+- Loud failure: connection and mic problems are shown, not hidden.
+- No explanatory UI copy (owner rule): labels, values, actions and status only. No subtitles,
+  helper sentences, reassurance lines or descriptions of how things work. A status line a person
+  acts on is fine and stays short.
+- Colour is never the only carrier: every strip has its number and name, talk state has a label.
+
+## Layout
+
+Desktop (wider than 1100 px):
+
+1. **Top bar** (surface, 1 px bottom rule): brand mark and show name; the member's name; keyboard
+   legend (`1`-`9` Talk, `⇧` Latch); mic chip (mic name and a live level meter, or "Listen only" in
+   the alert colour); link chip (control round trip in ms, or "Offline"); Leave.
+   While any key is on, a full-width **live bar** covers the top bar: inverse colours, mic icon,
+   "Mic on", the keyed channel names joined with " + ", and the mic meter.
+2. **Alert bars** (only when needed, under the top bar, tinted with the alert colour): one line of
+   status and one action.
+3. **Crew row**: label "Crew", then one pill per other person on the show (green dot, name); a pill
+   calls that person. While a call exists the row shows the call instead (see States).
+4. **Channel grid**: 6 columns of tiles (2 rows for 12 channels), 12 px gaps.
+
+Tile, top to bottom:
+
+- header: strip number badge in the channel colour, channel name, key cap (`1`-`9`, `0`, `-`, `=`);
+- talker line: the names of the others talking on the channel;
+- the talk key (outlined in the channel colour, "TALK"; filled in the channel colour while on, with
+  "Talking" or "Latched" under it), or, on a listen-only assign, a "LISTEN" plate;
+- listen row: headphone toggle (filled in the channel colour while listening, crossed out when off)
+  and the level slider (-60 to +6 dB, filled to the level in the channel colour).
+
+While anyone talks on a channel its tile **glows**: the background mixes in the channel colour
+(34% light, 42% dark) and the border takes the channel colour. A channel that is not being
+listened to dims its name and talker line and glows at only 8%.
+
+Mid widths (721-1100 px): 4 columns, keyboard legend hidden.
+
+Phone (720 px and below, container query; 390 px reference with no horizontal scroll): the top bar
+wraps (brand on its own line, then mic chip, link chip, Leave as an icon); member name and keyboard
+legend hidden; tiles in 2 columns with 72 px talk keys; key caps hidden; the call row's buttons
+fill the width (48 px tall).
+
+## Colour, type, shape
+
+- Tokens in OKLCH on `:root`, light and dark (dark follows `prefers-color-scheme`; `data-theme`
+  forces either). Ground, surface, raise, line, three inks, inverse, ok / warn / bad.
+- Channel colour: the hue of the show's `#rrggbb` colour at the theme's lightness and chroma
+  (`oklch(from <colour> 50%/76% 0.16/0.15 h)`; light is 50%, not the mockup's 56%, so small labels on a filled key pass AA), so every channel reads at the same weight; text on
+  it uses `--on-ch`. Browsers without relative colour syntax use the show's colour as is.
+- Type: Barlow (400-700) for text and numbers (tabular), Barlow Semi Condensed (600-700) for show
+  name, channel names, talk keys and big states. Self-hosted (`@fontsource`), no font CDN.
+- Radii: tiles 14 px, keys 10 px, chips and buttons 8 px, pills 20 px. Focus ring 3 px in the
+  inverse ink, 2 px offset.
+- Motion: background and border transitions of 60-150 ms; the incoming-call phone icon rings
+  (only without `prefers-reduced-motion: reduce`).
+
+## Keyboard map
+
+| Key | Strip |
+| --- | --- |
+| `1`-`9` (top row or numpad) | strips 1-9 |
+| `0` | strip 10 |
+| `-` | strip 11 |
+| `=` | strip 12 |
+
+- Hold: momentary talk while the key is down.
+- Shift+key: latch; Shift+key again unlatches.
+- A tap shorter than 260 ms latches (keys and pointer alike); pressing a latched key unlatches it.
+- Strips are positions in the show's channel order, not channel ids.
+- On the focused talk key, Space or Enter toggles the latch.
+- Window blur or a hidden tab releases momentary keys; latches stay.
+- Keys are ignored while typing in a text field.
+
+Pointer and touch: press and hold talks, a tap under 260 ms latches, a press on a latched key
+unlatches. Talk keys suppress text selection, the context menu and scrolling while pressed.
+
+## States and copy
+
+| State | What shows | Copy |
+| --- | --- | --- |
+| Join | Card: brand row, title, Name field, Mic select with level meter, Headphones select (where the browser can route output), Join | "CoreVideo Connect", "Join", "Name", "Mic", "Headphones", "Join" |
+| Join, mic blocked | Mic field shows status and an action | "Mic blocked" / "No mic", "Allow mic" |
+| Joining | Join button busy | "Joining" (or "Busy" while rate limited) |
+| Starting (node booting, Worker 202) | Card: big state, progress toward the usual minute, elapsed clock, "~1:00" | "Starting" |
+| Not started (still booting after 3 minutes) | Big state and retry | "Not started", "Try again" |
+| At capacity (Worker 503, node `show_full`) | Big state and retry (no retry loop) | "Show full", "Try again" |
+| Link problems | Big state | "Link not valid", "Link used up", "No link", "Not on this show" |
+| Join errors the person can retry | Status line on the join card | "Name not accepted", "No connection", "Server error", "Server unavailable", "Join refused" |
+| Panel idle | Top bar, crew row, grid | "Talk", "Listen", "Crew" |
+| Talkers active | Tiles glow, talker names on the strip | names |
+| My key on | Live bar over the top bar; my talk key filled | "Mic on", channel names, "Talking" / "Latched" |
+| Incoming call | Call row replaces the crew row, tinted green, phone icon rings | caller name, "Answer", "Decline" |
+| Calling | Call row | name, "Calling", "Hang up" |
+| In call | Call row with a clock and a hold-to-talk key | name, `m:ss`, "Talk" / "Latched", "Hang up" |
+| Listen only (no mic or permission denied) | Mic chip in the alert colour; alert bar; talk keys dashed and disabled with a crossed mic | "Listen only", "Mic blocked" / "No mic", "Allow mic" |
+| Connection lost | Alert bar; panel desaturated; link chip "Offline"; every key released | "Reconnecting · attempt N", "Retry now" |
+| Media never connected (node's 20 s limit) | Alert bar, no automatic retry | "Audio did not connect", "Retry" |
+| Reconnect refused | Alert bar | "Link used up", "Link not valid", "Not on this show", "Retry" |
+
+Errors are distinct: a node's "media did not connect" (UDP blocked) is not a lost connection, and
+neither is a refused link.
+
+## Behaviour that shapes the design
+
+- Talk gating, client side (Gate 1): the mic track is enabled only while a talk key is down or
+  latched or a call key is down. The meter in the mic chip reads a clone of the mic, so it moves
+  while the sent track is off.
+- Losing the control socket or the media releases every key and call at once; reconnecting goes
+  back through the Worker (1, 2, 4, 8, then every 10 s) and keeps the operator's listens and levels.
+  Reconnects (and reloads in the same tab) rejoin with the `rejoin` credential from the first join,
+  so a one-use link is not used up by them.
+- In a tab holding a rejoin credential the name bound at the first join is used; an edited name in the
+  join form is ignored until a fresh link is opened.
+- Moving a level slider never switches listening on.
+- A `Draining` refusal from the node sends the client back to the Worker once, which places the show
+  on another node.
+- The guest code lives only in the link's fragment (`/j#<code>`) and is posted in a JSON body; it is
+  never put in a URL path or query.
+
+## Deviations from the mockup
+
+- The join card's title is "Join": the show name is not known before the Worker places the guest,
+  and the guest's role (shown under the show name in the mockup) is not in the join token.
+- The top bar shows the member's name only (no role field exists yet).
+- Strips 10-12 have key caps (`0`, `-`, `=`; owner ruling after the round).
+- Crew pills have no role line and every pill is online (the roster lists live sessions only).
+- "At capacity" shows no seat count: the Worker's 503 carries none.
+- The tile glow is static: on (full mix) while anyone talks on the channel, off otherwise. The mockup
+  moved it with the talker's level, but the node sends only who is talking (`Talking`), not a
+  per-channel level, in phase 0 (controller ruling: static glow accepted for phase 0).
+- The Headphones select starts with "Default" (the system output).
+- Offline, the panel is desaturated only; the mockup also faded it to 62% opacity, which took labels
+  below AA contrast (axe).
+- The in-call row has a hold-to-talk key (the node carries call audio only while the call key is
+  down).

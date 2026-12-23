@@ -24,10 +24,12 @@ about 2 minutes): channel and private-call isolation through Opus, server-path l
 latency p50/p95; run them alone with `cargo test -p connect-server --test e2e -- --nocapture`.
 
 Run a mixer node locally (plain WebSocket on loopback only; the JWKS and Worker URLs must be https or
-loopback):
+loopback). A local `wrangler dev` signs join tokens with the committed test key, which the
+`connect-server` binary refuses, so local development uses the `devnode` example (same node, test key
+trusted, loopback Worker only):
 
 ```sh
-CONNECT_PUBLIC_IP=127.0.0.1 CONNECT_WORKER_URL=http://127.0.0.1:8787 CONNECT_JWKS_URL=http://127.0.0.1:8787/.well-known/jwks.json CONNECT_NODE_SECRET=dev-secret cargo run -p connect-server
+CONNECT_HTTP_ADDR=127.0.0.1:8443 CONNECT_PUBLIC_IP=127.0.0.1 CONNECT_WORKER_URL=http://127.0.0.1:8787 CONNECT_JWKS_URL=http://127.0.0.1:8787/.well-known/jwks.json CONNECT_NODE_SECRET=dev-node-secret-at-least-32-characters cargo run -p connect-server --example devnode
 ```
 
 Optional: `CONNECT_HTTP_ADDR` (default `127.0.0.1:8080`), `CONNECT_UDP_ADDR` (default `0.0.0.0:40000`),
@@ -40,6 +42,12 @@ Join-token fixture vectors (`tests/fixtures/join-tokens.json`) are generated fro
 The Connect Worker (`services/connect`) needs Node 24: from the repo root, `npm ci`, then
 `npm run typecheck -w services/connect` and `npm test -w services/connect`. Its capacity manager runs mixer
 nodes on AWS EC2; the IAM policy and launch template notes are in [infra/aws](infra/aws/README.md).
+
+The web client (`web/`, React + Vite) is built with `npm run build -w web` into `web/dist`, which the Worker
+serves (`npm run dev -w services/connect` then open `http://localhost:8787/j#<code>` from `admin link create`).
+`npm test -w web` runs its unit tests; the browser end-to-end tests (Playwright Chromium: isolation, listen-only,
+latency, accessibility) run with `npx playwright test` in `tests/e2e-browser` and start their own Worker and
+node. The panel design is in [docs/design/web-panel.md](docs/design/web-panel.md).
 
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.
