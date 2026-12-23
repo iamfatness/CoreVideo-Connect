@@ -1,0 +1,77 @@
+# CoreVideo Connect
+
+Connect is a production IP intercom for web, iPhone, Mac and Windows: crew talk and listen on up to 128
+channels through a Rust server that builds a personal stereo mix for every listener, reached over
+WebRTC (Opus, DTLS-SRTP) with a WSS control channel. A Cloudflare Worker is the control plane (shows,
+members, guest links, join tokens, node capacity), and a React web client is the first panel. It is the
+intercom in the CoreVideo ecosystem (Pro, platform accounts, tally, remote) and a standalone Unity
+Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, not this repo.
+
+## Documents
+
+- Design (approved): `docs/superpowers/specs/2026-12-19-corevideo-connect-design.md`
+- Phase 0 plan (server + web): `docs/superpowers/plans/2026-12-19-connect-phase0-server-web.md`
+
+## Layout
+
+- `crates/connect-proto/` wire messages and show config types (serde), TypeScript export (ts-rs)
+- `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
+
+The plan's "Shared interfaces" section is the contract between crates and services: the
+`connect-proto` types (implemented here), the Connect join token, and the Node to Worker capacity
+API (`POST /internal/nodes/:id/report` every 10 s; `POST /internal/drain` answers `200 {drained: true}`
+only with zero sessions, after which the node refuses `Hello` with `ErrorCode::Draining`, else
+`409 {sessions}`; `POST /internal/undrain`). Change the plan and the code together.
+
+Further crates, `services/connect/` (Worker), `web/` (client) and `infra/` arrive with later plan tasks;
+see the plan's file structure.
+
+## Build and test
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+After changing any `connect-proto` type, regenerate the TypeScript bindings and commit them:
+
+```sh
+cargo test -p connect-proto --features export-ts
+```
+
+`ts_bindings_are_current` fails whenever `web/src/protocol/` does not match the Rust types.
+
+CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on ubuntu, windows and macos. ubuntu and
+windows gate merges; the macOS job is advisory (`continue-on-error`). Actions are pinned by commit SHA.
+
+## Global constraints
+
+- Opus 48 kHz. Uplink mono, 10 ms frames, ~32 kbit/s, in-band FEC on, DTX off. Downlink stereo personal
+  mix, 10 ms frames, ~64 kbit/s.
+- Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 10-30 ms; client 20-60 ms.
+- Up to 128 channels and 100 members per show.
+- WebRTC DTLS-SRTP on every media path, WSS on control; **no unencrypted mode exists** (local dev uses
+  `ws://localhost` only; the server refuses non-loopback plain WS).
+- Channel access is enforced in the mixer from show config, **never from client claims**.
+- Talk gating twice: the client sends audio only while a key is down/latched, and the mixer ignores
+  input from anyone not keyed.
+- Platform tokens: ES256 JWTs from `https://manage.corevideo.io/.well-known/jwks.json`, verified with the
+  platform's own `src/verify/` code (vendored, not rewritten).
+- Rust code must build and test on Linux, Windows and macOS (the same server later runs in the Windows
+  and Mac box). Linux is a server host only, never a product platform.
+- Merge as we go: each PR branches from fresh `main` and merges before the next starts. Never stack.
+- Visual design of the web panel is approved by the owner on mockups before the UI is built (spec 7).
+- Production deploys, DNS and AWS changes need the owner's explicit yes.
+- **Never on air:** nothing stops a node that has sessions. Stopping needs both the allocator's view
+  (no live show) and the node's own drain answer (zero sessions). Live shows are never moved.
+- Capacity numbers: place against 70% of measured node capacity, refuse joins above 100%; maximum node
+  count default 10; one stopped spare per region; show start lead 5 min; idle grace 15 min; extra
+  stopped nodes terminated after 24 h; node reports every 10 s, unhealthy after 3 missed.
+- Commit attribution: end commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+
+## Working rules
+
+- **Merge as we go.** One PR at a time, branched from fresh `main`, merged before the next starts. Never
+  stack PRs.
+- Keep this file and the README current in the same change that alters layout, commands or rules.
