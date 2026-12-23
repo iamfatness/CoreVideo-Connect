@@ -26,6 +26,10 @@ set -euo pipefail
 # Windows paths before the aws CLI sees them; turn that off for every command this script runs.
 export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
+# The aws CLI (Python) on Windows otherwise writes with the console code page and crashes on
+# characters outside it.
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
 
 MODE=""
 REGION=us-east-1

@@ -28,6 +28,10 @@ set -euo pipefail
 # Windows paths before the aws CLI sees them; turn that off for every command this script runs.
 export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
+# The aws CLI (Python) on Windows writes with the console code page and crashes on any character
+# outside it (the builder's serial console has arrows and box drawing): make it UTF-8.
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
 
 # Windows-style paths under Git Bash (pwd -W): with path conversion off, Windows programs (git, the
 # aws CLI) must be handed D:/... paths, never /d/....
@@ -202,29 +206,46 @@ BUILDER=$(aws_get i-BUILDER ec2 run-instances --image-id "$BASE" --instance-type
 	--query 'Instances[0].InstanceId')
 echo "# builder $BUILDER: building (about 15-25 minutes), then it powers itself off"
 
-# 5. Wait for the builder to stop itself (up to 60 minutes), then read its verdict.
-say ec2 wait instance-stopped --instance-ids "$BUILDER" '# repeated up to 60 min'
+# 5. Wait for the builder to stop itself (up to 60 minutes), then read its verdict. Polled, not
+# `aws ec2 wait instance-stopped`: that waiter treats `pending` (a fresh instance) as a terminal
+# failure.
+POLL_S=${CONNECT_POLL_S:-30}
+say ec2 describe-instances --instance-ids "$BUILDER" --query 'Reservations[0].Instances[0].State.Name' \
+	"# every ${POLL_S} s until stopped, up to 60 min"
 if [[ "$MODE" == yes ]]; then
-	for _ in $(seq 1 6); do
-		aws --region "$REGION" ec2 wait instance-stopped --instance-ids "$BUILDER" && break
+	deadline=$((SECONDS + 3600))
+	state=""
+	while :; do
+		state=$(aws --region "$REGION" --output text ec2 describe-instances --instance-ids "$BUILDER" \
+			--query 'Reservations[0].Instances[0].State.Name' || echo unknown)
+		state=$(tr -d '[:space:]' <<<"$state")
+		case "$state" in
+		stopped) break ;;
+		pending | running | stopping | unknown) ;;
+		*)
+			echo "builder is $state, not building" >&2
+			exit 1
+			;;
+		esac
+		if ((SECONDS >= deadline)); then
+			echo "builder did not stop within 60 minutes (state $state)" >&2
+			exit 1
+		fi
+		sleep "$POLL_S"
 	done
-	state=$(aws --region "$REGION" --output text ec2 describe-instances --instance-ids "$BUILDER" \
-		--query 'Reservations[0].Instances[0].State.Name')
-	[[ "$state" == stopped ]] || {
-		echo "builder did not stop within 60 minutes (state $state)" >&2
-		exit 1
-	}
+	echo "# builder stopped"
 fi
 say ec2 get-console-output --instance-id "$BUILDER" --latest --query Output '# until it shows the verdict'
 if [[ "$MODE" == yes ]]; then
 	verdict=""
 	for _ in $(seq 1 30); do
 		out=$(aws --region "$REGION" --output text ec2 get-console-output --instance-id "$BUILDER" --latest --query Output || true)
-		if grep -q "CONNECT-AMI-BUILD-OK $REF" <<<"$out"; then
+		# Byte-wise and as text (-a): any other bytes on the console never hide the verdict.
+		if LC_ALL=C grep -aqF "CONNECT-AMI-BUILD-OK $REF" <<<"$out"; then
 			verdict=ok
 			break
 		fi
-		if grep -q "CONNECT-AMI-BUILD-FAILED" <<<"$out"; then
+		if LC_ALL=C grep -aqF "CONNECT-AMI-BUILD-FAILED" <<<"$out"; then
 			verdict=failed
 			break
 		fi
@@ -232,7 +253,7 @@ if [[ "$MODE" == yes ]]; then
 	done
 	if [[ "$verdict" != ok ]]; then
 		echo "builder reported ${verdict:-nothing}; last console lines:" >&2
-		tail -40 <<<"${out:-}" >&2
+		LC_ALL=C tail -40 <<<"${out:-}" >&2
 		exit 1
 	fi
 fi
