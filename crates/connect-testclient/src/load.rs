@@ -66,7 +66,7 @@ pub fn load_show_id(i: usize) -> String {
 
 /// Member `m` of load show `i` (`mb_` + 16 base32, the Worker's MEMBER_ID).
 pub fn load_member_id(i: usize, m: usize) -> String {
-    format!("mb_load{}", b32((i * MEMBERS_PER_SHOW + m) as u64, 9))
+    format!("mb_load{}", b32((i * MEMBERS_PER_SHOW + m) as u64, 12))
 }
 
 /// Load show `i`: one channel, [`MEMBERS_PER_SHOW`] guest-link members who all talk and listen
