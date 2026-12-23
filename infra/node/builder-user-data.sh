@@ -18,6 +18,8 @@ trap 'verdict "CONNECT-AMI-BUILD-FAILED $REF (line $LINENO)"' ERR
 
 dnf install -y -q docker git jq
 systemctl enable --now docker
+# No SSH on nodes (no key pair and no inbound rule anyway): not even the daemon.
+systemctl disable --now sshd.service
 
 # The commit, exactly.
 git clone --quiet --filter=blob:none @REPO_URL@ /root/src

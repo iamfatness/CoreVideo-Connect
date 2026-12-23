@@ -24,6 +24,10 @@
 # IAM user (that key can only run the launch template). Prints the AMI id for launch-template.sh.
 
 set -euo pipefail
+# Git Bash (MSYS) rewrites arguments that look like POSIX paths (/aws/service/..., /dev/xvda) into
+# Windows paths before the aws CLI sees them; turn that off for every command this script runs.
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -119,11 +123,44 @@ fi
 
 BUILDER=""
 SG=""
+AMI=""
+# Terminates the builder, waits until it is gone, then deletes its security group (a group still
+# attached to an instance cannot be deleted). Used on success and on failure.
+remove_builder() {
+	if [[ -n "$BUILDER" ]]; then
+		aws --region "$REGION" ec2 terminate-instances --instance-ids "$BUILDER" >/dev/null || true
+		aws --region "$REGION" ec2 wait instance-terminated --instance-ids "$BUILDER" ||
+			aws --region "$REGION" ec2 wait instance-terminated --instance-ids "$BUILDER" || true
+		BUILDER=""
+	fi
+	if [[ -n "$SG" ]]; then
+		local i
+		for i in 1 2 3 4 5 6; do
+			if aws --region "$REGION" ec2 delete-security-group --group-id "$SG" >/dev/null 2>&1; then
+				SG=""
+				return 0
+			fi
+			sleep 10
+		done
+		echo "could not delete security group $SG; delete it with:" >&2
+		echo "  aws --region $REGION ec2 delete-security-group --group-id $SG" >&2
+	fi
+}
 cleanup() {
 	local rc=$?
-	if [[ "$MODE" == yes && $rc -ne 0 && -n "$BUILDER" ]]; then
-		echo "failed: terminating builder $BUILDER" >&2
-		aws --region "$REGION" ec2 terminate-instances --instance-ids "$BUILDER" >/dev/null || true
+	if [[ "$MODE" == yes && $rc -ne 0 ]]; then
+		[[ -n "$BUILDER" ]] && echo "failed: terminating builder $BUILDER" >&2
+		remove_builder
+		if [[ -n "$AMI" ]]; then
+			local snaps
+			snaps=$(aws --region "$REGION" --output text ec2 describe-images --image-ids "$AMI" \
+				--query 'Images[0].BlockDeviceMappings[].Ebs.SnapshotId' 2>/dev/null || echo "?")
+			echo "these remain and are billed: AMI $AMI, snapshot(s) $snaps. To remove them:" >&2
+			echo "  aws --region $REGION ec2 deregister-image --image-id $AMI" >&2
+			for s in $snaps; do
+				echo "  aws --region $REGION ec2 delete-snapshot --snapshot-id $s" >&2
+			done
+		fi
 	fi
 }
 trap cleanup EXIT
@@ -155,7 +192,7 @@ BUILDER=$(aws_get i-BUILDER ec2 run-instances --image-id "$BASE" --instance-type
 	--count 1 --subnet-id "$SUBNET" --security-group-ids "$SG" --associate-public-ip-address \
 	--instance-initiated-shutdown-behavior stop \
 	--metadata-options HttpTokens=required,HttpEndpoint=enabled,HttpPutResponseHopLimit=1 \
-	--block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeSize=$VOLUME_GB,VolumeType=gp3,DeleteOnTermination=true}" \
+	--block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeSize=$VOLUME_GB,VolumeType=gp3,Encrypted=true,DeleteOnTermination=true}" \
 	--user-data "file://$userdata_cli" \
 	--tag-specifications \
 	"ResourceType=instance,Tags=[{Key=corevideo-connect,Value=builder},{Key=Name,Value=$NAME-builder}]" \
@@ -206,18 +243,23 @@ AMI=$(aws_get ami-NEW ec2 create-image --instance-id "$BUILDER" --name "$NAME" \
 	"ResourceType=snapshot,Tags=[{Key=corevideo-connect,Value=node},{Key=corevideo-connect-ref,Value=$REF}]" \
 	--query ImageId)
 say ec2 wait image-available --image-ids "$AMI"
+say ec2 describe-images --image-ids "$AMI" --query 'Images[0].State' '# must be available'
 if [[ "$MODE" == yes ]]; then
 	for _ in $(seq 1 4); do
 		aws --region "$REGION" ec2 wait image-available --image-ids "$AMI" && break
 	done
+	state=$(aws --region "$REGION" --output text ec2 describe-images --image-ids "$AMI" --query 'Images[0].State')
+	if [[ "$state" != available ]]; then
+		echo "AMI $AMI is $state, not available; the builder is removed, the image kept for inspection" >&2
+		exit 1
+	fi
 fi
 
-# 7. Builder and its security group go.
-aws_do ec2 terminate-instances --instance-ids "$BUILDER"
+# 7. Builder and its security group go (terminate, wait until terminated, then the group).
+say ec2 terminate-instances --instance-ids "$BUILDER"
 say ec2 wait instance-terminated --instance-ids "$BUILDER"
-[[ "$MODE" == yes ]] && aws --region "$REGION" ec2 wait instance-terminated --instance-ids "$BUILDER"
-BUILDER=""
-aws_do ec2 delete-security-group --group-id "$SG"
+say ec2 delete-security-group --group-id "$SG"
+if [[ "$MODE" == yes ]]; then remove_builder; fi
 
 echo
 echo "AMI $AMI ($NAME, commit $REF)"

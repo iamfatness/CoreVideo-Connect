@@ -76,8 +76,12 @@ answers `{ticks, overruns, sessions, shows, rt}`. The node secret is
 `base64url(HMAC-SHA256(NODE_SECRET_KEY, "corevideo-connect node secret v1:<id>"))`:
 
 ```sh
-printf 'corevideo-connect node secret v1:%s' <id> | openssl dgst -sha256 -hmac "$NODE_SECRET_KEY" -binary \
-  | basenc --base64url | tr -d '='
+# The key is read from a prompt inside Python: it is never on a command line (argv is visible to
+# other users) or in a file.
+python3 -c 'import base64,getpass,hashlib,hmac,sys
+k = getpass.getpass("NODE_SECRET_KEY: ").encode()
+m = ("corevideo-connect node secret v1:" + sys.argv[1]).encode()
+print(base64.urlsafe_b64encode(hmac.new(k, m, hashlib.sha256).digest()).decode().rstrip("="))' <node id>
 ```
 
 ## Building and rolling the image
@@ -100,7 +104,7 @@ builder is also terminated on any failure).
 
 `launch-template.sh` creates security group `corevideo-connect-node` (443/tcp, 3478/udp+tcp,
 5349/tcp, 40000/udp from anywhere; nothing else) and launch template `corevideo-connect-node`
-(`c7i.large`, the AMI, a default subnet in a zone offering `c7i.large`, public IPv4, 16 GB gp3,
+(`c7i.large`, the AMI, a default subnet in a zone offering `c7i.large`, public IPv4, 16 GB gp3 encrypted with the account's default `aws/ebs` key,
 IMDSv2 required with hop limit 1, stop on shutdown, no instance profile, no `TagSpecifications`),
 and prints the template id and ARN to substitute into `infra/aws/iam-policy.json` and the Worker
 var `AWS_LAUNCH_TEMPLATE_ID`. Rolling: run both again; the template gets a new version with the new
@@ -112,12 +116,27 @@ AWS resources the scripts create:
 | Script | Resource | Tag | Lives |
 |---|---|---|---|
 | `build-ami.sh` | security group `corevideo-connect-builder-<sha7>-<time>` (no inbound) | `corevideo-connect=builder` | deleted at the end |
-| `build-ami.sh` | builder instance (`c7i.xlarge`) and its 16 GB gp3 volume | `corevideo-connect=builder` | terminated at the end |
-| `build-ami.sh` | AMI `corevideo-connect-node-<sha7>-<time>` and its EBS snapshot | `corevideo-connect=node`, `corevideo-connect-ref=<commit>` | kept |
+| `build-ami.sh` | builder instance (`c7i.xlarge`) and its 16 GB gp3 volume (encrypted, `aws/ebs`) | `corevideo-connect=builder` | terminated at the end |
+| `build-ami.sh` | AMI `corevideo-connect-node-<sha7>-<time>` and its EBS snapshot (encrypted) | `corevideo-connect=node`, `corevideo-connect-ref=<commit>` | kept |
 | `launch-template.sh` | security group `corevideo-connect-node` (5 inbound rules) | `corevideo-connect=node` | kept |
 | `launch-template.sh` | launch template `corevideo-connect-node` (or a new version of it) | `corevideo-connect=node` | kept |
 
 Nodes themselves are launched only by the Worker.
+
+Old images are not pruned automatically. After a roll, once no node runs an old image and the
+launch template's default version names the new one, remove the old AMI and its snapshot:
+
+```sh
+aws ec2 describe-images --owners self --filters Name=tag:corevideo-connect,Values=node \
+  --query 'Images[].[ImageId,Name,BlockDeviceMappings[0].Ebs.SnapshotId]' --output text
+aws ec2 describe-instances --filters Name=tag:corevideo-connect,Values=node \
+  --query 'Reservations[].Instances[].[InstanceId,ImageId,State.Name]' --output text   # still in use?
+aws ec2 deregister-image --image-id <old ami>
+aws ec2 delete-snapshot --snapshot-id <its snapshot>
+```
+
+Never deregister an image a node (running or stopped) still uses: starting a stopped node does not
+need the AMI, but replacing one from the template does.
 
 ## Tests
 

@@ -13,7 +13,7 @@
 #   over TLS), 40000/udp (media). No SSH and no instance profile, so no Session Manager either:
 #   nodes are inspected with `aws ec2 get-console-output --latest` (the journal is on the console).
 # Launch template corevideo-connect-node (tag corevideo-connect=node): c7i.large, the AMI, that
-#   subnet and group with a public IPv4, 16 GB gp3 root, IMDSv2 required (hop limit 1), stop on
+#   subnet and group with a public IPv4, 16 GB gp3 root encrypted with the default aws/ebs key, IMDSv2 required (hop limit 1), stop on
 #   shutdown; no instance profile and no TagSpecifications (the Worker's IAM policy tags instances
 #   at RunInstances only; infra/aws/README.md). An existing template gets a new version with the new
 #   AMI, made the default (the Worker launches the default version).
@@ -22,6 +22,10 @@
 # AWS_LAUNCH_TEMPLATE_ID. Operator credentials (AWS_PROFILE), never the Worker's key.
 
 set -euo pipefail
+# Git Bash (MSYS) rewrites arguments that look like POSIX paths (/aws/service/..., /dev/xvda) into
+# Windows paths before the aws CLI sees them; turn that off for every command this script runs.
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
 
 MODE=""
 REGION=us-east-1
@@ -151,7 +155,7 @@ DATA=$(
 	cat <<EOF
 {"ImageId":"$AMI","InstanceType":"$TYPE",
  "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"$SUBNET","Groups":["$SG"],"AssociatePublicIpAddress":true,"DeleteOnTermination":true}],
- "BlockDeviceMappings":[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":$VOLUME_GB,"VolumeType":"gp3","DeleteOnTermination":true}}],
+ "BlockDeviceMappings":[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":$VOLUME_GB,"VolumeType":"gp3","Encrypted":true,"DeleteOnTermination":true}}],
  "MetadataOptions":{"HttpTokens":"required","HttpEndpoint":"enabled","HttpPutResponseHopLimit":1,"InstanceMetadataTags":"disabled"},
  "InstanceInitiatedShutdownBehavior":"stop",
  "Monitoring":{"Enabled":false}}

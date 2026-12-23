@@ -22,8 +22,8 @@ repo=$(cd "$node/../.." && pwd)
 export MSYS_NO_PATHCONV=1
 hostpath() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 
-echo "== boot.sh in amazonlinux:2023"
-docker run --rm -v "$(hostpath "$node"):/node:ro" amazonlinux:2023 bash -euo pipefail -c '
+echo "== boot.sh in $AL2023_TEST_IMAGE"
+docker run --rm -v "$(hostpath "$node"):/node:ro" "$AL2023_TEST_IMAGE" bash -euo pipefail -c '
 dnf install -y -q jq python3 findutils diffutils >/dev/null
 st=/tmp/fake; mkdir -p $st /etc/corevideo-connect
 cp /node/node.conf /etc/corevideo-connect/node.conf

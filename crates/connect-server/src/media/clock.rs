@@ -2,7 +2,8 @@
 //!
 //! - [`hires_process`]: Windows 1 ms timer resolution for the process.
 //! - [`set_thread_role`]: per-thread scheduling. Linux: the media and `udp-rx` threads run
-//!   `SCHED_FIFO` (the service grants `CAP_SYS_NICE` and an `RLIMIT_RTPRIO`), the media thread with
+//!   `SCHED_FIFO`, which an unprivileged process may use up to its `RLIMIT_RTPRIO` (cloud nodes run
+//!   the container with `--ulimit rtprio=60`; `CAP_SYS_NICE` also works), the media thread with
 //!   a 1 µs timer slack; encode workers stay `SCHED_OTHER`. Windows: media and `udp-rx` at
 //!   time-critical priority, encode workers one step below. When the OS refuses, the thread keeps
 //!   its default scheduling and one warning is logged; [`rt_state`] reports which applies.
@@ -69,7 +70,7 @@ fn record(ok: bool, role: Role, why: &dyn std::fmt::Display) {
             tracing::warn!(
                 ?role,
                 "real-time scheduling refused ({why}); media threads run at default priority. \
-                 Linux: run with CAP_SYS_NICE and LimitRTPRIO (infra/node/README.md)"
+                 Linux: raise RLIMIT_RTPRIO (docker --ulimit rtprio=60; infra/node/README.md)"
             )
         });
     }
