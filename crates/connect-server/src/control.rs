@@ -17,6 +17,7 @@ use connect_proto::{
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::media::{Cmd, OUT_QUEUE, Outbound, rtc};
 use crate::session::{Node, Refused, Reservation, ShowRuntime};
@@ -29,6 +30,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(5);
 /// ...and drops a socket that has sent nothing (not even a pong) for this long.
 const IDLE_LIMIT: Duration = Duration::from_secs(15);
+/// A write to the client that takes longer than this means the client has stopped reading: the
+/// session is dropped. Without it a stalled reader would block its task (and its pings) forever.
+const SEND_TIMEOUT: Duration = IDLE_LIMIT;
 /// How long a closing socket waits for the client's close frame.
 const CLOSE_LINGER: Duration = Duration::from_secs(5);
 /// The media thread answers `Add` within this.
@@ -51,9 +55,17 @@ async fn upgrade(State(node): State<Arc<Node>>, ws: WebSocketUpgrade) -> Respons
 type Tx = SplitSink<WebSocket, Message>;
 type Rx = SplitStream<WebSocket>;
 
+/// Writes one frame; `false` when the socket failed or the write took longer than [`SEND_TIMEOUT`].
+async fn write(tx: &mut Tx, m: Message) -> bool {
+    matches!(
+        tokio::time::timeout(SEND_TIMEOUT, tx.send(m)).await,
+        Ok(Ok(()))
+    )
+}
+
 async fn send(tx: &mut Tx, m: &ServerMsg) -> bool {
     match serde_json::to_string(m) {
-        Ok(json) => tx.send(Message::Text(json.into())).await.is_ok(),
+        Ok(json) => write(tx, Message::Text(json.into())).await,
         Err(_) => false,
     }
 }
@@ -62,10 +74,15 @@ async fn send(tx: &mut Tx, m: &ServerMsg) -> bool {
 /// before dropping the socket. Dropping a TCP socket with unread input makes the OS reset it, and a
 /// reset can discard what the client has not read yet: the final `Error` would be lost.
 async fn close(mut tx: Tx, mut rx: Rx, last: Option<ServerMsg>) {
-    if let Some(m) = last {
-        let _ = send(&mut tx, &m).await;
+    if let Some(m) = last
+        && !send(&mut tx, &m).await
+    {
+        // The client is not reading: no goodbye can reach it.
+        return;
     }
-    let _ = tx.send(Message::Close(None)).await;
+    if !write(&mut tx, Message::Close(None)).await {
+        return;
+    }
     let _ = tokio::time::timeout(CLOSE_LINGER, async {
         while let Some(Ok(m)) = rx.next().await {
             if let Message::Close(_) = m {
@@ -74,7 +91,7 @@ async fn close(mut tx: Tx, mut rx: Rx, last: Option<ServerMsg>) {
         }
     })
     .await;
-    let _ = tx.close().await;
+    let _ = tokio::time::timeout(CLOSE_LINGER, tx.close()).await;
 }
 
 async fn fail(tx: Tx, rx: Rx, code: ErrorCode, message: &str) {
@@ -111,6 +128,8 @@ struct Joined {
     reservation: Reservation,
     runtime: Arc<ShowRuntime>,
     out: mpsc::Receiver<Outbound>,
+    /// Cancelled by the media thread when it lets the session go.
+    gone: CancellationToken,
 }
 
 async fn connection(node: Arc<Node>, socket: WebSocket) {
@@ -158,7 +177,9 @@ async fn join(
         tracing::warn!(show = %claims.show, "show unavailable: {e:#}");
         (ErrorCode::Internal, "show unavailable")
     })?;
-    if !runtime.has_member(&claims.sub) {
+    // The token's org must be the show's: a token minted for another org's show of the same id
+    // (or a confused issuer) never joins.
+    if runtime.org() != claims.org || !runtime.has_member(&claims.sub) {
         return Err((ErrorCode::NotAMember, "not a member of this show"));
     }
     let candidate = node.env.local;
@@ -174,6 +195,7 @@ async fn join(
     let session = node.next_session();
     let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
     let (reply, answered) = oneshot::channel();
+    let gone = CancellationToken::new();
     let member: MemberId = claims.sub.clone();
     runtime
         .cmd
@@ -184,6 +206,7 @@ async fn join(
             ufrag,
             sdp_answer: answer,
             out: out_tx.clone(),
+            gone: gone.clone(),
             reply,
         })
         .map_err(|_| (ErrorCode::Internal, "show stopped"))?;
@@ -206,6 +229,7 @@ async fn join(
         reservation,
         runtime,
         out: out_rx,
+        gone,
     })
 }
 
@@ -317,9 +341,28 @@ async fn serve(node: Arc<Node>, mut tx: Tx, mut rx: Rx, mut j: Joined) {
                     tracing::info!(session = j.session, "control socket idle; closing");
                     break None;
                 }
-                if tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                if !write(&mut tx, Message::Ping(Vec::new().into())).await {
                     break None;
                 }
+            }
+            _ = j.gone.cancelled() => {
+                // The media thread let the session go. Deliver what it queued (its goodbye, when
+                // the queue had room) and leave.
+                let mut last = None;
+                while let Ok(o) = j.out.try_recv() {
+                    match o {
+                        Outbound::Msg(m) => {
+                            if !send(&mut tx, &m).await {
+                                break;
+                            }
+                        }
+                        Outbound::Close(m) => {
+                            last = Some(m);
+                            break;
+                        }
+                    }
+                }
+                break last;
             }
             _ = node.shutdown.cancelled() => break Some(error(ErrorCode::Draining, "node shutting down")),
         }

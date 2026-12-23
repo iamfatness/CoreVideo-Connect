@@ -31,15 +31,18 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - `crates/connect-server/` the mixer node (lib + `connect-server` binary). tokio runs `GET /ws` (one task
   per WebSocket; first message `Hello`, any join error is `Error` then close), `GET /healthz`,
   `POST /internal/drain|undrain`, one config poller per show (version every 2 s) and the node report
-  loop. One shared non-blocking UDP socket; its `udp-rx` thread routes datagrams to shows by ICE ufrag,
-  then remote address. One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
+  loop. One shared non-blocking UDP socket; its `udp-rx` thread routes STUN to sessions by ICE ufrag and
+  everything else by remote address; an address is bound to a session only after its `Rtc` accepted a
+  STUN check from it (MESSAGE-INTEGRITY verified), at most 8 per session. One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
   carries `a=ptime:10`), jitter buffers (`media/jitter.rs`: 0-extra floor, +1 frame per underrun, -1
   after 0.5 s, cap 3), Opus decoders/encoders and the `Mixer`, and ticks every 10 ms on absolute
   deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads); encodes run on a rayon pool.
   Commands go in on a crossbeam channel; everything a client is told comes back on its own bounded
   tokio mpsc, in order. Padding-only RTP is dropped before decode. Sessions are removed (keys and
-  calls released) when the WebSocket closes, a keyed session sends no audio for 3 s, or media never
-  connects within 20 s. Config: `CONNECT_*` env vars (`ServerConfig::from_env`); plain HTTP is
+  calls released) when the WebSocket closes, the client stops reading (a write stalls 15 s, or its
+  queue fills), a keyed session with connected media sends no audio for 3 s, or media never connects
+  within 20 s. A media-thread panic closes every session of the show (Error `Internal`) and the next
+  join starts a new thread. Join tokens must name the show's org. Config: `CONNECT_*` env vars (`ServerConfig::from_env`); plain HTTP is
   loopback-only (TLS terminates in front). `run_for_test` starts an in-process node for e2e tests.
   Its tests enable connect-auth's `insecure-test-key` in `[dev-dependencies]` only; the binary refuses
   to start if the test key is trusted

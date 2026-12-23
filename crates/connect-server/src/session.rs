@@ -2,7 +2,7 @@
 //! running shows, their rosters and config polling, and join-token verification.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,6 +13,8 @@ use crossbeam_channel::Sender;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
+use tokio::sync::mpsc;
+
 use crate::media::{self, Cmd, MediaEnv, OutTx, Outbound};
 use crate::showsource::ShowSource;
 
@@ -53,14 +55,19 @@ struct Slot {
 /// A show this node is mixing (or starting to).
 pub struct ShowHandle {
     pub id: ShowId,
-    runtime: tokio::sync::OnceCell<Arc<ShowRuntime>>,
+    /// The running media thread, if any. A dead one (stopped or panicked) is replaced on the next
+    /// join; `starting` makes concurrent joins wait for one start instead of racing.
+    runtime: Mutex<Option<Arc<ShowRuntime>>>,
+    starting: tokio::sync::Mutex<()>,
     roster: Mutex<BTreeMap<SessionId, Registered>>,
 }
 
 struct Registered {
     member: MemberId,
     name: String,
-    out: OutTx,
+    /// Weak: only the media thread holds a session's queue open, so when it lets the session go
+    /// the WebSocket task sees the queue close.
+    out: mpsc::WeakSender<Outbound>,
 }
 
 /// A started show: its media thread and current config.
@@ -68,9 +75,20 @@ pub struct ShowRuntime {
     pub cmd: Sender<Cmd>,
     config: Mutex<ShowConfig>,
     stop: CancellationToken,
+    alive: Arc<AtomicBool>,
 }
 
 impl ShowRuntime {
+    /// The org the show belongs to (a join token must name the same one).
+    pub fn org(&self) -> String {
+        self.config.lock().unwrap().org.clone()
+    }
+
+    /// Whether the media thread is still running.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
     pub fn has_member(&self, member: &str) -> bool {
         self.config
             .lock()
@@ -117,7 +135,7 @@ impl Drop for Reservation {
                 false
             }
         };
-        if stop && let Some(rt) = self.show.runtime.get() {
+        if stop && let Some(rt) = self.show.runtime.lock().unwrap().take() {
             rt.stop();
         }
     }
@@ -169,7 +187,8 @@ impl Node {
             reserved: 0,
             show: Arc::new(ShowHandle {
                 id: show.clone(),
-                runtime: tokio::sync::OnceCell::new(),
+                runtime: Mutex::new(None),
+                starting: tokio::sync::Mutex::new(()),
                 roster: Mutex::new(BTreeMap::new()),
             }),
         });
@@ -213,7 +232,7 @@ impl Node {
     pub fn stop_all(&self) {
         let a = self.admission.lock().unwrap();
         for s in a.shows.values() {
-            if let Some(rt) = s.show.runtime.get() {
+            if let Some(rt) = s.show.runtime.lock().unwrap().as_ref() {
                 rt.stop();
             }
         }
@@ -270,28 +289,48 @@ impl Node {
 }
 
 impl ShowHandle {
-    /// The show's runtime, starting it (config fetch, media thread, config poller) on first use.
-    pub async fn runtime(self: &Arc<Self>, node: &Arc<Node>) -> Result<Arc<ShowRuntime>> {
+    fn live_runtime(&self) -> Option<Arc<ShowRuntime>> {
         self.runtime
-            .get_or_try_init(|| async {
-                let cfg = tokio::time::timeout(SOURCE_TIMEOUT, node.shows.config(&self.id))
-                    .await
-                    .context("show config timed out")??;
-                let cfg = validated(&self.id, cfg)?;
-                let media = media::spawn(&self.id, &cfg, node.env.clone())?;
-                let rt = Arc::new(ShowRuntime {
-                    cmd: media.cmd,
-                    config: Mutex::new(cfg),
-                    stop: node.shutdown.child_token(),
-                });
-                tokio::spawn(poll_config(node.clone(), self.id.clone(), rt.clone()));
-                Ok(rt)
-            })
-            .await
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|rt| rt.is_alive())
             .cloned()
     }
 
+    /// The show's runtime, starting it (config fetch, media thread, config poller) on first use, or
+    /// again when the last media thread has died.
+    pub async fn runtime(self: &Arc<Self>, node: &Arc<Node>) -> Result<Arc<ShowRuntime>> {
+        if let Some(rt) = self.live_runtime() {
+            return Ok(rt);
+        }
+        let _starting = self.starting.lock().await;
+        if let Some(rt) = self.live_runtime() {
+            return Ok(rt);
+        }
+        if let Some(dead) = self.runtime.lock().unwrap().take() {
+            tracing::error!(show = %self.id, "media thread is gone; starting a new one");
+            dead.stop();
+        }
+        let cfg = tokio::time::timeout(SOURCE_TIMEOUT, node.shows.config(&self.id))
+            .await
+            .context("show config timed out")??;
+        let cfg = validated(&self.id, cfg)?;
+        let media = media::spawn(&self.id, &cfg, node.env.clone())?;
+        let rt = Arc::new(ShowRuntime {
+            cmd: media.cmd,
+            config: Mutex::new(cfg),
+            stop: node.shutdown.child_token(),
+            alive: media.alive,
+        });
+        tokio::spawn(poll_config(node.clone(), self.id.clone(), rt.clone()));
+        *self.runtime.lock().unwrap() = Some(rt.clone());
+        Ok(rt)
+    }
+
+    /// Adds a joined session to the roster. Only a weak handle on `out` is kept.
     pub fn register(&self, session: SessionId, member: MemberId, name: String, out: OutTx) {
+        let out = out.downgrade();
         self.roster
             .lock()
             .unwrap()
@@ -317,9 +356,11 @@ impl ShowHandle {
             })
             .collect();
         for r in roster.values() {
-            let _ = r.out.try_send(Outbound::Msg(ServerMsg::Roster {
-                sessions: sessions.clone(),
-            }));
+            if let Some(out) = r.out.upgrade() {
+                let _ = out.try_send(Outbound::Msg(ServerMsg::Roster {
+                    sessions: sessions.clone(),
+                }));
+            }
         }
     }
 }

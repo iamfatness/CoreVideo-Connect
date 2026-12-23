@@ -60,8 +60,13 @@ pub fn member(id: &str, name: &str, assigns: Vec<Assign>) -> MemberConfig {
 /// Channels 1..=3. Alice talks and listens on 1 and 2; Bob listens on 1 and talks on 2; Carol
 /// listens on 3 only.
 pub fn show_config(version: u64) -> ShowConfig {
+    show_config_for(SHOW, version)
+}
+
+/// [`show_config`] under another show id.
+pub fn show_config_for(show: &str, version: u64) -> ShowConfig {
     ShowConfig {
-        show: SHOW.into(),
+        show: show.into(),
         org: ORG.into(),
         name: "Test show".into(),
         version,
@@ -143,10 +148,15 @@ pub fn token_for(sub: &str, show: &str) -> String {
 
 /// Signed with the committed test key, naming key id `kid`.
 pub fn token_with_kid(sub: &str, show: &str, kid: &str) -> String {
+    token_custom(sub, show, ORG, kid)
+}
+
+/// Signed with the committed test key, for `org` and key id `kid`.
+pub fn token_custom(sub: &str, show: &str, org: &str, kid: &str) -> String {
     let iat = now_s();
     let header = serde_json::json!({"alg": "ES256", "typ": "cj+jwt", "kid": kid});
     let claims = serde_json::json!({
-        "iss": CONNECT_ISS, "aud": "connect-node", "sub": sub, "show": show, "org": ORG,
+        "iss": CONNECT_ISS, "aud": "connect-node", "sub": sub, "show": show, "org": org,
         "name": "Tester", "iat": iat, "exp": iat + 120, "jti": jti(),
     });
     let input = format!(
@@ -227,6 +237,33 @@ impl Ws {
             .await
             .expect("ws connect");
         Ws { s }
+    }
+
+    /// Connects with a 4 KiB receive buffer, so a client that stops reading backs the server up fast.
+    pub async fn connect_small_buffer(addr: SocketAddr) -> Ws {
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(4096).unwrap();
+        let stream = sock.connect(addr).await.unwrap();
+        let (s, _) = tokio_tungstenite::client_async(
+            format!("ws://{addr}/ws"),
+            MaybeTlsStream::Plain(stream),
+        )
+        .await
+        .expect("ws connect");
+        Ws { s }
+    }
+
+    /// Sends `json` as fast as the socket takes it, never reading, until the task is aborted or the
+    /// socket fails.
+    pub fn flood(mut self, json: String) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while self
+                .s
+                .send(Message::Text(json.clone().into()))
+                .await
+                .is_ok()
+            {}
+        })
     }
 
     pub async fn send(&mut self, m: &ClientMsg) {
@@ -350,8 +387,12 @@ pub struct Joined {
 
 /// Joins as `sub` with `sdp`; panics unless the answer is `Welcome`.
 pub async fn join_with(addr: SocketAddr, sub: &str, sdp: String) -> Joined {
-    let mut ws = Ws::connect(addr).await;
-    ws.send(&hello(token(sub), sdp)).await;
+    join_on(Ws::connect(addr).await, sub, token(sub), sdp).await
+}
+
+/// Joins on an open socket with `token`; panics unless the answer is `Welcome`.
+pub async fn join_on(mut ws: Ws, sub: &str, token: String, sdp: String) -> Joined {
+    ws.send(&hello(token, sdp)).await;
     match ws.recv().await {
         ServerMsg::Welcome {
             session,

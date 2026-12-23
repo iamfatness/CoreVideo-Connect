@@ -218,7 +218,12 @@ async fn ws_close_releases_latched_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn silent_media_while_keyed_removes_session_after_3s() {
     let s = server().await;
-    let mut a = join(s.ws(), ALICE).await;
+    let o = offerer();
+    let sdp = o.sdp.clone();
+    let mut a = join_with(s.ws(), ALICE, sdp).await;
+    // Alice's media is up, then nothing: her connection is gone while the key is latched.
+    let peer = MediaPeer::start(o, &a.sdp_answer);
+    assert!(peer.wait_connected(Duration::from_secs(5)));
     let mut b = join(s.ws(), BOB).await;
     a.ws.send(&ClientMsg::Key {
         channel: 1,
@@ -238,6 +243,141 @@ async fn silent_media_while_keyed_removes_session_after_3s() {
         "removed too early: {took:?}"
     );
     assert!(a.ws.closed_within(Duration::from_secs(2)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keyed_before_media_connects_is_not_removed_at_3s() {
+    // A panel may key while ICE is still connecting: no media yet is not a dropped connection.
+    let s = server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    a.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    let alice = a.session;
+    b.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![alice]))
+        .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    a.ws.send(&ClientMsg::Ping { t: 4.0 }).await;
+    let m =
+        a.ws.until(RECV_TIMEOUT, |m| {
+            matches!(m, ServerMsg::Pong { .. } | ServerMsg::Error { .. })
+        })
+        .await;
+    assert!(matches!(m, ServerMsg::Pong { .. }), "got {m:?}");
+    // Bob never heard Alice stop talking.
+    assert!(
+        b.ws.try_recv(Duration::from_millis(300))
+            .await
+            .is_none_or(|m| talking_on(&m, 1) != Some(vec![]))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_org_rejected() {
+    let s = server().await;
+    let mut ws = Ws::connect(s.ws()).await;
+    ws.send(&hello(
+        token_custom(ALICE, SHOW, "o_otherorg", "connect-test-1"),
+        offer_sdp(),
+    ))
+    .await;
+    expect_error_then_close(&mut ws, ErrorCode::NotAMember).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalled_reader_is_fully_removed() {
+    let (s, _rx) = agent_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    // Bob joins on a socket with a tiny receive buffer, then never reads again while flooding
+    // requests that each earn an error reply.
+    let ws = Ws::connect_small_buffer(s.ws()).await;
+    let b = join_on(ws, BOB, token(BOB), offer_sdp()).await;
+    let bob = b.session;
+    a.ws.until(RECV_TIMEOUT, |m| {
+        matches!(m, ServerMsg::Roster { sessions } if sessions.iter().any(|e| e.session == bob))
+    })
+    .await;
+    let flood =
+        b.ws.flood(r#"{"type":"key","channel":1,"action":"down"}"#.to_owned());
+    // Gone from the roster, and its place given back, within the idle limit (plus margin).
+    a.ws.until(
+        Duration::from_secs(40),
+        |m| matches!(m, ServerMsg::Roster { sessions } if sessions.len() == 1),
+    )
+    .await;
+    let (status, body) = post_internal(&s, "/internal/drain", Some(NODE_SECRET)).await;
+    assert_eq!((status, body), (409, serde_json::json!({ "sessions": 1 })));
+    flood.abort();
+    a.ws.close().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, _) = post_internal(&s, "/internal/drain", Some(NODE_SECRET)).await;
+        if status == 200 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "drain never succeeded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn media_thread_panic_closes_sessions_and_show_restarts() {
+    // Its own show id: the panic hook is process-wide.
+    const PANIC_SHOW: &str = "s_panicshow";
+    let s = server_with(
+        test_config(),
+        Arc::new(StaticShowSource::new(vec![show_config_for(PANIC_SHOW, 1)])),
+    )
+    .await;
+    let join_panic = |sub: &'static str| {
+        let addr = s.ws();
+        async move {
+            join_on(
+                Ws::connect(addr).await,
+                sub,
+                token_for(sub, PANIC_SHOW),
+                offer_sdp(),
+            )
+            .await
+        }
+    };
+    let mut a = join_panic(ALICE).await;
+    let mut b = join_panic(BOB).await;
+    connect_server::media::test_hooks::panic_media_thread(PANIC_SHOW);
+    for j in [&mut a, &mut b] {
+        let m = j.ws.until(RECV_TIMEOUT, |m| error_code(m).is_some()).await;
+        assert_eq!(error_code(&m), Some(ErrorCode::Internal));
+        assert!(j.ws.closed_within(Duration::from_secs(2)).await);
+    }
+    // The show is not wedged: a new join gets a new media thread that works.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut c = loop {
+        let mut ws = Ws::connect(s.ws()).await;
+        ws.send(&hello(token_for(BOB, PANIC_SHOW), offer_sdp()))
+            .await;
+        match ws.recv().await {
+            ServerMsg::Welcome { .. } => break ws,
+            m if Instant::now() < deadline => {
+                eprintln!("retrying after {m:?}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            m => panic!("show did not restart: {m:?}"),
+        }
+    };
+    c.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Down,
+    })
+    .await;
+    let m = c.until(RECV_TIMEOUT, |m| error_code(m).is_some()).await;
+    assert_eq!(
+        error_code(&m),
+        Some(ErrorCode::NotPermitted),
+        "media thread answers"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

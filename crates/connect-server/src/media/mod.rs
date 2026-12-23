@@ -19,7 +19,7 @@ pub mod rtc;
 
 use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -35,6 +35,7 @@ use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use jitter::JitterBuffer;
 use rtc::{Demux, PACKET_QUEUE, Packet};
@@ -98,6 +99,9 @@ pub enum Cmd {
         ufrag: String,
         sdp_answer: String,
         out: OutTx,
+        /// Cancelled when this thread lets the session go, for any reason (even a full queue that
+        /// could not take a goodbye): the WebSocket task then closes.
+        gone: CancellationToken,
         /// `Ok` once `Welcome` is queued.
         reply: oneshot::Sender<Result<(), ErrorCode>>,
     },
@@ -184,6 +188,37 @@ pub(crate) mod clock {
     }
 }
 
+/// Test-only fault injection. Costs one relaxed atomic load per tick when unused.
+#[doc(hidden)]
+pub mod test_hooks {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static SHOWS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Makes the media thread of `show` panic at its next tick.
+    pub fn panic_media_thread(show: &str) {
+        SHOWS.lock().unwrap().push(show.to_owned());
+        ARMED.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_panic(show: &str) -> bool {
+        if !ARMED.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut shows = SHOWS.lock().unwrap();
+        let Some(i) = shows.iter().position(|s| s == show) else {
+            return false;
+        };
+        shows.swap_remove(i);
+        if shows.is_empty() {
+            ARMED.store(false, Ordering::SeqCst);
+        }
+        true
+    }
+}
+
 /// The pool every show's parallel encodes run on, at real-time priority.
 fn encode_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
@@ -201,6 +236,8 @@ pub struct MediaHandle {
     pub cmd: Sender<Cmd>,
     pub packets: Sender<Packet>,
     pub thread: std::thread::JoinHandle<()>,
+    /// False once the thread has ended (stopped or panicked).
+    pub alive: Arc<AtomicBool>,
 }
 
 /// Shared node plumbing every media thread uses.
@@ -217,7 +254,9 @@ pub struct MediaEnv {
 pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHandle> {
     let (cmd, cmd_rx) = crossbeam_channel::unbounded();
     let (packets, pkt_rx) = crossbeam_channel::bounded(PACKET_QUEUE);
+    let alive = Arc::new(AtomicBool::new(true));
     let thread = Show {
+        alive: alive.clone(),
         show: show.clone(),
         mixer: Mixer::new(cfg),
         sessions: Vec::new(),
@@ -239,6 +278,7 @@ pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHand
         cmd,
         packets,
         thread,
+        alive,
     })
 }
 
@@ -248,6 +288,7 @@ struct Session {
     mid: Option<Mid>,
     pt: Option<Pt>,
     connected: bool,
+    connected_at: Option<Instant>,
     failed: bool,
     joined: Instant,
     next_timeout: Instant,
@@ -260,6 +301,7 @@ struct Session {
     last_audio: Option<Instant>,
     transmit_since: Option<Instant>,
     out: OutTx,
+    gone: CancellationToken,
     /// Channels in this member's view; `Talking` is filtered to them.
     channels: Vec<ChannelId>,
     talking: Vec<(ChannelId, Vec<SessionId>)>,
@@ -267,6 +309,7 @@ struct Session {
 
 struct Show {
     show: ShowId,
+    alive: Arc<AtomicBool>,
     mixer: Mixer,
     sessions: Vec<Session>,
     index: HashMap<SessionId, usize>,
@@ -281,6 +324,17 @@ struct Show {
     talking_sent: Option<Instant>,
     /// Sessions whose queue overflowed or that must go; removed after the current step.
     dropped: Vec<(SessionId, Option<ServerMsg>)>,
+}
+
+/// What `Cmd::Add` carries, unpacked.
+struct NewSession {
+    session: SessionId,
+    member: MemberId,
+    rtc: Rtc,
+    ufrag: String,
+    sdp_answer: String,
+    out: OutTx,
+    gone: CancellationToken,
 }
 
 enum Flow {
@@ -364,9 +418,6 @@ impl Show {
                 }
             }
         }
-        for s in &self.sessions {
-            self.env.demux.remove(s.id);
-        }
         tracing::info!(show = %self.show, "media thread down");
     }
 
@@ -407,11 +458,18 @@ impl Show {
             },
         );
         let s = &mut self.sessions[i];
+        // For STUN, accepts() checks the ufrag and MESSAGE-INTEGRITY against this session's
+        // credentials: only then may the source address carry this session's DTLS and RTP.
         if !s.rtc.accepts(&input) {
             return;
         }
         if let Err(e) = s.rtc.handle_input(input) {
             tracing::debug!(session = s.id, "rtc input: {e}");
+        }
+        if rtc::is_stun(&p.data) {
+            self.env
+                .demux
+                .bind(p.source, p.session, self.pkt_tx.clone());
         }
         self.drain(i, p.at);
     }
@@ -434,6 +492,7 @@ impl Show {
                 Ok(Output::Event(e)) => match e {
                     Event::Connected => {
                         s.connected = true;
+                        s.connected_at = Some(now);
                         tracing::info!(session = s.id, "media connected");
                     }
                     Event::MediaAdded(m) if m.kind == MediaKind::Audio => {
@@ -538,6 +597,9 @@ impl Show {
         if let Some(m) = last {
             let _ = s.out.try_send(Outbound::Close(m));
         }
+        // Always: a full queue may have refused the goodbye, and the WebSocket task must not keep a
+        // session the mixer no longer has.
+        s.gone.cancel();
         self.talking_dirty = true;
     }
 
@@ -557,9 +619,21 @@ impl Show {
                 ufrag,
                 sdp_answer,
                 out,
+                gone,
                 reply,
             } => {
-                let r = self.add(session, member, *rtc, ufrag, sdp_answer, out);
+                let r = self.add(NewSession {
+                    session,
+                    member,
+                    rtc: *rtc,
+                    ufrag,
+                    sdp_answer,
+                    out,
+                    gone: gone.clone(),
+                });
+                if r.is_err() {
+                    gone.cancel();
+                }
                 let ok = r.is_ok();
                 if reply.send(r).is_err() && ok {
                     // The WebSocket task is gone already.
@@ -654,15 +728,16 @@ impl Show {
             .map(|c| c.1)
     }
 
-    fn add(
-        &mut self,
-        session: SessionId,
-        member: MemberId,
-        rtc: Rtc,
-        ufrag: String,
-        sdp_answer: String,
-        out: OutTx,
-    ) -> Result<(), ErrorCode> {
+    fn add(&mut self, n: NewSession) -> Result<(), ErrorCode> {
+        let NewSession {
+            session,
+            member,
+            rtc,
+            ufrag,
+            sdp_answer,
+            out,
+            gone,
+        } = n;
         if self.index.contains_key(&session) {
             return Err(ErrorCode::Internal);
         }
@@ -697,6 +772,7 @@ impl Show {
             mid: None,
             pt: None,
             connected: false,
+            connected_at: None,
             failed: false,
             joined: now,
             next_timeout: now,
@@ -709,6 +785,7 @@ impl Show {
             last_audio: None,
             transmit_since: None,
             out,
+            gone,
             channels,
             talking: Vec::new(),
         });
@@ -750,6 +827,9 @@ impl Show {
     }
 
     fn tick(&mut self, now: Instant) {
+        if test_hooks::take_panic(&self.show) {
+            panic!("test hook: media thread panic for show {}", self.show);
+        }
         let stats = self.env.stats.clone();
         // 1. Jitter buffers and decode.
         for s in &mut self.sessions {
@@ -824,8 +904,10 @@ impl Show {
                 Some("media connection closed")
             } else if !s.connected && now.duration_since(s.joined) > CONNECT_LIMIT {
                 Some("media did not connect")
-            } else if let Some(since) = s.transmit_since {
-                let heard = s.last_audio.map_or(since, |a| a.max(since));
+            } else if let (Some(since), Some(up)) = (s.transmit_since, s.connected_at) {
+                // From the latest of: keyed, media connected, last audio. Keying before ICE has
+                // connected is not a dropped connection (CONNECT_LIMIT covers that case).
+                let heard = s.last_audio.map_or(since, |a| a.max(since)).max(up);
                 (now.duration_since(heard) > SILENT_LIMIT).then_some("no audio for 3 s while keyed")
             } else {
                 None
@@ -869,6 +951,35 @@ impl Show {
             for (id, channels) in sends {
                 self.send(id, ServerMsg::Talking { channels });
             }
+        }
+    }
+}
+
+impl Drop for Show {
+    /// Runs on every exit, a panic included: every session is told and closed and its routes
+    /// removed, and the runtime sees the thread is gone (the next join starts a new one).
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let panicked = std::thread::panicking();
+        if panicked {
+            tracing::error!(
+                show = %self.show,
+                sessions = self.sessions.len(),
+                "MEDIA THREAD PANICKED; closing every session of the show"
+            );
+        }
+        let message = if panicked {
+            "media failed"
+        } else {
+            "show stopped"
+        };
+        for s in &self.sessions {
+            self.env.demux.remove(s.id);
+            let _ = s.out.try_send(Outbound::Close(ServerMsg::Error {
+                code: ErrorCode::Internal,
+                message: message.into(),
+            }));
+            s.gone.cancel();
         }
     }
 }
