@@ -19,6 +19,12 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `correlator.*`) for isolation and latency tests; CLI `chirp gen --seconds N out.wav`,
   `chirp detect [--channel N] in.wav` (one onset in seconds per line). Its tests build libopus from
   source (`opus` dev-dependency), so CMake and a C compiler must be on PATH
+- `crates/connect-mixer/` pure per-listener mix-minus mixer (no I/O): sessions, talk keys, listens,
+  private calls, -1 dBFS limiter. Channel access comes only from the show config. `tests/isolation.rs`
+  is the zero-tolerance gate (10,000 random shows: nobody hears a channel or call they are not
+  assigned to); `tests/alloc.rs` proves `mix` allocates nothing once warm; `benches/mix.rs` times one
+  tick at 100 sessions, 32 channels, 10 talkers (budget under 1 ms; CI prints it). The workspace builds
+  this crate at `opt-level = 3` in dev so the proptest stays quick
 - `crates/connect-auth/` join-token verification for nodes: hand-parsed ES256 compact JWS (`typ: cj+jwt`,
   `aud: connect-node`, life <= 120 s, 60 s skew), Connect JWKS parse/fetch, per-node `jti` replay set.
   Mirrors the platform verifier's checks (`cvp-platform-core/services/platform/src/verify/`)
@@ -80,7 +86,7 @@ After changing `services/connect/wrangler.jsonc`, regenerate `worker-configurati
 `npx wrangler d1 migrations apply corevideo-connect --local`, then `npm run dev -w services/connect`; drive
 it with `CONNECT_URL=... CONNECT_ADMIN_KEY=... npm run admin -w services/connect -- <command>`.
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on ubuntu, windows and macos, and the `worker`
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests and the mixer bench on ubuntu, windows and macos, and the `worker`
 job (ubuntu: npm ci, `wrangler types --check`, typecheck, test). ubuntu, windows and worker gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows and worker
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.

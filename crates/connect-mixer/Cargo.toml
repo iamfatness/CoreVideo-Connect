@@ -1,0 +1,19 @@
+[package]
+name = "connect-mixer"
+version = "0.1.0"
+description = "CoreVideo Connect per-listener mix-minus mixer (pure, no I/O)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+connect-proto.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "mix"
+harness = false
