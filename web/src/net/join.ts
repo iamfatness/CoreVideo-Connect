@@ -1,6 +1,9 @@
 // Guest join through the Connect Worker (services/connect src/guest.ts): POST /api/guest {code, name}
 // -> 200 {node, token} | 202 {status: "starting", retry_after_s} | 503 {status: "at_capacity"} |
 // 404 | 409 | 429 (retry-after). The code comes from the link's fragment and travels only in the body.
+// A 200 also carries `rejoin` (bound to this link, member and name, 12 h), kept per tab in
+// sessionStorage under the code; every later placement for that code posts {code, rejoin}, which
+// never spends a use (reconnects, a draining node, a reload).
 
 import { SessionError } from "./session";
 
@@ -32,26 +35,79 @@ export class JoinFailure extends Error {
   }
 }
 
+/** Where a tab keeps its rejoin credential, per guest code. */
+export type RejoinStore = {
+  get: (code: string) => string | null;
+  set: (code: string, rejoin: string) => void;
+  clear: (code: string) => void;
+};
+
+export function memoryRejoinStore(): RejoinStore {
+  const m = new Map<string, string>();
+  return { get: (c) => m.get(c) ?? null, set: (c, v) => void m.set(c, v), clear: (c) => void m.delete(c) };
+}
+
+/** sessionStorage (this tab only); falls back to memory where storage is blocked. */
+export function sessionRejoinStore(): RejoinStore {
+  const mem = memoryRejoinStore();
+  const key = (c: string) => `connect.rejoin.${c}`;
+  return {
+    get: (c) => {
+      try {
+        return sessionStorage.getItem(key(c)) ?? mem.get(c);
+      } catch {
+        return mem.get(c);
+      }
+    },
+    set: (c, v) => {
+      mem.set(c, v);
+      try {
+        sessionStorage.setItem(key(c), v);
+      } catch {
+        /* memory copy kept */
+      }
+    },
+    clear: (c) => {
+      mem.clear(c);
+      try {
+        sessionStorage.removeItem(key(c));
+      } catch {
+        /* nothing stored */
+      }
+    },
+  };
+}
+
 export type PlaceDeps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   onStatus: (s: JoinStatus) => void;
+  rejoin: RejoinStore;
 };
+
+const tabRejoins = typeof sessionStorage === "undefined" ? memoryRejoinStore() : sessionRejoinStore();
 
 export const browserPlaceDeps = (onStatus: (s: JoinStatus) => void): PlaceDeps => ({
   fetch: (url, init) => fetch(url, init),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => Date.now(),
   onStatus,
+  rejoin: tabRejoins,
 });
 
 const positive = (v: unknown, fallback: number): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback);
 
-/** Asks the Worker for a node and a join token, waiting out a starting node and rate limits. */
-export async function placeGuest(code: string, name: string, d: PlaceDeps): Promise<Placement> {
+/**
+ * Asks the Worker for a node and a join token, waiting out a starting node and rate limits. With a
+ * stored rejoin credential for `code` it rejoins (no use spent); if the Worker refuses it, a `fresh`
+ * join (the person pressed Join) falls back to the name, a re-placement fails as `link_invalid`.
+ */
+export async function placeGuest(code: string, name: string, d: PlaceDeps, opts: { fresh?: boolean } = {}): Promise<Placement> {
+  const fresh = opts.fresh ?? true;
   const start = d.now();
   let startingSince: number | null = null;
+  let rejoin = d.rejoin.get(code);
   d.onStatus({ kind: "requesting" });
   for (;;) {
     let res: Response;
@@ -59,7 +115,7 @@ export async function placeGuest(code: string, name: string, d: PlaceDeps): Prom
       res = await d.fetch("/api/guest", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, name }),
+        body: JSON.stringify(rejoin ? { code, rejoin } : { code, name }),
       });
     } catch {
       throw new JoinFailure("network");
@@ -70,6 +126,7 @@ export async function placeGuest(code: string, name: string, d: PlaceDeps): Prom
     switch (res.status) {
       case 200:
         if (typeof b.node !== "string" || typeof b.token !== "string") throw new JoinFailure("server_error");
+        if (typeof b.rejoin === "string" && b.rejoin !== "") d.rejoin.set(code, b.rejoin);
         return { node: b.node, token: b.token };
       case 202:
         startingSince ??= d.now();
@@ -85,6 +142,13 @@ export async function placeGuest(code: string, name: string, d: PlaceDeps): Prom
         d.onStatus({ kind: "rate_limited", until: d.now() + waitMs });
         break;
       case 404:
+        if (rejoin) {
+          d.rejoin.clear(code);
+          if (fresh) {
+            rejoin = null;
+            continue;
+          }
+        }
         throw new JoinFailure("link_invalid");
       case 409:
         throw new JoinFailure("link_used_up");

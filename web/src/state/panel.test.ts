@@ -158,6 +158,10 @@ describe("panelReducer", () => {
       { type: "listen", channel: 2, on: true, level_db: -60 },
     ]);
     for (const m of r.sent) if (m.type === "listen") expect(Number.isFinite(m.level_db)).toBe(true);
+    // Moving the level of a channel that is not being listened to keeps it off.
+    const off = run(live(), { type: "listen", channel: 1, on: false }, { type: "level", channel: 1, level_db: -10 });
+    expect(off.s.listen[1]).toEqual({ on: false, level_db: -10 });
+    expect(off.sent.at(-1)).toEqual({ type: "listen", channel: 1, on: false, level_db: -10 });
     // A channel without listen permission sends nothing.
     expect(run(live(), { type: "listen", channel: 12, on: true }).sent).toEqual([]);
   });

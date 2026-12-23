@@ -6,7 +6,9 @@
 // 2. Starts `wrangler dev` (services/connect) serving that build, with a fresh local D1 (migrations
 //    applied), ALLOW_TEST_KEY=1 and STATIC_NODE_URL pointing at the node.
 // 3. Starts the node against that Worker (show config and JWKS from it).
-// 4. Seeds a 12-channel show, four guest members and one guest link each through the admin CLI.
+// 4. Seeds a 12-channel show and four guest members through the admin CLI, and a pool of one-use
+//    guest links per member through the same admin API (every fresh browser context spends one;
+//    reconnects inside a page rejoin without spending, which `rejoin.spec.ts` proves).
 //
 // Everything lives under target/e2e-browser/ (gitignored). The returned teardown stops both
 // processes. Tests read target/e2e-browser/seed.json and CONNECT_E2E_ORIGIN.
@@ -33,11 +35,13 @@ export function withCargoPath(env: NodeJS.ProcessEnv = process.env): NodeJS.Proc
 export type Seed = {
   origin: string;
   show: string;
-  members: Record<"a" | "b" | "c" | "d", { id: string; name: string; code: string }>;
+  members: Record<"a" | "b" | "c" | "d", { id: string; name: string; codes: string[] }>;
 };
 
 const SHOW = "s_e2eshow000000000";
 const ORG = "o_e2eorg0000000000";
+/** One-use links per member: one per fresh browser context the specs open. */
+const LINKS_PER_MEMBER = 16;
 const ADMIN_KEY = "e2e-admin-key-not-a-secret-0123456789ab";
 const NODE_SECRET = "e2e-node-secret-not-a-secret-0123456789";
 
@@ -217,8 +221,18 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       const f = join(SCRATCH, `member-${k}.json`);
       writeFileSync(f, JSON.stringify({ id: m.id, kind: "guest_link", person: null, name: m.name, assigns: m.assigns }));
       admin("member", "put", SHOW, m.id, f);
-      const link = admin("link", "create", SHOW, m.id, "--expires", "+2h", "--max-uses", "50");
-      members[k] = { id: m.id, name: m.name, code: String(link.code) };
+      // The first link through the CLI, the rest of the pool straight to the same endpoint (faster).
+      const codes = [String(admin("link", "create", SHOW, m.id, "--expires", "+2h", "--max-uses", "1").code)];
+      while (codes.length < LINKS_PER_MEMBER) {
+        const r = await fetch(`${origin}/api/admin/shows/${SHOW}/links`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${ADMIN_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({ member: m.id, expires_at: Math.floor(Date.now() / 1000) + 7200, max_uses: 1 }),
+        });
+        if (r.status !== 200) throw new Error(`link create: ${r.status} ${await r.text()}`);
+        codes.push(((await r.json()) as { code: string }).code);
+      }
+      members[k] = { id: m.id, name: m.name, codes };
     }
     const seed: Seed = { origin, show: SHOW, members };
     writeFileSync(SEED_FILE, JSON.stringify(seed, null, 2));

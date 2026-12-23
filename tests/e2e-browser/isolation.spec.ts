@@ -1,10 +1,12 @@
 // Party-line isolation through real browsers, the Worker and the node (zero tolerance, like the Rust
 // e2e): A latches channel 1; B listens on 1 and hears at least 90% of the bursts; C listens on 2
-// only and hears nothing: no chirp detected and nothing above -60 dBFS RMS.
+// only and hears nothing: no chirp detected and nothing above -60 dBFS RMS. Then a positive control:
+// A talks on 2 and C hears it (an empty or broken recorder cannot pass the silence check).
 import { expect, test } from "@playwright/test";
 import { heard, join, latch, LEAK_DBFS, match, MIN_COVERAGE } from "./helpers";
 
 const SECONDS = 30;
+const CONTROL_SECONDS = 12;
 
 test("isolation: B on channel 1 hears A, C on channel 2 hears nothing", async ({ browser }) => {
   const a = await join(browser, "a");
@@ -43,5 +45,21 @@ test("isolation: B on channel 1 hears A, C on channel 2 hears nothing", async ({
   await latch(a, 1);
   await expect(talk).toHaveAttribute("aria-pressed", "false");
   await expect(b.locator('[data-channel="1"]')).toHaveAttribute("data-active", "off");
+
+  // Positive control: C's recorder and path do work. A talks on 2, which C listens to, and C hears it,
+  // so C's silence above was isolation, not a dead recorder.
+  await latch(a, 2);
+  await expect(c.locator('[data-channel="2"]')).toHaveAttribute("data-active", "on");
+  await c.waitForTimeout(1500);
+  await c.evaluate(() => window.__connectTest!.reset());
+  const from2 = Date.now();
+  await c.waitForTimeout(CONTROL_SECONDS * 1000);
+  const emits2 = (await a.evaluate(() => window.__connectTest!.emits())).filter((t) => t >= from2 + 100 && t <= Date.now() - 1000);
+  const hc2 = await heard(c, "isolation-c-control");
+  const got2 = match(emits2, hc2.onsetsWall).filter((x) => x !== null).length;
+  console.log(`isolation control: A on 2, C detected ${got2}/${emits2.length} (max ${hc2.maxRmsDbfs.toFixed(1)} dBFS)`);
+  expect(emits2.length).toBeGreaterThanOrEqual(CONTROL_SECONDS / 2 - 2);
+  expect(got2 / emits2.length).toBeGreaterThanOrEqual(MIN_COVERAGE);
+  expect(hc2.maxRmsDbfs).toBeGreaterThan(LEAK_DBFS);
   for (const p of [a, b, c]) await p.context().close();
 });

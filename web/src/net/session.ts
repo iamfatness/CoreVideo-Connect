@@ -9,7 +9,8 @@ import { mungeOffer } from "./sdp";
 
 /** connect-proto PROTOCOL_VERSION. */
 export const PROTOCOL_VERSION = 1;
-/** The node's `Error` message text when media never connected within its 20 s limit. */
+/** The node's `Error` text when media never connected within its 20 s limit (connect-server
+ *  `media::MEDIA_DID_NOT_CONNECT`; its test `media_did_not_connect_text_is_pinned` checks this line). */
 export const MEDIA_DID_NOT_CONNECT = "media did not connect";
 /** A welcome must arrive within this (the node answers within its own 10 s hello limit). */
 const WELCOME_TIMEOUT_MS = 15_000;

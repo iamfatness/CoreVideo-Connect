@@ -27,6 +27,8 @@ type MicMode = "chirp" | "deny" | "absent";
 declare global {
   interface Window {
     __connectTestMic?: MicMode;
+    /** Strip the node's candidates from every answer, so media never connects (the node's 20 s limit). */
+    __connectTestNoMedia?: boolean;
     __connectTest?: TestApi;
   }
 }
@@ -38,6 +40,10 @@ type TestApi = {
   emits: () => number[];
   /** Drops what was recorded so far. */
   reset: () => void;
+  /** Closes the current session's control socket, as a dropped connection would. */
+  drop: () => void;
+  /** Sessions joined so far in this page. */
+  sessions: () => number;
   /** The remote mix (left channel) since the last reset, 16-bit PCM base64, with its start time. */
   recording: () => { rate: number; startWall: number; pcm16: string; frames: number };
 };
@@ -151,24 +157,50 @@ registerProcessor("connect-rec", Rec);
 `;
 
 let joined = false;
+let current: ConnectSession | null = null;
+let sessionCount = 0;
+
+if (typeof RTCPeerConnection !== "undefined") {
+  const setRemote = RTCPeerConnection.prototype.setRemoteDescription as (this: RTCPeerConnection, d: RTCSessionDescriptionInit) => Promise<void>;
+  RTCPeerConnection.prototype.setRemoteDescription = function (this: RTCPeerConnection, d: RTCSessionDescriptionInit) {
+    if (window.__connectTestNoMedia && d?.sdp) {
+      d = { ...d, sdp: d.sdp.split(/\r?\n/).filter((l) => !l.startsWith("a=candidate")).join("\r\n") };
+    }
+    return setRemote.call(this, d);
+  } as typeof RTCPeerConnection.prototype.setRemoteDescription;
+}
+
 let chunks: { frame: number; data: Float32Array }[] = [];
 
+let module: Promise<void> | null = null;
+let recorder: { src: MediaStreamAudioSourceNode; node: AudioWorkletNode } | null = null;
+
+/** Records `s`'s remote mix, replacing the previous session's recorder (one worklet module per page). */
 async function record(s: ConnectSession) {
   const a = ctxOf();
-  const url = URL.createObjectURL(new Blob([REC_WORKLET], { type: "text/javascript" }));
-  await a.audioWorklet.addModule(url);
+  module ??= a.audioWorklet.addModule(URL.createObjectURL(new Blob([REC_WORKLET], { type: "text/javascript" })));
+  await module;
+  if (recorder) {
+    recorder.node.port.onmessage = null;
+    recorder.src.disconnect();
+    recorder.node.disconnect();
+  }
   const src = a.createMediaStreamSource(s.remoteAudio);
   const node = new AudioWorkletNode(a, "connect-rec", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: "explicit" });
   node.port.onmessage = (e: MessageEvent<{ frame: number; data: Float32Array }>) => chunks.push(e.data);
   const mute = a.createGain();
   mute.gain.value = 0;
   src.connect(node).connect(mute).connect(a.destination);
+  recorder = { src, node };
+  chunks = [];
   joined = true;
 }
 
 window.__connectHooks = {
   session: (s) => {
     chunks = [];
+    current = s;
+    sessionCount++;
     void record(s);
   },
 };
@@ -188,6 +220,10 @@ window.__connectTest = {
   reset: () => {
     chunks = [];
   },
+  drop: () => {
+    (current as unknown as { ws: WebSocket } | null)?.ws.close();
+  },
+  sessions: () => sessionCount,
   recording: () => {
     const frames = chunks.reduce((n, c) => n + c.data.length, 0);
     const pcm = new Int16Array(frames);

@@ -77,7 +77,8 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
   }, [session]);
   useEffect(() => {
     const a = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
-    if (a?.setSinkId && sinkId) void a.setSinkId(sinkId).catch(() => {});
+    // "" is the system default output.
+    if (a?.setSinkId) void a.setSinkId(sinkId).catch(() => {});
   }, [sinkId, session]);
 
   useEffect(() => {

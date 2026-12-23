@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectGuest, GIVE_UP_MS, JoinFailure, placeGuest, type JoinStatus, type PlaceDeps } from "./join";
+import { connectGuest, GIVE_UP_MS, JoinFailure, memoryRejoinStore, placeGuest, type JoinStatus, type PlaceDeps } from "./join";
 import { SessionError } from "./session";
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
@@ -20,6 +20,7 @@ function fakeWorker(replies: Reply[]) {
     },
     now: () => t,
     onStatus: (s) => statuses.push(s),
+    rejoin: memoryRejoinStore(),
   };
   return { deps, calls, statuses, clock: () => t };
 }
@@ -122,5 +123,64 @@ describe("connectGuest", () => {
     };
     await expect(connectGuest(place, full)).rejects.toBeInstanceOf(SessionError);
     expect(placed).toBe(1);
+  });
+});
+
+describe("guest rejoin", () => {
+  const OK = (rejoin?: string) => ({ status: 200, body: { node: "wss://n-1.example", token: "tok", ...(rejoin ? { rejoin } : {}) } });
+
+  it("rejoin_is_stored_per_code_and_sent_on_every_replace", async () => {
+    const w = fakeWorker([OK("r".repeat(26)), OK(), OK()]);
+    await placeGuest("abc", "Sam", w.deps);
+    expect(w.deps.rejoin.get("abc")).toBe("r".repeat(26));
+    expect(w.deps.rejoin.get("other")).toBeNull();
+    // Every later placement for this code rejoins: no name, no use spent.
+    await placeGuest("abc", "Sam", w.deps, { fresh: false });
+    await placeGuest("abc", "Sam", w.deps);
+    expect(w.calls.map((c) => c.body)).toEqual([
+      { code: "abc", name: "Sam" },
+      { code: "abc", rejoin: "r".repeat(26) },
+      { code: "abc", rejoin: "r".repeat(26) },
+    ]);
+    expect(w.calls.every((c) => c.url === "/api/guest")).toBe(true);
+  });
+
+  it("rejoin_refused_on_replace_is_link_invalid_and_clears_it", async () => {
+    const w = fakeWorker([OK("r".repeat(26)), { status: 404, body: { error: "not_found" } }]);
+    await placeGuest("abc", "Sam", w.deps);
+    const err = await placeGuest("abc", "Sam", w.deps, { fresh: false }).catch((e: unknown) => e);
+    expect((err as JoinFailure).reason).toBe("link_invalid");
+    expect(w.deps.rejoin.get("abc")).toBeNull();
+    expect(w.calls.length).toBe(2);
+  });
+
+  it("rejoin_refused_on_a_fresh_join_falls_back_to_the_name", async () => {
+    const w = fakeWorker([{ status: 404, body: { error: "not_found" } }, OK("s".repeat(26))]);
+    w.deps.rejoin.set("abc", "r".repeat(26));
+    await placeGuest("abc", "Sam", w.deps);
+    expect(w.calls.map((c) => c.body)).toEqual([
+      { code: "abc", rejoin: "r".repeat(26) },
+      { code: "abc", name: "Sam" },
+    ]);
+    expect(w.deps.rejoin.get("abc")).toBe("s".repeat(26));
+  });
+
+  it("draining_rejoin_sends_the_rejoin_credential", async () => {
+    const w = fakeWorker([OK("r".repeat(26)), OK()]);
+    let n = 0;
+    const join = async (node: string) => {
+      if (n++ === 0) throw new SessionError("draining", "node is draining");
+      return node;
+    };
+    let fresh = true;
+    await connectGuest(() => {
+      const p = placeGuest("abc", "Sam", w.deps, { fresh });
+      fresh = false;
+      return p;
+    }, join);
+    expect(w.calls.map((c) => c.body)).toEqual([
+      { code: "abc", name: "Sam" },
+      { code: "abc", rejoin: "r".repeat(26) },
+    ]);
   });
 });

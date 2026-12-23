@@ -1,7 +1,8 @@
 // CoreVideo Connect Worker (plan Tasks 8 and 12): show config in D1, guest links, the short-lived
 // ES256 join tokens mixer nodes verify, and the capacity manager (src/alloc/). Routes:
 //   GET    /.well-known/jwks.json                     public
-//   POST   /api/guest {code, name}                    guest code (in the body: request URLs are logged); rate limited per IP
+//   POST   /api/guest {code, name} | {code, rejoin}  guest code (in the body: request URLs are logged); rate limited per IP;
+//                                                     a 200 to {code, name} also returns a 12 h rejoin credential
 //   POST   /api/join                                  platform person access token; rate limited per IP
 //   POST   /internal/nodes/bootstrap {code}           single-use bootstrap code -> {node_id, secret}; rate limited per IP
 //   POST   /internal/nodes/:id/report                 that node's secret

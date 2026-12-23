@@ -231,7 +231,8 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
       if (!cur) return s;
       const level_db = clampLevel(e.level_db, cur.level_db);
       if (level_db === cur.level_db) return s;
-      return { ...s, listen: { ...s.listen, [e.channel]: { on: true, level_db } } };
+      // Moving the level never switches listening on (controller ruling).
+      return { ...s, listen: { ...s.listen, [e.channel]: { on: cur.on, level_db } } };
     }
     case "call_start":
       if (s.pendingCallTo !== null || s.calls.some((c) => c.peer === e.to) || e.to === s.session) return s;

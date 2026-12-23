@@ -213,6 +213,43 @@ export async function consumeLink(db: D1Database, id: string, now: number): Prom
   return r.meta.changes === 1;
 }
 
+/** How long a guest rejoin credential is honoured (seconds). */
+export const REJOIN_TTL_S = 12 * 3600;
+
+/**
+ * Stores a rejoin credential's hash, bound to the link, member and normalized name, and drops
+ * expired ones (housekeeping, same batch).
+ */
+export async function insertRejoin(db: D1Database, r: { hash: string; link: string; member: string; name: string; now: number }): Promise<void> {
+  await db.batch([
+    db.prepare("DELETE FROM guest_rejoins WHERE expires_at <= ?1").bind(r.now),
+    db
+      .prepare("INSERT INTO guest_rejoins (hash, link_id, member_id, name, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)")
+      .bind(r.hash, r.link, r.member, r.name, r.now + REJOIN_TTL_S),
+  ]);
+}
+
+/**
+ * The link and bound name for a rejoin: the credential must belong to the link with this code hash,
+ * be unexpired, and the link must be unrevoked and unexpired with its member still the same
+ * guest_link member. Uses are not checked (a used-up link still rejoins). Null otherwise.
+ */
+export function findRejoin(db: D1Database, codeHash: string, rejoinHash: string, now: number): Promise<(LinkJoin & { name: string }) | null> {
+  return db
+    .prepare(
+      `SELECT l.id, l.show_id, l.member_id, l.expires_at, l.max_uses, l.uses, l.revoked, s.org, s.guest_slots,
+              (SELECT count(*) FROM members p WHERE p.show_id = l.show_id AND p.kind = 'person') AS crew,
+              r.name
+       FROM guest_rejoins r
+       JOIN guest_links l ON l.id = r.link_id AND l.member_id = r.member_id
+       JOIN shows s ON s.id = l.show_id
+       JOIN members m ON m.show_id = l.show_id AND m.id = l.member_id AND m.kind = 'guest_link'
+       WHERE r.hash = ?2 AND l.code_hash = ?1 AND r.expires_at > ?3 AND l.revoked = 0 AND l.expires_at > ?3`,
+    )
+    .bind(codeHash, rejoinHash, now)
+    .first<LinkJoin & { name: string }>();
+}
+
 // ---- signed-in join ----
 
 export type JoinTarget = { org: string; guest_slots: number; crew: number; member: string | null; name: string | null };

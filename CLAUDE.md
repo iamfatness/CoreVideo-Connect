@@ -73,7 +73,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   mockup in `docs/design/mockups/`). Guest join `/j#<code>`: the code is read from the fragment only and
   posted in a JSON body (`src/net/join.ts`: 202 "Starting" retried after `retry_after_s` for up to
   3 minutes, 503 "Show full" never looped, 429 waits `retry-after`, a node `Draining` refusal re-joins
-  through the Worker once). `src/net/session.ts` `ConnectSession` (WSS control read continuously,
+  through the Worker once; the `rejoin` credential is kept per tab in sessionStorage by code and sent on every
+later placement, so reconnects never spend a use). `src/net/session.ts` `ConnectSession` (WSS control read continuously,
   2 s pings, WebRTC peer with the munged offer from `src/net/sdp.ts`); `src/state/panel.ts` pure reducer,
   `outbound(prev, next)` derives every message sent and `txEnabled` is Gate 1 (mic track on only while a
   talk key is down/latched or a call key is down); listen levels are clamped finite to -60..=6.
@@ -83,10 +84,13 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
   `devnode` example and the chirp CLI, starts `wrangler dev` (fresh local D1, test key allowed,
   `STATIC_NODE_URL` at the node) and the node, and seeds a 12-channel show and four guest links through
-  the admin CLI; scratch in `target/e2e-browser/`. Specs: `isolation` (A latches 1; B on 1 hears at least
-  90% of bursts; C on 2 only: zero detections and nothing above -60 dBFS RMS), `no_mic` (listen-only, keys
+  the admin CLI; scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
+  90% of bursts; C on 2 only: zero detections and nothing above -60 dBFS RMS while A talks, then a
+  positive control: C hears D on 2), `rejoin` (one-use link: the connection drops, the panel reconnects
+  through the rejoin credential and hears again), `no_mic` (listen-only, keys
   disabled, still hears), `latency` (30 bursts A to B, p50/p95 to `test-results/latency.json`, reported not
-  gated), `a11y` (axe on join and panel, light and dark: no serious or critical violations; screenshots in
+  gated), `a11y` (axe on join, Starting, Show full and the panel idle, talking, in a call, connection lost and audio
+  did not connect, light and dark: no serious or critical violations; screenshots in
   `target/e2e-browser/shots/`)
 - `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it
   trusts the committed test key (examples build with dev-dependencies) and refuses a non-loopback Worker
@@ -97,7 +101,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `src/platform-verify/`, a verbatim copy of `cvp-platform-core` `services/platform/src/verify/` at the
   commit named in each file header: never edit it, re-copy it), ES256 join tokens (`src/sign.ts`), JWKS,
   node reads (`/internal/shows/:id/config|version`) and the phase 0 bootstrap admin API
-  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). Join code sees only `Placer` (`src/placer.ts`):
+  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). A guest `200` also returns `rejoin` (128-bit,
+only its SHA-256 in `guest_rejoins`, bound to link + member + name, 12 h); `POST /api/guest {code, rejoin}`
+re-mints a token without consuming a use, even on a used-up link, while the link is unrevoked and unexpired
+and its member is still that guest_link member; anything else is 404 like a bad code. Join code sees only `Placer` (`src/placer.ts`):
   `StaticPlacer` while `STATIC_NODE_URL` is set (local dev, e2e; the static `NODE_SECRET` then reads every
   show), otherwise the capacity placer (`src/alloc/`, Task 12). `/api/guest`, `/api/join` and node bootstrap
   are rate limited per IP (`JOIN_LIMIT`, 1200 a minute) Config writes validate the whole new `ShowConfig`

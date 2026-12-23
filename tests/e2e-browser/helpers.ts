@@ -1,6 +1,6 @@
 import { expect, type Browser, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { ROOT, SCRATCH, SEED_FILE, withCargoPath, type Seed } from "./seed";
 
@@ -13,18 +13,48 @@ export const MIN_COVERAGE = 0.9;
 
 export type Who = keyof Seed["members"];
 
-/** A fresh browser context joined as `who` through its guest link. */
-export async function join(browser: Browser, who: Who, mic: "chirp" | "deny" = "chirp", opts: { colorScheme?: "light" | "dark"; viewport?: { width: number; height: number } } = {}): Promise<Page> {
+const USED = () => joinPath(SCRATCH, "used-links.json");
+const usedLinks = (): Record<string, number> => (existsSync(USED()) ? (JSON.parse(readFileSync(USED(), "utf8")) as Record<string, number>) : {});
+
+/** The next unused one-use link code for `who`, without spending it. */
+export function peekCode(who: Who): string {
+  const code = seed().members[who].codes[usedLinks()[who] ?? 0];
+  if (!code) throw new Error(`no unused guest link left for ${who}`);
+  return code;
+}
+
+/** The next unused one-use link code for `who`, marked as spent (a counter file under the scratch dir). */
+export function nextCode(who: Who): string {
+  const code = peekCode(who);
+  const used = usedLinks();
+  used[who] = (used[who] ?? 0) + 1;
+  writeFileSync(USED(), JSON.stringify(used));
+  return code;
+}
+
+/** A fresh browser context joined as `who` through an unused one-use guest link. */
+export async function join(
+  browser: Browser,
+  who: Who,
+  mic: "chirp" | "deny" = "chirp",
+  opts: { colorScheme?: "light" | "dark"; viewport?: { width: number; height: number }; noMedia?: boolean; wait?: boolean } = {},
+): Promise<Page> {
   const s = seed();
   const ctx = await browser.newContext({ colorScheme: opts.colorScheme ?? "dark", viewport: opts.viewport ?? { width: 1440, height: 900 } });
-  await ctx.addInitScript((m) => {
-    (window as unknown as { __connectTestMic: string }).__connectTestMic = m;
-  }, mic);
+  await ctx.addInitScript(
+    ([m, noMedia]) => {
+      const w = window as unknown as { __connectTestMic: string; __connectTestNoMedia: boolean };
+      w.__connectTestMic = m;
+      w.__connectTestNoMedia = noMedia;
+    },
+    [mic, opts.noMedia ?? false] as const,
+  );
   const page = await ctx.newPage();
-  await page.goto(`${s.origin}/j#${s.members[who].code}`);
+  await page.goto(`${s.origin}/j#${nextCode(who)}`);
   await page.getByLabel("Name").fill(s.members[who].name);
   await page.getByRole("button", { name: "Join" }).click();
   await expect(page.locator("main.grid")).toBeVisible();
+  if (opts.wait === false) return page;
   await expect.poll(() => page.evaluate(() => window.__connectTest?.joined() ?? false)).toBe(true);
   return page;
 }
@@ -107,6 +137,8 @@ declare global {
       joined: () => boolean;
       emits: () => number[];
       reset: () => void;
+      drop: () => void;
+      sessions: () => number;
       recording: () => { rate: number; startWall: number; pcm16: string; frames: number };
     };
   }

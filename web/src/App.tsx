@@ -6,6 +6,7 @@ import { canPickOutput, getMic, listDevices, stopStream } from "./net/media";
 import { ConnectSession, SessionError, type SessionEnd } from "./net/session";
 import { JoinCard, StartingCard, StateCard, type MicChoice } from "./pages/Join";
 import { Panel, type LinkView } from "./pages/Panel";
+import { linkCode } from "./net/link";
 import { initialPanel, type PanelState } from "./state/panel";
 import { PanelStore } from "./state/store";
 
@@ -88,7 +89,7 @@ function failure(e: unknown): Failure {
 }
 
 export function App() {
-  const code = decodeURIComponent(location.hash.replace(/^#/, "")).trim();
+  const code = linkCode(location.hash);
   const [stage, setStage] = useState<Stage>({ kind: "join", busy: null, status: null, nameError: false });
   const [name, setName] = useState(readName);
   const [mic, setMic] = useState<MicChoice>(null);
@@ -172,11 +173,21 @@ export function App() {
     });
   };
 
-  const joinOnce = (onStatus: (s: JoinStatus) => void) =>
-    connectGuest(
-      () => placeGuest(code, nameRef.current.trim(), browserPlaceDeps(onStatus)),
+  /**
+   * Places and joins. `fresh` (the person pressed Join) may fall back to the name when a stored
+   * rejoin is refused; every other placement (reconnects, the Draining re-place) only rejoins.
+   */
+  const joinOnce = (onStatus: (s: JoinStatus) => void, fresh: boolean) => {
+    let first = fresh;
+    return connectGuest(
+      () => {
+        const p = placeGuest(code ?? "", nameRef.current.trim(), browserPlaceDeps(onStatus), { fresh: first });
+        first = false;
+        return p;
+      },
       (node, token) => ConnectSession.join(node, token, micStream()),
     );
+  };
 
   const lost = async (e: SessionEnd) => {
     const mine = ++epoch.current;
@@ -205,7 +216,7 @@ export function App() {
       wake.current = null;
       if (epoch.current !== mine) return;
       try {
-        const s = await joinOnce(() => {});
+        const s = await joinOnce(() => {}, false);
         if (epoch.current !== mine) {
           s.close();
           return;
@@ -235,7 +246,7 @@ export function App() {
         if (epoch.current !== mine) return;
         if (st.kind === "starting") setStage({ kind: "starting", since: st.since });
         else if (st.kind === "rate_limited") setStage({ kind: "join", busy: "Busy", status: null, nameError: false });
-      });
+      }, true);
       if (epoch.current !== mine) {
         s.close();
         return;
@@ -267,6 +278,7 @@ export function App() {
     setStage({ kind: "join", busy: null, status: null, nameError: false });
   };
 
+  if (code === null) return <StateCard title="Link not valid" />;
   if (!code) return <StateCard title="No link" />;
 
   if (stage.kind === "panel" && live) {

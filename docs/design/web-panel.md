@@ -108,7 +108,7 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 | Calling | Call row | name, "Calling", "Hang up" |
 | In call | Call row with a clock and a hold-to-talk key | name, `m:ss`, "Talk" / "Latched", "Hang up" |
 | Listen only (no mic or permission denied) | Mic chip in the alert colour; alert bar; talk keys dashed and disabled with a crossed mic | "Listen only", "Mic blocked" / "No mic", "Allow mic" |
-| Connection lost | Alert bar; panel dimmed and desaturated; link chip "Offline"; every key released | "Reconnecting · attempt N", "Retry now" |
+| Connection lost | Alert bar; panel desaturated; link chip "Offline"; every key released | "Reconnecting · attempt N", "Retry now" |
 | Media never connected (node's 20 s limit) | Alert bar, no automatic retry | "Audio did not connect", "Retry" |
 | Reconnect refused | Alert bar | "Link used up", "Link not valid", "Not on this show", "Retry" |
 
@@ -122,6 +122,9 @@ neither is a refused link.
   while the sent track is off.
 - Losing the control socket or the media releases every key and call at once; reconnecting goes
   back through the Worker (1, 2, 4, 8, then every 10 s) and keeps the operator's listens and levels.
+  Reconnects (and reloads in the same tab) rejoin with the `rejoin` credential from the first join,
+  so a one-use link is not used up by them.
+- Moving a level slider never switches listening on.
 - A `Draining` refusal from the node sends the client back to the Worker once, which places the show
   on another node.
 - The guest code lives only in the link's fragment (`/j#<code>`) and is posted in a JSON body; it is
@@ -135,5 +138,11 @@ neither is a refused link.
 - Strips 10-12 have key caps (`0`, `-`, `=`; owner ruling after the round).
 - Crew pills have no role line and every pill is online (the roster lists live sessions only).
 - "At capacity" shows no seat count: the Worker's 503 carries none.
+- The tile glow is static: on (full mix) while anyone talks on the channel, off otherwise. The mockup
+  moved it with the talker's level, but the node sends only who is talking (`Talking`), not a
+  per-channel level, in phase 0 (controller ruling: static glow accepted for phase 0).
+- The Headphones select starts with "Default" (the system output).
+- Offline, the panel is desaturated only; the mockup also faded it to 62% opacity, which took labels
+  below AA contrast (axe).
 - The in-call row has a hold-to-talk key (the node carries call audio only while the call key is
   down).

@@ -93,7 +93,8 @@ export function JoinCard(p: JoinProps) {
           <div className="field">
             <label htmlFor="out">Headphones</label>
             <select id="out" value={p.sinkId} onChange={(e) => p.onSink(e.currentTarget.value)}>
-              {p.outputs.map((d, i) => (
+              <option value="">Default</option>
+              {p.outputs.filter((d) => d.deviceId !== "default").map((d, i) => (
                 <option key={d.deviceId} value={d.deviceId}>
                   {d.label || `Output ${i + 1}`}
                 </option>
