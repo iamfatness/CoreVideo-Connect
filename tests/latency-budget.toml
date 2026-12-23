@@ -1,0 +1,5 @@
+# Set by the phase 0 latency spike (docs/spikes/2026-12-latency-budget.md):
+# measured server-path p95 33.9 ms (Opus VOIP+FEC, 10 ms frames, 0-extra server buffer,
+# loopback, random talker phase) + 10 ms margin, rounded up.
+# emit = capture time of the onset sample; receive = decoded at arrival, client playout buffer subtracted.
+server_path_p95_ms = 44

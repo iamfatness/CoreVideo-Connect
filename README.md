@@ -1,6 +1,22 @@
 # CoreVideo Connect
 
-Connect is the proposed crew intercom for web, iPhone, Mac and Windows. This repository currently holds design and planning documents only. For talkback to people inside a Zoom meeting, see [ZComms](https://github.com/iamfatness/ZComms).
+Connect is a production IP intercom for web, iPhone, Mac and Windows. A Rust server mixes a personal
+stereo feed for every listener across up to 128 channels, clients connect over encrypted WebRTC, and a
+Cloudflare Worker runs shows, members, guest links and node capacity. For talkback to people inside a
+Zoom meeting, see [ZComms](https://github.com/iamfatness/ZComms).
 
 - [Approved design](docs/superpowers/specs/2026-12-19-corevideo-connect-design.md)
 - [Server and web implementation plan](docs/superpowers/plans/2026-12-19-connect-phase0-server-web.md)
+
+## Build
+
+Install Rust stable with [rustup](https://rustup.rs) (the repo's `rust-toolchain.toml` selects it) and CMake (the
+`chirp` tests build libopus from source), then:
+
+```sh
+cargo build --workspace
+cargo test --workspace
+```
+
+After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
+`web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.

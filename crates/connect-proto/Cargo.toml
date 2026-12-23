@@ -1,0 +1,22 @@
+[package]
+name = "connect-proto"
+version = "0.1.0"
+description = "CoreVideo Connect wire messages and show config types"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+# Regenerate the committed TypeScript bindings in web/src/protocol:
+#   cargo test -p connect-proto --features export-ts
+export-ts = []
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

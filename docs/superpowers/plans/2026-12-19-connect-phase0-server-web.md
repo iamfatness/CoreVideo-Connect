@@ -25,7 +25,9 @@ row of section 13; cloud capacity is spec section 5 "Cloud capacity" (amended 20
 
 - Opus 48 kHz. Uplink mono, 10 ms frames, ~32 kbit/s, in-band FEC on, DTX off. Downlink stereo personal
   mix, 10 ms frames, ~64 kbit/s.
-- Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 10-30 ms; client 20-60 ms.
+- Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 0-30 ms extra (floor = play at the
+  first tick after arrival); client 20-60 ms. Server SDP answer carries `a=ptime:10`; padding-only RTP
+  packets are dropped before decode. LAN gate 75 ms p95 wired native (spike: docs/spikes/2026-12-latency-budget.md).
 - Up to 128 channels and 100 members per show.
 - WebRTC DTLS-SRTP on every media path, WSS on control; **no unencrypted mode exists** (local dev uses
   `ws://localhost` only; the server refuses non-loopback plain WS).
@@ -431,10 +433,12 @@ Design the tests pin:
   `Welcome`. Any error closes the socket after the `Error` message.
 - **Opus:** decoder per transmitting session (skip decode when `!is_transmitting`, keep the jitter
   buffer flowing); encoder per listener: stereo, 64 kbit/s, 10 ms, complexity 5, FEC on, DTX off.
-- **Jitter buffer** (`media/jitter.rs`): ordered by RTP sequence (u16 wrap-safe). Target depth
-  `clamp(ceil(p95 inter-arrival jitter over the last 2 s / 10 ms) + 1, 1, 3)` frames (values confirmed
-  by Task 1). Per tick: next seq present → decode it; missing but next+1 present → FEC decode from
-  next+1; else PLC. Depth above target + 2 → drop oldest down to target.
+- **Jitter buffer** (`media/jitter.rs`, algorithm from the Task 1 spike, decision 1): ordered by RTP
+  sequence (u16 wrap-safe). Extra delay starts at **0 frames** (a packet is consumed at the first tick
+  after it arrives); each underrun adds 1 frame; after 0.5 s with no underrun it drains back 1 frame;
+  capped at 3 frames (30 ms). Per tick: next seq present → decode it; missing but next+1 present → FEC
+  decode from next+1; else PLC. Depth above target + 2 → drop oldest down to target. The Task 7 gate
+  (`server_path_p95_ms = 44`) assumes this 0-extra floor; a fixed 10 ms floor would need 53.
 - **Liveness (Review Focus 1):** WebSocket closed, or no RTP from a transmitting session for 3 s →
   `remove_session` (keys released, calls ended), `Roster` updated.
 - **Roster** sent to all sessions on join/leave; `Talking` at most every 100 ms and only on change.
@@ -442,13 +446,16 @@ Design the tests pin:
 - [ ] **Step 1: Failing jitter tests:** `in_order_stream_plays_every_frame`;
   `reordered_pair_plays_in_order`; `single_loss_uses_fec_from_next`; `burst_loss_of_5_uses_plc_no_panic`;
   `sequence_wraps_at_65535`; `depth_never_exceeds_target_plus_2_under_bursty_arrival` (synthetic trace:
-  30 frames arrive at once after 300 ms silence); `target_rises_with_jitter_and_falls_back`.
+  30 frames arrive at once after 300 ms silence); `steady_arrival_plays_at_first_tick_with_zero_extra`;
+  `underrun_grows_one_frame_then_drains_after_500ms`; `extra_delay_capped_at_3_frames`.
 - [ ] **Step 2: Failing control tests** (in-process server with `StaticShowSource`, raw WebSocket
   client, SDP from a str0m client): `bad_version_rejected`; `bad_token_rejected`;
   `unknown_member_rejected`; `101st_session_gets_show_full`; `welcome_carries_show_view_for_member`;
   `key_without_permission_returns_not_permitted`; `ws_close_releases_latched_key` (Review Focus 1:
   latch ch1, drop socket, other session's `Talking` for ch1 becomes empty within 500 ms);
   `config_version_bump_applies_within_3s` (Review Focus 3); `plain_ws_refused_on_non_loopback_bind`;
+  `answer_carries_ptime_10`; `padding_only_rtp_is_not_decoded` (spike: Chrome sends empty padding
+  packets about every 5 s; decoding them as loss pushed 120 ms into the buffer);
   `drain_refused_with_sessions_409`; `drain_ok_when_empty_then_hello_gets_draining` (Review Focus 6);
   `undrain_accepts_hello_again`; `drain_requires_node_secret`;
   `report_counts_sessions_per_show` (fake Worker endpoint receives `{sessions: {show: 2}}` within 11 s).
@@ -460,8 +467,8 @@ Design the tests pin:
 ### Task 7: Headless test client and end-to-end CI gates
 
 **Files:**
-- Create: `crates/connect-testclient/src/lib.rs`, `crates/connect-server/tests/e2e.rs`,
-  `tests/latency-budget.toml`
+- Create: `crates/connect-testclient/src/lib.rs`, `crates/connect-server/tests/e2e.rs`
+- Uses: `tests/latency-budget.toml` (committed in PR A from the Task 1 spike: `server_path_p95_ms = 44`)
 
 **Interfaces:**
 - Consumes: `run_for_test` (Task 6), `make_probe`/`detect_onsets` (Task 3), fixture signer key (Task 5).
@@ -477,7 +484,8 @@ Design the tests pin:
     channel it may talk on, and every listener is checked: a detection at a listener not allowed is a
     failure (zero tolerance), a miss at an allowed listener above 10% is a failure.
   - `private_call_isolation`: A calls B, B answers, A call-key down → B detects, C and D detect 0.
-  - `server_path_latency_within_budget`: 30 bursts A→B, latency = detection onset − emit time minus the
+  - `server_path_latency_within_budget`: 60 bursts A→B (GitHub runners are noisier than the spike box;
+    if the gate is flaky on runners, measure runner noise and record it before changing the number), latency = detection onset − emit time minus the
     client's fixed 20 ms buffer; p95 ≤ `server_path_p95_ms` from `tests/latency-budget.toml`. Prints
     p50/p95.
   - `loss_5pct_still_intelligible` (Review Focus 5): drop 5% of A's packets at random in the test client

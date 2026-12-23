@@ -1,6 +1,6 @@
 # CoreVideo Connect: production intercom for web, iPhone, Mac and Windows
 
-Status: **approved by the owner 2026-12-19; cloud capacity amended at the owner's request 2026-12-22**.
+Status: **approved by the owner 2026-12-19; cloud capacity amended at the owner's request 2026-12-22; LAN latency target amended 2026-12-23 after the latency spike**.
 Decisions marked **(owner)** were made by the owner in conversation; decisions marked **(call)** were
 made by the designer and can be overruled.
 
@@ -40,13 +40,20 @@ Goals:
 3. **Hosted cloud plus a local box (owner)** on Windows or Mac running the same server code, for shows
    with poor or no internet. **The box links to the cloud (owner)** so venue crew and remote people share
    party lines, and keeps working when the internet drops.
-4. **Measured, published latency (call).** Targets, mouth to ear, p95: LAN 50 ms; same-region internet
-   120 ms; further = network round trip / 2 + 60 ms. Measured automatically with the ZComms chirp probe.
-   (The owner was shown "under 40 ms LAN" earlier; server mixing adds a hop and a jitter buffer, so 50 ms
-   is the honest target. 40 ms remains the stretch goal for wired clients in low-latency mode.)
+4. **Measured, published latency.** Targets, mouth to ear, p95: **LAN 75 ms (owner 2026-12-23)**;
+   same-region internet 120 ms; further = network round trip / 2 + 60 ms. Measured automatically with
+   the ZComms chirp probe. The phase 0 latency spike (`docs/spikes/2026-12-latency-budget.md`) measured
+   the server path at 34 ms p95 and composed wired-native mouth to ear at about 100 ms with default
+   Windows shared-mode audio and about 70 ms tuned, so 50 ms is not reachable as a default. **75 ms
+   requires the native clients to trim the defaults** (render buffer of one device period instead of
+   cpal's full buffer, 20 ms client jitter buffer); it is unproven until the phase 3/4 native clients
+   are measured, and the Windows and Mac clients are built to that budget.
+   **Low-latency mode (owner 2026-12-23):** an opt-in setting on the native apps for wired LAN use,
+   aiming at 50 ms: exclusive-mode audio device (WASAPI exclusive/ASIO on Windows, small CoreAudio
+   buffers on Mac; the headset cannot be shared with other apps while it is on), Opus low-delay mode
+   (no in-band FEC), minimum client buffers, and render scheduling aligned to packet arrival. Measured and published separately; not a release gate.
    **The gate applies to wired native clients (call).** Browser and iPhone-on-Wi-Fi are measured and
-   published per client type, with their own numbers, and are not release gates. Phase 0 opens with a
-   latency spike that measures the full budget before the mixer design is locked.
+   published per client type, with their own numbers, and are not release gates.
 5. Encryption always on, every tier **(call)**.
 6. All of a user's channels visible at once, no group paging **(call)**.
 7. **Per seat, every feature included (owner)**: subscription per concurrent user plus a weekly event
@@ -81,6 +88,7 @@ Anti-goals — a release that does any of these has failed even if it works:
 | Event pass | Standalone (no subscription) or top-up for subscribers; expiry mid-show cuts nobody off |
 | Dante | Customer's Dante Virtual Soundcard or Dante interface, seen as an ordinary audio device; native Dante SDK later if customers ask |
 | Cloud capacity (2026-12-22) | Cloud servers start and stop on their own so idle time costs nothing; organisations share servers; each server has a member limit, shows are placed by capacity, and new AWS servers start when the running ones are full |
+| LAN latency (2026-12-23) | Release gate 75 ms p95 for wired native apps on normal audio settings; opt-in low-latency mode (exclusive device, low-delay codec) aiming at 50 ms, published separately |
 | Managing it (2026-12-22) | Everything from manage.corevideo.io: customers see shows and seats only; the owner gets a Servers page (platform admin) to watch and override |
 
 ## 4. Approaches considered
@@ -202,8 +210,12 @@ capacity manager.
 - **Talk gating:** a client sends audio only while a talk key is down or latched (track muted otherwise),
   and the mixer also ignores input from anyone not keyed on a channel. Two independent gates protect the
   "never hear what you shouldn't" anti-goal.
-- **Jitter buffers:** adaptive, server side 10-30 ms per input, client side 20-60 ms; low-latency mode
-  for wired LAN clients pins both to the minimum.
+- **Jitter buffers:** adaptive. Server side 0-30 ms extra per input: the floor is "play at the first
+  tick after arrival", growing one frame on underrun and draining back after 0.5 s without one (the
+  spike showed a fixed 10 ms floor costs 10 ms and doesn't remove underruns). Client side 20-60 ms;
+  low-latency mode pins both to the minimum.
+- **Browser packet size:** the server's SDP answer carries `a=ptime:10`; Chrome sends 20 ms packets
+  without it. Empty (padding-only) RTP packets are dropped before decode.
 - **Echo, noise, gain:** browsers use their built-in processing. iPhone and Mac use Apple voice
   processing I/O. Windows uses WebRTC APM (AEC3, noise suppression, AGC) via the
   `webrtc-audio-processing` crate (call: replaces ZComms speexdsp, which measured 40.6 dB ERLE but is
