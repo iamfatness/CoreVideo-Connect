@@ -45,7 +45,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   queue fills), a keyed session with connected media sends no audio for 3 s, or media never connects
   within 20 s. A media-thread panic closes every session of the show (Error `Internal`) and the next
   join starts a new thread. Join tokens must name the show's org. Config: `CONNECT_*` env vars (`ServerConfig::from_env`); plain HTTP is
-  loopback-only (TLS terminates in front). `run_for_test` starts an in-process node for e2e tests.
+  loopback-only (TLS terminates in front). `run_for_test` starts an in-process node for e2e tests and returns a `TestNode` (addresses, `Stats`) that shuts it down on drop.
   Its tests enable connect-auth's `insecure-test-key` in `[dev-dependencies]` only; the binary refuses
   to start if the test key is trusted. `tests/e2e.rs` holds the release gates, run by
   `cargo test --workspace` (about 2 minutes, one test at a time behind a lock): party-line and

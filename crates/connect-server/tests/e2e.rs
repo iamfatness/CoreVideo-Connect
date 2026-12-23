@@ -18,6 +18,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chirp::{DetectorConfig, SignalParams, detect_onsets};
@@ -25,7 +26,7 @@ use connect_proto::{
     CallState, Channel, ChannelId, ClientMsg, KeyAction, MemberConfig, MemberKind, ServerMsg,
     ShowConfig,
 };
-use connect_server::StaticShowSource;
+use connect_server::{StaticShowSource, TestNode};
 use connect_testclient::{PLAYOUT_BUFFER, TestClient, sign_test_token, test_claims};
 
 const RATE: u32 = 48_000;
@@ -113,11 +114,10 @@ const TALKS: [(&str, ChannelId, &[&str]); 5] = [
     (D, 2, &[C]),
 ];
 
-async fn node() -> std::net::SocketAddr {
+/// A node for one test; dropping it shuts the node down.
+async fn node() -> TestNode {
     let shows = Arc::new(StaticShowSource::new(vec![show()]));
-    connect_server::run_for_test(shows, common::verifier())
-        .await
-        .0
+    connect_server::run_for_test(shows, common::verifier()).await
 }
 
 async fn join(ws: std::net::SocketAddr, member: &str) -> TestClient {
@@ -142,6 +142,8 @@ async fn talk(talker: &TestClient, bursts: usize, phase: Duration) -> Vec<Instan
     for e in &emits {
         assert!(sent.contains(e), "every planned burst went out");
     }
+    // Let the last frames through the server before the caller releases the key.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     emits
 }
 
@@ -158,6 +160,8 @@ struct Heard {
     max_rms_dbfs: f64,
     /// Largest |sample|.
     peak: f32,
+    /// Received audio over the window as a fraction of the window's length.
+    coverage: f64,
 }
 
 impl Heard {
@@ -171,11 +175,7 @@ fn listen(l: &TestClient, from: Instant, to: Instant, emits: &[Instant]) -> Hear
     let (samples, _) = l.received();
     let lo = l.index_at(from).min(samples.len());
     let hi = l.index_at(to).min(samples.len());
-    assert!(
-        hi > lo + RATE as usize / 2,
-        "{} received audio over the window ({lo}..{hi})",
-        l.member()
-    );
+    let coverage = (hi - lo) as f64 / RATE as f64 / to.duration_since(from).as_secs_f64();
     let window = &samples[lo..hi];
     let onsets = detect_onsets(window, &p, &DetectorConfig::default(), RATE);
     // Arrival of each decoded onset (played time minus the fixed playout buffer).
@@ -212,6 +212,7 @@ fn listen(l: &TestClient, from: Instant, to: Instant, emits: &[Instant]) -> Hear
         detections: onsets.len(),
         max_rms_dbfs: 20.0 * max_rms.log10(),
         peak: window.iter().fold(0.0f32, |m, v| m.max(v.abs())),
+        coverage,
     }
 }
 
@@ -220,20 +221,29 @@ fn check(what: &str, listeners: &[&TestClient], hear: &[&str], heard: &[Heard], 
     for (l, h) in listeners.iter().zip(heard) {
         let m = l.member();
         println!(
-            "{what}: {m} detected {}/{bursts} (detections {}, stray {}), max RMS {:.1} dBFS, peak {:.3}",
+            "{what}: {m} detected {}/{bursts} (detections {}, stray {}), max RMS {:.1} dBFS, peak {:.3}, coverage {:.0}%",
             h.detected(),
             h.detections,
             h.stray,
             h.max_rms_dbfs,
-            h.peak
+            h.peak,
+            100.0 * h.coverage
         );
+        assert!(!l.closed(), "{what}: {m} is still connected");
         if hear.contains(&m) {
             let missed = bursts - h.detected();
             assert!(
                 missed as f64 <= MAX_MISS * bursts as f64,
                 "{what}: {m} must hear, missed {missed}/{bursts}"
             );
+            assert_eq!(h.stray, 0, "{what}: {m} detected bursts nobody sent");
         } else {
+            // Silence only counts if the listener was receiving the whole time.
+            assert!(
+                h.coverage >= 0.9,
+                "{what}: {m} must not hear, but received only {:.0}% of the window",
+                100.0 * h.coverage
+            );
             assert_eq!(
                 h.detections, 0,
                 "{what}: {m} must not hear, {} detections",
@@ -255,7 +265,8 @@ async fn key(c: &TestClient, channel: ChannelId, action: KeyAction) {
 #[tokio::test(flavor = "multi_thread")]
 async fn party_line_isolation_through_codec() {
     let _serial = SERIAL.lock().await;
-    let ws = node().await;
+    let node = node().await;
+    let ws = node.ws;
     let mut clients = Vec::new();
     for m in [A, B, C, D] {
         clients.push(join(ws, m).await);
@@ -278,12 +289,23 @@ async fn party_line_isolation_through_codec() {
         let heard: Vec<Heard> = all.iter().map(|l| listen(l, from, to, &emits)).collect();
         check(&format!("{talker}@ch{ch}"), &all, hear, &heard, BURSTS);
     }
+
+    // The second talk gate: A sends audio with no key down (a client that ignores its own gate).
+    // The mixer must ignore it: nobody hears anything, A included.
+    let a = by(A);
+    let from = Instant::now();
+    let emits = talk(a, BURSTS, Duration::ZERO).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let to = Instant::now();
+    let heard: Vec<Heard> = all.iter().map(|l| listen(l, from, to, &emits)).collect();
+    check("A unkeyed", &all, &[], &heard, BURSTS);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn private_call_isolation() {
     let _serial = SERIAL.lock().await;
-    let ws = node().await;
+    let node = node().await;
+    let ws = node.ws;
     let a = join(ws, A).await;
     let mut b = join(ws, B).await;
     let c = join(ws, C).await;
@@ -349,7 +371,8 @@ fn percentile(ms: &[f64], q: f64) -> f64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn server_path_latency_within_budget() {
     let _serial = SERIAL.lock().await;
-    let ws = node().await;
+    let node = node().await;
+    let ws = node.ws;
     let a = join(ws, A).await;
     let b = join(ws, B).await;
     // 10 talker phases, 0.5 ms to 9.5 ms against the 10 ms grid (so uniformly across the server
@@ -400,6 +423,11 @@ async fn server_path_latency_within_budget() {
     }
     assert_eq!(ms.len(), PHASES * PER_PHASE);
     assert!(
+        heard.detected() >= 57,
+        "B detected {}/60 bursts (at least 57)",
+        heard.detected()
+    );
+    assert!(
         p95 <= budget,
         "server path p95 {p95:.2} ms over the {budget} ms budget (p50 {p50:.2})"
     );
@@ -408,7 +436,8 @@ async fn server_path_latency_within_budget() {
 #[tokio::test(flavor = "multi_thread")]
 async fn loss_5pct_still_intelligible() {
     let _serial = SERIAL.lock().await;
-    let ws = node().await;
+    let node = node().await;
+    let ws = node.ws;
     let a = join(ws, A).await;
     let b = join(ws, B).await;
     const BURSTS: usize = 60;
@@ -438,6 +467,10 @@ async fn loss_5pct_still_intelligible() {
         std::slice::from_ref(&heard),
         BURSTS,
     );
+    // Review Focus 5 on the real path: the jitter buffer never grows past its 30 ms cap.
+    let extra = node.stats.max_jitter_extra.load(Ordering::Relaxed);
+    println!("5% loss: largest server jitter-buffer extra delay {extra} frames (cap 3)");
+    assert!(extra <= 3, "jitter buffer grew to {extra} frames");
     let (all, _) = b.received();
     let worst = all.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     assert!(

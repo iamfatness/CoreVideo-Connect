@@ -117,12 +117,33 @@ pub async fn run(
     Ok(())
 }
 
-/// An in-process node on loopback ephemeral ports (tests): returns the WebSocket address
-/// (`ws://{addr}/ws`) and the media socket. It runs until the runtime it was started on ends.
-pub async fn run_for_test(
-    shows: Arc<dyn ShowSource>,
-    verifier: Verifier,
-) -> (SocketAddr, SocketAddr) {
+/// An in-process node started by [`run_for_test`]. Dropping it shuts the node down (HTTP listener,
+/// media threads, the UDP reader and its socket), so tests do not leak a node each.
+pub struct TestNode {
+    /// HTTP listener: `ws://{ws}/ws`.
+    pub ws: SocketAddr,
+    /// Media socket.
+    pub udp: SocketAddr,
+    pub stats: Arc<Stats>,
+    shutdown: CancellationToken,
+}
+
+impl TestNode {
+    /// Shuts the node down now (also done on drop).
+    pub fn shutdown(&self) {
+        self.shutdown.cancel();
+    }
+}
+
+impl Drop for TestNode {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+/// An in-process node on loopback ephemeral ports (tests). It runs until the returned [`TestNode`]
+/// is dropped (or the runtime it was started on ends).
+pub async fn run_for_test(shows: Arc<dyn ShowSource>, verifier: Verifier) -> TestNode {
     let cfg = ServerConfig {
         http_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         udp_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -136,10 +157,16 @@ pub async fn run_for_test(
         iss: connect_auth::CONNECT_ISS.into(),
         node_id: None,
     };
-    let s = start(cfg, shows, verifier, CancellationToken::new())
+    let shutdown = CancellationToken::new();
+    let s = start(cfg, shows, verifier, shutdown.clone())
         .await
         .expect("test server starts");
-    (s.http, s.udp)
+    TestNode {
+        ws: s.http,
+        udp: s.udp,
+        stats: s.stats,
+        shutdown,
+    }
 }
 
 /// Whether this build trusts the committed test signing key (connect-auth's `insecure-test-key`

@@ -17,14 +17,21 @@ fn db(dbfs: f64) -> f64 {
     10f64.powf(dbfs / 20.0)
 }
 
-/// Every onset `detect_onsets` reports, with the default probe and gates.
-fn onsets(x: &[f32]) -> Vec<f64> {
-    detect_onsets(
-        x,
-        &SignalParams::default(),
-        &DetectorConfig::default(),
-        RATE,
-    )
+/// The probes the detector runs with: the contract defaults, and the e2e gates' 500 ms cadence
+/// (connect-server `tests/e2e.rs`).
+fn probes() -> [SignalParams; 2] {
+    [
+        SignalParams::default(),
+        SignalParams {
+            period_ms: 500.0,
+            ..SignalParams::default()
+        },
+    ]
+}
+
+/// Every onset `detect_onsets` reports for probe `p`, with the default gates.
+fn onsets(x: &[f32], p: &SignalParams) -> Vec<f64> {
+    detect_onsets(x, p, &DetectorConfig::default(), RATE)
 }
 
 /// Opus mono VOIP, 10 ms frames, 32 kbit/s, FEC on (the uplink settings), then decoded.
@@ -55,19 +62,27 @@ fn assert_rejected(what: &str, x: &[f32]) {
     {
         *h += b;
     }
-    let control = onsets(&planted);
-    assert!(
-        control.len() == 1 && (control[0] - 5.0).abs() < 0.001,
-        "{what}: control burst at 5 s gave {control:?}"
-    );
-    let raw = onsets(x);
-    assert!(raw.is_empty(), "{what}: {} false onsets {raw:?}", raw.len());
-    let coded = onsets(&opus_round_trip(x));
-    assert!(
-        coded.is_empty(),
-        "{what} through Opus: {} false onsets {coded:?}",
-        coded.len()
-    );
+    let coded_x = opus_round_trip(x);
+    for p in probes() {
+        let period = p.period_ms;
+        let control = onsets(&planted, &p);
+        assert!(
+            control.len() == 1 && (control[0] - 5.0).abs() < 0.001,
+            "{what} (period {period} ms): control burst at 5 s gave {control:?}"
+        );
+        let raw = onsets(x, &p);
+        assert!(
+            raw.is_empty(),
+            "{what} (period {period} ms): {} false onsets {raw:?}",
+            raw.len()
+        );
+        let coded = onsets(&coded_x, &p);
+        assert!(
+            coded.is_empty(),
+            "{what} through Opus (period {period} ms): {} false onsets {coded:?}",
+            coded.len()
+        );
+    }
 }
 
 fn tone(hz: f64, dbfs: f64) -> Vec<f32> {
