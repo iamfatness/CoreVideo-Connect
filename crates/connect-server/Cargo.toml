@@ -43,5 +43,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Thr
 # The in-process tests sign join tokens with the committed fixture key, so they need it trusted.
 connect-auth = { workspace = true, features = ["insecure-test-key"] }
 base64.workspace = true
+# End-to-end gates (tests/e2e.rs): headless clients and the chirp probe.
+chirp = { path = "../chirp" }
+connect-testclient = { path = "../connect-testclient" }
 p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
 tokio-tungstenite = "0.28.0"

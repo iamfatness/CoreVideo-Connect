@@ -18,6 +18,11 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+`cargo test --workspace` includes the end-to-end release gates (`crates/connect-server/tests/e2e.rs`,
+about 2 minutes): channel and private-call isolation through Opus, server-path latency against
+`tests/latency-budget.toml`, and 5% packet loss. They print what each listener detected and the
+latency p50/p95; run them alone with `cargo test -p connect-server --test e2e -- --nocapture`.
+
 Run a mixer node locally (plain WebSocket on loopback only; the JWKS and Worker URLs must be https or
 loopback):
 

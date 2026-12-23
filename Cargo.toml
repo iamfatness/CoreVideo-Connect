@@ -6,6 +6,7 @@ members = [
     "crates/connect-mixer",
     "crates/connect-proto",
     "crates/connect-server",
+    "crates/connect-testclient",
 ]
 
 [workspace.package]

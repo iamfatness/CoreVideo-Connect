@@ -512,9 +512,11 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "chirp",
  "connect-auth",
  "connect-mixer",
  "connect-proto",
+ "connect-testclient",
  "cpu-time",
  "crossbeam-channel",
  "futures-util",
@@ -531,6 +533,25 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "connect-testclient"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chirp",
+ "connect-auth",
+ "connect-proto",
+ "futures-util",
+ "opus",
+ "p256",
+ "serde_json",
+ "str0m",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
  "windows-sys 0.61.2",
 ]
 
