@@ -43,6 +43,11 @@ describe("nodes", () => {
     expect(body.secret.length).toBeGreaterThanOrEqual(43);
     // Single use.
     expect((await req(deps, "POST", "/internal/nodes/bootstrap", { code: a.code })).status).toBe(401);
+    // A Worker without NODE_SECRET_KEY refuses (500) without burning the code.
+    const k = await launched(h, 90);
+    const noKey = await call(deps, "/internal/nodes/bootstrap", { method: "POST", headers: JSON_HDR, body: JSON.stringify({ code: k.code }) }, { ...CAP, NODE_SECRET_KEY: "" });
+    expect(noKey.status).toBe(500);
+    expect((await req(deps, "POST", "/internal/nodes/bootstrap", { code: k.code })).status).toBe(200);
     // Expires after 10 minutes.
     const b = await launched(h, 80); // too big to share the first node: a second launch
     expect(b.node).not.toBe(a.node);
@@ -145,6 +150,12 @@ describe("nodes", () => {
     res = await req(deps, "POST", `/api/admin/nodes/${n.id}/stop`, undefined, ADMIN);
     expect(res.status).toBe(200);
     expect(h.cloud.ops("stop")).toEqual([n.instance]);
+    // Forget refuses a node in service; needs the admin key like every action.
+    const fresh = await seedNode(h);
+    res = await req(deps, "POST", `/api/admin/nodes/${fresh.id}/forget`, undefined, ADMIN);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "in_service" });
+    expect((await req(deps, "POST", `/api/admin/nodes/${fresh.id}/forget`, undefined, bearer(fresh.secret))).status).toBe(401);
     // Unknown node; needs the admin key.
     expect((await req(deps, "POST", `/api/admin/nodes/aaaaaaaaaaaaaaaa/stop`, undefined, ADMIN)).status).toBe(404);
     expect((await req(deps, "POST", `/api/admin/nodes/${n.id}/stop`, undefined, bearer(n.secret))).status).toBe(401);
@@ -237,19 +248,19 @@ describe("nodes", () => {
     expect(((await res.json()) as { node: string }).node).toBe(nodeUrl(node));
   });
 
-  it("join_endpoints_rate_limited_429", async () => {
+  it("join_endpoints_rate_limited_429", { timeout: 60_000 }, async () => {
     const deps = testDeps({ limit: limiterFrom(env) });
     const ip = `192.0.2.${1 + Math.floor(Math.random() * 200)}`;
     const send = (path: string) => call(deps, path, { method: "POST", headers: { "cf-connecting-ip": ip, ...JSON_HDR }, body: "{}" });
     let last: Response | null = null;
-    for (let i = 0; i < 301; i++) last = await send("/api/guest");
+    for (let i = 0; i < 1201; i++) last = await send("/api/guest");
     expect(last!.status).toBe(429);
     expect(last!.headers.get("retry-after")).toBe("60");
     expect(await last!.json()).toEqual({ error: "rate_limited" });
     // Another address is not affected; /api/join is limited the same way.
     const other = await call(deps, "/api/guest", { method: "POST", headers: { "cf-connecting-ip": "198.51.100.77", ...JSON_HDR }, body: "{}" });
     expect(other.status).toBe(400);
-    for (let i = 0; i < 301; i++) last = await send("/api/join");
+    for (let i = 0; i < 1201; i++) last = await send("/api/join");
     expect(last!.status).toBe(429);
   });
 

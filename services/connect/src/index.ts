@@ -8,7 +8,8 @@
 //   GET    /internal/shows/:id/config | /version      a node secret, only for shows placed on that node
 //                                                     (NODE_SECRET only while STATIC_NODE_URL is set)
 //   GET    /api/admin/nodes                           ADMIN_KEY: fleet, slots, health, hours, cost
-//   POST   /api/admin/nodes/:id/start|stop|keep_on|keep_off   ADMIN_KEY (stop: 409 while it has sessions)
+//   POST   /api/admin/nodes/:id/start|stop|keep_on|keep_off|forget   ADMIN_KEY (stop: 409 while it has
+//                                                     sessions; forget: only a never-reported or stopped/gone node)
 //   PUT    /api/admin/settings                        ADMIN_KEY {max_nodes, capacity, spare_per_region}
 //   POST   /api/admin/shows/:id/start                 ADMIN_KEY: place the show now
 //   PUT    /api/admin/shows/:id                       ADMIN_KEY (phase 0 bootstrap)
@@ -161,7 +162,7 @@ async function route(req: Request, c: Ctx): Promise<Response> {
     if (path === "/api/admin/nodes") {
       return m === "GET" ? listNodes(c) : methodNotAllowed("GET");
     }
-    if ((g = /^\/api\/admin\/nodes\/([^/]+)\/(start|stop|keep_on|keep_off)$/.exec(path))) {
+    if ((g = /^\/api\/admin\/nodes\/([^/]+)\/(start|stop|keep_on|keep_off|forget)$/.exec(path))) {
       return m === "POST" ? nodeAction(g[1]!, g[2]!, c) : methodNotAllowed("POST");
     }
     if (path === "/api/admin/settings") {
@@ -204,8 +205,9 @@ export default {
   },
   // Every minute: each active region's allocator ticks (scheduled starts, show ends, idle
   // drain-then-stop, spares, health, DNS). Not in static mode, where no allocator runs.
-  scheduled(controller, env, ctx) {
+  scheduled(_controller, env, ctx) {
     if (env.STATIC_NODE_URL) return;
-    ctx.waitUntil(runCron(env.DB, allocatorFor(env), Math.floor(controller.scheduledTime / 1000)));
+    // The time the tick runs, not the time it was scheduled for (a late tick must not act on the past).
+    ctx.waitUntil(runCron(env.DB, allocatorFor(env), Math.floor(Date.now() / 1000)));
   },
 } satisfies ExportedHandler<Env>;

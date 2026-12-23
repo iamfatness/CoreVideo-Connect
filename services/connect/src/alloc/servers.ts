@@ -1,7 +1,7 @@
 // Servers admin (bootstrap ADMIN_KEY in phase 0; the platform-admin Servers page in phase 1).
 // Authentication happens in index.ts before any of these run.
 //   GET  /api/admin/nodes                               fleet, settings, alerts
-//   POST /api/admin/nodes/:id/start|stop|keep_on|keep_off
+//   POST /api/admin/nodes/:id/start|stop|keep_on|keep_off|forget
 //   PUT  /api/admin/settings {max_nodes?, capacity?, spare_per_region?}
 //   POST /api/admin/shows/:id/start                     place now ("Start show")
 
@@ -108,6 +108,8 @@ export async function nodeAction(id: string, action: string, c: Ctx): Promise<Re
       return adminResponse(await a.setKeepOn(id, true, now));
     case "keep_off":
       return adminResponse(await a.setKeepOn(id, false, now));
+    case "forget":
+      return adminResponse(await a.adminForget(id, now));
   }
   return fail(404, "not_found");
 }

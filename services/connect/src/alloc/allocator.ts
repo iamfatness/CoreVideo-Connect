@@ -49,7 +49,7 @@ export const CAPACITY = {
   opLeaseS: 120,
   /** A scheduled show whose start passed this long ago is no longer auto-started. */
   lateStartS: 15 * 60,
-  retryStartingS: 10,
+  retryStartingS: 15,
   retryLaunchingS: 15,
 } as const;
 
@@ -67,6 +67,7 @@ export interface AllocatorApi {
   adminStart(node: string, now: number): Promise<AdminResult>;
   adminStop(node: string, now: number): Promise<AdminResult>;
   setKeepOn(node: string, on: boolean, now: number): Promise<AdminResult>;
+  adminForget(node: string, now: number): Promise<AdminResult>;
 }
 
 export type AllocDeps = { db: D1Database; cloud: Cloud; dns: Dns; nodes: NodeClient; nodeDomain: string };
@@ -140,6 +141,8 @@ const fresh = (n: NodeRow, now: number) => n.last_report_at !== null && now - n.
 /** True once the node has reported since it was last launched or started. */
 const reportedThisBoot = (n: NodeRow) => n.last_report_at !== null && n.billed_since !== null && n.last_report_at >= n.billed_since;
 const monthKey = (now: number) => new Date(now * 1000).toISOString().slice(0, 7);
+/** SQL twin of !reportedThisBoot (on the row being updated). */
+const SQL_NEVER_REPORTED = "(last_report_at IS NULL OR billed_since IS NULL OR last_report_at < billed_since)";
 
 class Mutex {
   private tail: Promise<unknown> = Promise.resolve();
@@ -285,6 +288,11 @@ export class AllocatorCore implements AllocatorApi {
     }
   }
 
+  /** A show was placed: the region is no longer at capacity. */
+  private clearAtCapacity(): Promise<unknown> {
+    return this.db.prepare("DELETE FROM alerts WHERE region = ?1 AND kind = 'at_capacity'").bind(this.region).run();
+  }
+
   // ---- placement ----
 
   async place(show: string, reservation: number, now: number): Promise<PlaceResult> {
@@ -338,7 +346,10 @@ export class AllocatorCore implements AllocatorApi {
       // 2. The fullest running, healthy, reachable node that fits.
       const ready = bestFit(nodes.filter((n) => n.state === "running" && fresh(n, now) && n.public_ip !== null && reportedThisBoot(n)));
       if (ready) {
-        if (await this.insertPlacement(show, ready, res, now, alone(ready), ["running"])) return { result: { state: "ready", node: this.url(ready) } };
+        if (await this.insertPlacement(show, ready, res, now, alone(ready), ["running"])) {
+          await this.clearAtCapacity();
+          return { result: { state: "ready", node: this.url(ready) } };
+        }
         continue;
       }
       // 3. A node already on its way up that fits.
@@ -351,13 +362,20 @@ export class AllocatorCore implements AllocatorApi {
       );
       if (booting) {
         if (await this.insertPlacement(show, booting, res, now, alone(booting), ["launching", "starting", "running"])) {
+          await this.clearAtCapacity();
           return { result: { state: "starting", retry_after_s: booting.state === "launching" ? CAPACITY.retryLaunchingS : CAPACITY.retryStartingS } };
         }
         continue;
       }
       // 4. The stopped spare.
       const spare = nodes
-        .filter((n) => n.state === "stopped" && n.instance_id !== null && !(n.flag === "start_failed" && now - n.state_since < CAPACITY.launchCooldownS))
+        .filter(
+          (n) =>
+            n.state === "stopped" &&
+            n.instance_id !== null &&
+            n.flag !== "boot_timeout" &&
+            !(n.flag === "start_failed" && now - n.state_since < CAPACITY.launchCooldownS),
+        )
         .sort((a, b) => b.state_since - a.state_since || (a.id < b.id ? -1 : 1))[0];
       if (spare) {
         const started = await this.db.prepare(SQL_START_NODE).bind(spare.id, now).run();
@@ -367,6 +385,7 @@ export class AllocatorCore implements AllocatorApi {
           return { result: { state: "at_capacity" } };
         }
         const placed = await this.insertPlacement(show, { ...spare, state: "starting" }, res, now, alone(spare), ["starting"]);
+        if (placed) await this.clearAtCapacity();
         return { after: () => this.cloudStart(spare, now, placed ? null : { show, res }) };
       }
       // 5. Launch, unless a launch failed or a node never booted recently (no launch storms).
@@ -395,6 +414,7 @@ export class AllocatorCore implements AllocatorApi {
         await this.db.prepare("UPDATE nodes SET state = 'terminated', state_since = ?2, billed_since = NULL WHERE id = ?1 AND state = 'launching'").bind(id, now).run();
         continue;
       }
+      await this.clearAtCapacity();
       return { after: () => this.cloudLaunch(node, code, now) };
     }
     return { result: { state: "starting", retry_after_s: CAPACITY.retryStartingS } };
@@ -561,6 +581,16 @@ export class AllocatorCore implements AllocatorApi {
       if ((await this.drainAndStop(f.node, f.op, now, f.mode)).sent) summary.stopped.push(f.node.id);
     }
     for (const f of plan.undrain) await this.undrainFlow(f.node, f.op, now);
+    for (const n of plan.bootStop) {
+      try {
+        await this.deps.cloud.stop(n.instance_id!);
+        summary.stopped.push(n.id);
+        log("never-booted node stopped", { region: this.region, node: n.id });
+      } catch (e) {
+        // Stays stopping; retried by the next tick.
+        log("stop failed", { region: this.region, node: n.id, error: errText(e) });
+      }
+    }
     for (const s of plan.schedule) {
       const r = await this.place(s.id, s.reservation, now);
       log("scheduled start", { region: this.region, show: s.id, state: r.state });
@@ -591,8 +621,10 @@ export class AllocatorCore implements AllocatorApi {
     drain: { node: NodeRow; op: string; mode: "idle" | "restop" }[];
     undrain: { node: NodeRow; op: string }[];
     schedule: { id: string; reservation: number }[];
+    bootStop: NodeRow[];
   }> {
     const plan = {
+      bootStop: [] as NodeRow[],
       dns: [] as NodeRow[],
       terminate: [] as string[],
       drain: [] as { node: NodeRow; op: string; mode: "idle" | "restop" }[],
@@ -762,11 +794,29 @@ export class AllocatorCore implements AllocatorApi {
       if (stillIdle) plan.drain.push({ node: n, op, mode: "idle" });
       else plan.undrain.push({ node: n, op });
     }
-    // Stopping nodes whose instance is still up (StopInstances failed): drain again, then stop.
+    // Nodes that never reported since they were launched or started (boot_timeout): no client
+    // was ever sent to one (`ready` needs a report this boot), so they stop without a drain they
+    // cannot answer. They stay flagged and are never picked as the spare.
+    for (const n of nodes.filter((x) => x.state === "unhealthy" && !reportedThisBoot(x) && x.instance_id !== null && x.keep_on === 0)) {
+      const r = await this.db
+        .prepare(`UPDATE nodes SET state = 'stopping', state_since = ?2 WHERE id = ?1 AND state = 'unhealthy' AND instance_id IS NOT NULL AND keep_on = 0 AND ${SQL_NEVER_REPORTED}`)
+        .bind(n.id, now)
+        .run();
+      if (r.meta.changes === 1) {
+        await this.endPlacementsOn(n.id, now).run();
+        plan.bootStop.push(n);
+      }
+    }
+    // Stopping nodes whose instance is still up (StopInstances failed): drain again, then stop;
+    // a node that never reported this boot is stopped again directly (it cannot answer a drain).
     if (instances) {
       for (const n of nodes.filter((x) => x.state === "stopping")) {
         const inst = instances.find((i) => i.id === n.instance_id);
         if (!inst || (inst.state !== "running" && inst.state !== "pending")) continue;
+        if (!reportedThisBoot(n)) {
+          plan.bootStop.push(n);
+          continue;
+        }
         const op = await this.claim(n, now, null, "AND state = 'stopping'");
         if (op) plan.drain.push({ node: n, op, mode: "restop" });
       }
@@ -879,7 +929,12 @@ export class AllocatorCore implements AllocatorApi {
     const step = await this.mutex.run(async (): Promise<AdminResult | { n: NodeRow; op: string } | { boot: NodeRow }> => {
       const n = await this.node(nodeId);
       if (!n || n.state === "terminated") return { ok: false, status: 404, error: "not_found" };
-      if (n.state === "stopped" || n.state === "stopping") return { ok: true, state: n.state };
+      if (n.state === "stopped") return { ok: true, state: n.state };
+      if (n.state === "stopping") {
+        // A never-booted node whose StopInstances failed: send it again (it cannot answer a drain).
+        // A drained node in stopping is retried by the tick (drain again, then stop).
+        return !reportedThisBoot(n) && n.instance_id !== null ? { boot: n } : { ok: true, state: n.state };
+      }
       const s = total(sessionsOf(n));
       if (s > 0) return { ok: false, status: 409, error: "has_sessions", sessions: s };
       // Never reported since it was started or launched: no client has been sent to it.
@@ -888,8 +943,7 @@ export class AllocatorCore implements AllocatorApi {
         const r = await this.db.batch([
           this.db
             .prepare(
-              `UPDATE nodes SET state = 'stopping', state_since = ?2 WHERE id = ?1 AND state = ?3
-               AND (last_report_at IS NULL OR billed_since IS NULL OR last_report_at < billed_since)`,
+              `UPDATE nodes SET state = 'stopping', state_since = ?2 WHERE id = ?1 AND state = ?3 AND ${SQL_NEVER_REPORTED}`,
             )
             .bind(n.id, now, n.state),
         ]);
@@ -929,6 +983,50 @@ export class AllocatorCore implements AllocatorApi {
     }
     const after = await this.node(nodeId);
     return after?.state === "stopping" ? { ok: false, status: 502, error: "cloud_error" } : { ok: false, status: 409, error: "busy" };
+  }
+
+  /**
+   * Removes a node the fleet can no longer use, so it stops counting towards max_nodes: only when
+   * it has not reported since its last launch or start (no client was ever sent to it), or its
+   * instance is stopped or gone. The instance, if it still exists, is terminated.
+   */
+  async adminForget(nodeId: string, now: number): Promise<AdminResult> {
+    let instances: Instance[] | null = null;
+    try {
+      instances = await this.deps.cloud.list(this.region);
+    } catch (e) {
+      log("forget: cloud list failed", { region: this.region, node: nodeId, error: errText(e) });
+    }
+    const step = await this.mutex.run(async (): Promise<AdminResult | { terminate: string | null }> => {
+      const n = await this.node(nodeId);
+      if (!n || n.state === "terminated") return { ok: false, status: 404, error: "not_found" };
+      const inst = instances?.find((i) => (n.instance_id !== null && i.id === n.instance_id) || i.nodeId === n.id) ?? null;
+      const gone = instances !== null && (inst === null || inst.state === "terminated");
+      const down = gone || inst?.state === "stopped";
+      if (!down && reportedThisBoot(n)) return { ok: false, status: 409, error: "in_service" };
+      const r = await this.db.batch([
+        this.db
+          .prepare(
+            `UPDATE nodes SET state = 'terminated', state_since = ?2, public_ip = NULL, flag = 'forgotten', op = NULL, op_at = NULL, ${SQL_HOURS}
+             WHERE id = ?1 AND state = ?4 AND (?5 = 1 OR ${SQL_NEVER_REPORTED})`,
+          )
+          .bind(n.id, now, monthKey(now), n.state, down ? 1 : 0),
+      ]);
+      if (r[0]!.meta.changes !== 1) return { ok: false, status: 409, error: "busy" };
+      await this.db.batch([this.endPlacementsOn(n.id, now), this.db.prepare("UPDATE node_bootstrap SET used = 1 WHERE node_id = ?1").bind(n.id)]);
+      log("node forgotten", { region: this.region, node: n.id, instance: inst?.id ?? n.instance_id });
+      return { terminate: inst && !gone ? inst.id : null };
+    });
+    if ("ok" in step) return step;
+    if (step.terminate) {
+      try {
+        await this.deps.cloud.terminate(step.terminate);
+      } catch (e) {
+        log("forget: terminate failed", { region: this.region, node: nodeId, error: errText(e) });
+        return { ok: false, status: 502, error: "cloud_error" };
+      }
+    }
+    return { ok: true, state: "terminated" };
   }
 
   async setKeepOn(nodeId: string, on: boolean, now: number): Promise<AdminResult> {
@@ -1019,6 +1117,9 @@ export class Allocator extends DurableObject<Env> implements AllocatorApi {
   setKeepOn(node: string, on: boolean, now: number): Promise<AdminResult> {
     return this.core.setKeepOn(node, on, now);
   }
+  adminForget(node: string, now: number): Promise<AdminResult> {
+    return this.core.adminForget(node, now);
+  }
 }
 
 /** The region's allocator, as the Worker sees it. */
@@ -1032,6 +1133,7 @@ export function allocatorFor(env: Env): (region: string) => AllocatorApi {
       adminStart: (node, now) => stub.adminStart(node, now),
       adminStop: (node, now) => stub.adminStop(node, now),
       setKeepOn: (node, on, now) => stub.setKeepOn(node, on, now),
+      adminForget: (node, now) => stub.adminForget(node, now),
     };
   };
 }

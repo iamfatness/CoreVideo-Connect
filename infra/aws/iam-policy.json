@@ -15,11 +15,24 @@
       "Condition": { "StringEquals": { "aws:ResourceTag/corevideo-connect": "node" } }
     },
     {
-      "Sid": "LaunchOnlyFromTheConnectTemplate",
+      "Sid": "LaunchOnlyFromTheConnectTemplateNoOverrides",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": "*",
-      "Condition": { "ArnEquals": { "ec2:LaunchTemplate": "arn:aws:ec2:us-east-1:ACCOUNT_ID:launch-template/LAUNCH_TEMPLATE_ID" } }
+      "NotResource": "arn:aws:ec2:us-east-1:ACCOUNT_ID:instance/*",
+      "Condition": {
+        "ArnEquals": { "ec2:LaunchTemplate": "arn:aws:ec2:us-east-1:ACCOUNT_ID:launch-template/LAUNCH_TEMPLATE_ID" },
+        "Bool": { "ec2:IsLaunchTemplateResource": "true" }
+      }
+    },
+    {
+      "Sid": "LaunchOnlyTheConnectInstanceType",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:us-east-1:ACCOUNT_ID:instance/*",
+      "Condition": {
+        "ArnEquals": { "ec2:LaunchTemplate": "arn:aws:ec2:us-east-1:ACCOUNT_ID:launch-template/LAUNCH_TEMPLATE_ID" },
+        "StringEquals": { "ec2:InstanceType": "c7i.large" }
+      }
     },
     {
       "Sid": "TagOnlyAtLaunch",

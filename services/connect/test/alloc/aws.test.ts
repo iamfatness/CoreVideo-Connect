@@ -158,40 +158,59 @@ describe("aws", () => {
   });
 
   it("iam_policy_allows_only_listed_actions", () => {
-    type Stmt = { Sid?: string; Effect: string; Action: string | string[]; Resource: string | string[]; Condition?: Record<string, Record<string, string | string[]>> };
+    type Cond = Record<string, Record<string, string | string[]>>;
+    type Stmt = { Sid?: string; Effect: string; Action: string | string[]; Resource?: string | string[]; NotResource?: string; Condition?: Cond };
     const policy = JSON.parse(env.TEST_IAM_POLICY) as { Version: string; Statement: Stmt[] };
     expect(policy.Version).toBe("2012-10-17");
     const acts = (s: Stmt) => (Array.isArray(s.Action) ? s.Action : [s.Action]);
     for (const s of policy.Statement) {
       expect(s.Effect).toBe("Allow");
       for (const a of acts(s)) expect(a).not.toMatch(/\*/);
-      expect(Object.keys(s).sort()).toEqual(["Action", "Effect", "Resource", "Sid", ...(s.Condition ? ["Condition"] : [])].sort());
+      const where = s.NotResource !== undefined ? "NotResource" : "Resource";
+      expect(Object.keys(s).sort()).toEqual(["Action", "Effect", where, "Sid", ...(s.Condition ? ["Condition"] : [])].sort());
+      // NotResource is only ever paired with conditions (an unconditional NotResource allow is near-"*").
+      if (s.NotResource !== undefined) expect(s.Condition).toBeDefined();
     }
-    const all = policy.Statement.flatMap(acts).sort();
+    const all = [...new Set(policy.Statement.flatMap(acts))].sort();
     expect(all).toEqual(["ec2:CreateTags", "ec2:DescribeInstances", "ec2:RunInstances", "ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances"]);
     const by = (a: string) => policy.Statement.filter((s) => acts(s).includes(a));
-    for (const a of all) expect(by(a), a).toHaveLength(1);
 
-    const describe = by("ec2:DescribeInstances")[0]!;
-    expect(acts(describe)).toEqual(["ec2:DescribeInstances"]);
-    expect(describe.Resource).toBe("*");
-    expect(describe.Condition).toBeUndefined();
+    const describe = by("ec2:DescribeInstances");
+    expect(describe).toHaveLength(1);
+    expect(acts(describe[0]!)).toEqual(["ec2:DescribeInstances"]);
+    expect(describe[0]!.Resource).toBe("*");
+    expect(describe[0]!.Condition).toBeUndefined();
 
-    const lifecycle = by("ec2:StopInstances")[0]!;
-    expect(acts(lifecycle).sort()).toEqual(["ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances"]);
-    expect(lifecycle.Resource).toMatch(/^arn:aws:ec2:[^:]+:[^:]+:instance\/\*$/);
-    expect(lifecycle.Condition).toEqual({ StringEquals: { "aws:ResourceTag/corevideo-connect": "node" } });
+    const lifecycle = by("ec2:StopInstances");
+    expect(lifecycle).toHaveLength(1);
+    expect(by("ec2:StartInstances")).toEqual(lifecycle);
+    expect(by("ec2:TerminateInstances")).toEqual(lifecycle);
+    expect(acts(lifecycle[0]!).sort()).toEqual(["ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances"]);
+    expect(lifecycle[0]!.Resource).toMatch(/^arn:aws:ec2:[^:]+:[^:]+:instance\/\*$/);
+    expect(lifecycle[0]!.Condition).toEqual({ StringEquals: { "aws:ResourceTag/corevideo-connect": "node" } });
 
-    const run = by("ec2:RunInstances")[0]!;
-    expect(acts(run)).toEqual(["ec2:RunInstances"]);
-    expect(run.Resource).toBe("*");
-    expect(Object.keys(run.Condition!)).toEqual(["ArnEquals"]);
-    expect(Object.keys(run.Condition!.ArnEquals!)).toEqual(["ec2:LaunchTemplate"]);
-    expect(run.Condition!.ArnEquals!["ec2:LaunchTemplate"]).toMatch(/^arn:aws:ec2:[^:]+:[^:]+:launch-template\/[^*]+$/);
+    // RunInstances: every resource but the instance must come from the Connect template (no
+    // overrides of AMI, subnet, security group, network interface, volume); the instance itself must
+    // be launched from that template and be the Connect instance type.
+    const run = by("ec2:RunInstances");
+    expect(run).toHaveLength(2);
+    for (const s of run) expect(acts(s)).toEqual(["ec2:RunInstances"]);
+    const template = run.find((s) => s.NotResource !== undefined)!;
+    const instance = run.find((s) => s.Resource !== undefined)!;
+    expect(template).toBeDefined();
+    expect(instance).toBeDefined();
+    const lt = template.Condition!.ArnEquals!["ec2:LaunchTemplate"];
+    expect(lt).toMatch(/^arn:aws:ec2:[^:]+:[^:]+:launch-template\/[^*]+$/);
+    expect(template.NotResource).toMatch(/^arn:aws:ec2:[^:]+:[^:]+:instance\/\*$/);
+    expect(template.Condition).toEqual({ ArnEquals: { "ec2:LaunchTemplate": lt }, Bool: { "ec2:IsLaunchTemplateResource": "true" } });
+    expect(instance.Resource).toBe(template.NotResource);
+    expect(instance.Condition).toEqual({ ArnEquals: { "ec2:LaunchTemplate": lt }, StringEquals: { "ec2:InstanceType": "c7i.large" } });
 
-    const tags = by("ec2:CreateTags")[0]!;
-    expect(acts(tags)).toEqual(["ec2:CreateTags"]);
-    expect(tags.Condition).toEqual({ StringEquals: { "ec2:CreateAction": "RunInstances" } });
+    const tags = by("ec2:CreateTags");
+    expect(tags).toHaveLength(1);
+    expect(acts(tags[0]!)).toEqual(["ec2:CreateTags"]);
+    expect(tags[0]!.Resource).toMatch(/^arn:aws:ec2:[^:]+:[^:]+:instance\/\*$/);
+    expect(tags[0]!.Condition).toEqual({ StringEquals: { "ec2:CreateAction": "RunInstances" } });
   });
 
   it("cloudflare_dns_writes_only_node_names_dns_only_ttl_60", async () => {

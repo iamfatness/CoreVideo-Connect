@@ -15,6 +15,7 @@
 //   servers start <node>                         starts a stopped node
 //   servers stop <node>                          drains then stops; refused (409) while it has sessions or live shows
 //   servers keep-on <node> | keep-off <node>     exempt from (or back to) idle stop
+//   servers forget <node>                        drop a node that never booted (or is stopped/gone) and terminate it
 //   servers settings [--max-nodes N] [--capacity N] [--spare-per-region N]
 //   new-member-id                                prints a fresh mb_ id
 //
@@ -125,7 +126,8 @@ switch (`${cmd} ${sub ?? ""}`.trim()) {
   case "servers start":
   case "servers stop":
   case "servers keep-on":
-  case "servers keep-off": {
+  case "servers keep-off":
+  case "servers forget": {
     if (!a) die(`servers ${sub} <node>`);
     await call("POST", `/api/admin/nodes/${enc(a)}/${sub!.replace("-", "_")}`);
     break;
@@ -144,6 +146,6 @@ switch (`${cmd} ${sub ?? ""}`.trim()) {
     break;
   default:
     die(
-      "commands: show put | show start | channels put | member put | member delete | link create | link revoke | servers list | servers start | servers stop | servers keep-on | servers keep-off | servers settings | new-member-id",
+      "commands: show put | show start | channels put | member put | member delete | link create | link revoke | servers list | servers start | servers stop | servers keep-on | servers keep-off | servers forget | servers settings | new-member-id",
     );
 }

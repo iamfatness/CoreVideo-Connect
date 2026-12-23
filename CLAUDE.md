@@ -44,7 +44,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). Join code sees only `Placer` (`src/placer.ts`):
   `StaticPlacer` while `STATIC_NODE_URL` is set (local dev, e2e; the static `NODE_SECRET` then reads every
   show), otherwise the capacity placer (`src/alloc/`, Task 12). `/api/guest`, `/api/join` and node bootstrap
-  are rate limited per IP (`JOIN_LIMIT`, 300 a minute) Config writes validate the whole new `ShowConfig`
+  are rate limited per IP (`JOIN_LIMIT`, 1200 a minute) Config writes validate the whole new `ShowConfig`
   (connect-proto `validate` rules plus Worker-only rules in `src/validate.ts`) and land as one
   version-guarded D1 batch that bumps `shows.version`. Capacity manager (`src/alloc/`, spec 5): one
   `Allocator` Durable Object per region (`alloc:<region>`) serializes every placement and node change; state

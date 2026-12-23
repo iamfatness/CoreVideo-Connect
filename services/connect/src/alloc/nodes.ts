@@ -169,6 +169,10 @@ export async function bootstrapNode(req: Request, c: Ctx): Promise<Response> {
   const code = body.code.toLowerCase();
   if (!GUEST_CODE.test(code)) return fail(401, "invalid_code");
   const now = c.deps.now();
+  // Refuse before claiming when no secret can be issued, so a misconfigured Worker does not burn
+  // the node's only code.
+  const key = c.env.NODE_SECRET_KEY;
+  if (typeof key !== "string" || key.length < MIN_SECRET_LEN) throw new NodeKeyError("NODE_SECRET_KEY missing or shorter than 32 characters");
   // Single use: one conditional UPDATE claims the code; a second exchange finds it used.
   const claimed = await c.env.DB.prepare(
     `UPDATE node_bootstrap SET used = 1

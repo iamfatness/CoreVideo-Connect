@@ -327,17 +327,91 @@ describe("lifecycle", () => {
     expect(h.cloud.ops("terminate")).toEqual(["i-stray0000000000000"]);
   });
 
-  it("booting_node_that_never_reports_is_flagged_and_its_shows_freed", async () => {
+  it("booting_node_that_never_reports_is_flagged_freed_and_stopped_without_drain", async () => {
     const h = harness();
     const s = await seedShowRow();
     await h.core.place(s, 5, h.clock.now);
     const node = (await livePlacement(s))!.node_id;
+    const inst = (await nodeRow(node)).instance_id!;
     h.clock.now += 601;
     await h.core.tick(h.clock.now);
-    expect(await nodeRow(node)).toMatchObject({ state: "unhealthy", flag: "boot_timeout" });
+    expect(await nodeRow(node)).toMatchObject({ state: "stopping", flag: "boot_timeout" });
     expect(await livePlacement(s)).toBeNull();
     expect(await alerts()).toEqual([{ region: REGION, kind: "boot_timeout" }]);
-    // Never stopped without a drain answer it cannot give.
-    expect(h.cloud.ops("stop")).toEqual([]);
+    // Stopped directly: it never reported, so no client was ever sent there; no drain is asked.
+    expect(h.cloud.ops("stop")).toEqual([inst]);
+    expect(h.nodes.calls).toEqual([]);
+    h.clock.now += 60;
+    await h.core.tick(h.clock.now);
+    expect(await nodeRow(node)).toMatchObject({ state: "stopped", flag: "boot_timeout" });
+    // It is never taken as the spare: after the launch pause a new show gets a new node.
+    expect(await h.core.place(await seedShowRow(), 5, h.clock.now)).toEqual({ state: "at_capacity" });
+    h.clock.now += 1801;
+    const t = await seedShowRow();
+    expect((await h.core.place(t, 5, h.clock.now)).state).toBe("starting");
+    expect((await livePlacement(t))!.node_id).not.toBe(node);
+    expect(h.cloud.ops("start")).toEqual([]);
+  });
+
+  it("never_booted_stop_retried_without_drain", async () => {
+    const h = harness();
+    const s = await seedShowRow();
+    await h.core.place(s, 5, h.clock.now);
+    const node = (await livePlacement(s))!.node_id;
+    const inst = (await nodeRow(node)).instance_id!;
+    // Admin stop of a node still launching: StopInstances fails once.
+    h.cloud.failStop.push("RequestLimitExceeded");
+    expect(await h.core.adminStop(node, h.clock.now)).toMatchObject({ ok: false, status: 502, error: "cloud_error" });
+    expect((await nodeRow(node)).state).toBe("stopping");
+    // Asking again sends StopInstances again (it cannot answer a drain).
+    expect(await h.core.adminStop(node, h.clock.now)).toEqual({ ok: true, state: "stopping" });
+    expect(h.cloud.ops("stop")).toEqual([inst, inst]);
+    // And the tick retries on its own when the instance is still up.
+    await resetCapacity();
+    const h2 = harness();
+    const s2 = await seedShowRow();
+    await h2.core.place(s2, 5, h2.clock.now);
+    const n2 = (await livePlacement(s2))!.node_id;
+    h2.cloud.failStop.push("RequestLimitExceeded");
+    await h2.core.adminStop(n2, h2.clock.now);
+    h2.clock.now += 60;
+    await h2.core.tick(h2.clock.now);
+    expect(h2.cloud.ops("stop")).toHaveLength(2);
+    expect(h2.nodes.calls).toEqual([]);
+    h2.clock.now += 60;
+    await h2.core.tick(h2.clock.now);
+    expect((await nodeRow(n2)).state).toBe("stopped");
+  });
+
+  it("forget_only_never_booted_or_stopped_or_gone", async () => {
+    const h = harness();
+    // A running node that reported: refused.
+    const live = await seedNode(h);
+    expect(await h.core.adminForget(live.id, h.clock.now)).toMatchObject({ ok: false, status: 409, error: "in_service" });
+    expect(h.cloud.ops("terminate")).toEqual([]);
+    // A launch whose instance id was never recorded and that never reported: forgotten, and its
+    // instance (found by its node tag) terminated.
+    await seedPlacement(await seedShowRow(), live.id, 70, h.clock.now); // full: the next show launches
+    const s = await seedShowRow();
+    await h.core.place(s, 5, h.clock.now);
+    const booting = (await livePlacement(s))!.node_id;
+    const inst = (await nodeRow(booting)).instance_id!;
+    await env.DB.prepare("UPDATE nodes SET instance_id = NULL WHERE id = ?1").bind(booting).run();
+    expect(await h.core.adminForget(booting, h.clock.now)).toEqual({ ok: true, state: "terminated" });
+    expect(await nodeRow(booting)).toMatchObject({ state: "terminated", flag: "forgotten" });
+    expect(await livePlacement(s)).toBeNull();
+    expect(h.cloud.ops("terminate")).toEqual([inst]);
+    // An instance that has gone missing: forgotten, nothing to terminate.
+    const missing = await seedNode(h);
+    h.cloud.instances.delete(missing.instance);
+    expect(await h.core.adminForget(missing.id, h.clock.now)).toEqual({ ok: true, state: "terminated" });
+    expect(h.cloud.ops("terminate")).toEqual([inst]);
+    // A stopped node.
+    const stopped = await seedNode(h, { state: "stopped" });
+    expect(await h.core.adminForget(stopped.id, h.clock.now)).toEqual({ ok: true, state: "terminated" });
+    expect(h.cloud.ops("terminate")).toEqual([inst, stopped.instance]);
+    expect(await h.core.adminForget(stopped.id, h.clock.now)).toMatchObject({ ok: false, status: 404 });
+    // The forgotten ones no longer count towards max_nodes.
+    expect((await allNodes()).filter((n) => n.state !== "terminated").map((n) => n.id)).toEqual([live.id]);
   });
 });

@@ -140,6 +140,10 @@ describe("placement", () => {
     expect(h.cloud.ops("launch")).toEqual([]);
     expect(await alerts()).toEqual([{ region: REGION, kind: "at_capacity" }]);
     expect(await livePlacement(s)).toBeNull();
+    // Room again: the show is placed and the alert clears.
+    await env.DB.prepare("UPDATE placements SET ended_at = ?1 WHERE node_id = ?2").bind(h.clock.now, n.id).run();
+    expect(await h.core.place(s, 10, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
+    expect(await alerts()).toEqual([]);
     // A stopped node counts towards max_nodes too, so it cannot be used to launch past the cap.
     await resetCapacity({ max_nodes: 2 });
     const h2 = harness();
