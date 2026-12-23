@@ -1,0 +1,27 @@
+{
+  "name": "@corevideo/connect-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "build:e2e": "vite build --mode e2e",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource/barlow": "5.3.1",
+    "@fontsource/barlow-semi-condensed": "5.3.1",
+    "react": "19.2.9",
+    "react-dom": "19.2.9"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.7",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

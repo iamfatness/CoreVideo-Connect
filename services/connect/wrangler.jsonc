@@ -10,6 +10,15 @@
   "workers_dev": false,
   "preview_urls": false,
 
+  // The web client (web/, built with `npm run build -w web`). Paths that are not files get
+  // index.html (the SPA routes itself, e.g. /j#<code>); the API, node and key routes always run the
+  // Worker first, so a missing asset can never answer for them.
+  "assets": {
+    "directory": "../../web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/internal/*", "/.well-known/*"]
+  },
+
   // Shows, channels, members, assigns, guest links. The id is a placeholder until the owner creates
   // the database; nothing is deployed before then.
   "d1_databases": [

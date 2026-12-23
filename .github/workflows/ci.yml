@@ -71,3 +71,47 @@ jobs:
         run: npx wrangler types --strict-vars=false --check
       - run: npm run typecheck -w services/connect
       - run: npm test -w services/connect
+
+  # Web client (web/): unit tests, typecheck and production build, then the browser e2e
+  # (tests/e2e-browser): Playwright Chromium against wrangler dev + the devnode example (a local
+  # connect-server that trusts the committed test key; dev only). Isolation is zero tolerance; the
+  # latency numbers are printed and kept in test-results/latency.json; axe must report no serious
+  # violations on the join page and the panel.
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm ci
+      - run: npm run typecheck -w web
+      - run: npm test -w web
+      - run: npm run build -w web
+      - run: npm run typecheck -w tests/e2e-browser
+      - name: Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: tests/e2e-browser
+      - name: Browser e2e (isolation, no mic, latency, axe)
+        run: npx playwright test
+        working-directory: tests/e2e-browser
+      - name: Latency
+        if: always()
+        run: cat tests/e2e-browser/test-results/latency.json || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-browser
+          path: |
+            tests/e2e-browser/test-results/
+            target/e2e-browser/*.log
+            target/e2e-browser/shots/
+            target/e2e-browser/results/
+          if-no-files-found: ignore

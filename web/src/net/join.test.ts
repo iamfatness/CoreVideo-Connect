@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest";
+import { connectGuest, GIVE_UP_MS, JoinFailure, placeGuest, type JoinStatus, type PlaceDeps } from "./join";
+import { SessionError } from "./session";
+
+type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
+
+function fakeWorker(replies: Reply[]) {
+  const calls: { url: string; body: unknown }[] = [];
+  let t = 0;
+  const statuses: JoinStatus[] = [];
+  const deps: PlaceDeps = {
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      const r = replies.shift();
+      if (!r) throw new Error("no more replies");
+      return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status, headers: r.headers });
+    },
+    sleep: async (ms) => {
+      t += ms;
+    },
+    now: () => t,
+    onStatus: (s) => statuses.push(s),
+  };
+  return { deps, calls, statuses, clock: () => t };
+}
+
+describe("placeGuest", () => {
+  it("join_posts_code_in_body_never_in_url", async () => {
+    const w = fakeWorker([{ status: 200, body: { node: "wss://n-1.example", token: "tok" } }]);
+    await expect(placeGuest("abc", "Sam", w.deps)).resolves.toEqual({ node: "wss://n-1.example", token: "tok" });
+    expect(w.calls).toEqual([{ url: "/api/guest", body: { code: "abc", name: "Sam" } }]);
+  });
+
+  it("join_202_shows_starting_and_retries_after_retry_after_s", async () => {
+    const w = fakeWorker([
+      { status: 202, body: { status: "starting", retry_after_s: 15 } },
+      { status: 202, body: { status: "starting", retry_after_s: 15 } },
+      { status: 200, body: { node: "wss://n-1.example", token: "tok" } },
+    ]);
+    await expect(placeGuest("abc", "Sam", w.deps)).resolves.toEqual({ node: "wss://n-1.example", token: "tok" });
+    expect(w.calls.length).toBe(3);
+    expect(w.clock()).toBe(30_000);
+    const starting = w.statuses.filter((s) => s.kind === "starting");
+    expect(starting.length).toBe(2);
+    expect(starting[0]).toEqual({ kind: "starting", since: 0 });
+  });
+
+  it("join_202_gives_up_after_3_minutes", async () => {
+    const w = fakeWorker(Array.from({ length: 40 }, () => ({ status: 202, body: { status: "starting", retry_after_s: 15 } })));
+    const err = await placeGuest("abc", "Sam", w.deps).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(JoinFailure);
+    expect((err as JoinFailure).reason).toBe("not_started");
+    expect(GIVE_UP_MS).toBe(180_000);
+    expect(w.clock()).toBeLessThanOrEqual(GIVE_UP_MS);
+    expect(w.calls.length).toBe(13);
+  });
+
+  it("join_503_shows_at_capacity_no_retry_loop", async () => {
+    const w = fakeWorker([{ status: 503, body: { status: "at_capacity" } }]);
+    const err = await placeGuest("abc", "Sam", w.deps).catch((e: unknown) => e);
+    expect((err as JoinFailure).reason).toBe("at_capacity");
+    expect(w.calls.length).toBe(1);
+    expect(w.clock()).toBe(0);
+  });
+
+  it("join_429_honours_retry_after", async () => {
+    const w = fakeWorker([
+      { status: 429, body: { error: "rate_limited" }, headers: { "retry-after": "60" } },
+      { status: 200, body: { node: "wss://n-1.example", token: "tok" } },
+    ]);
+    await placeGuest("abc", "Sam", w.deps);
+    expect(w.clock()).toBe(60_000);
+    expect(w.statuses.some((s) => s.kind === "rate_limited")).toBe(true);
+  });
+
+  it("join_terminal_errors_are_named", async () => {
+    for (const [status, reason] of [
+      [404, "link_invalid"],
+      [409, "link_used_up"],
+      [400, "name_refused"],
+      [500, "server_error"],
+    ] as const) {
+      const w = fakeWorker([{ status, body: { error: status === 400 ? "name" : "x" } }]);
+      const err = await placeGuest("abc", "Sam", w.deps).catch((e: unknown) => e);
+      expect((err as JoinFailure).reason).toBe(reason);
+      expect(w.calls.length).toBe(1);
+    }
+  });
+});
+
+describe("connectGuest", () => {
+  it("draining_error_rejoins_through_worker_once", async () => {
+    let placed = 0;
+    const joined: string[] = [];
+    const place = async () => ({ node: `wss://n-${++placed}.example`, token: `tok${placed}` });
+    const session = { id: "s" };
+    const join = async (node: string) => {
+      joined.push(node);
+      if (node === "wss://n-1.example") throw new SessionError("draining", "node is draining");
+      return session;
+    };
+    await expect(connectGuest(place, join)).resolves.toBe(session);
+    expect(placed).toBe(2);
+    expect(joined).toEqual(["wss://n-1.example", "wss://n-2.example"]);
+
+    // Draining twice: fails after exactly one re-join.
+    placed = 0;
+    joined.length = 0;
+    const always = async (node: string) => {
+      joined.push(node);
+      throw new SessionError("draining", "node is draining");
+    };
+    const err = await connectGuest(place, always).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SessionError);
+    expect((err as SessionError).code).toBe("draining");
+    expect(placed).toBe(2);
+
+    // Any other refusal is not retried.
+    placed = 0;
+    const full = async () => {
+      throw new SessionError("show_full", "show is full");
+    };
+    await expect(connectGuest(place, full)).rejects.toBeInstanceOf(SessionError);
+    expect(placed).toBe(1);
+  });
+});

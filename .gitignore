@@ -7,3 +7,4 @@ dist/
 *.log
 .DS_Store
 .dev.vars
+tests/e2e-browser/test-results/
