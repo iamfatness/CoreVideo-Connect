@@ -6,3 +6,9 @@ CONNECT_SIGNING_JWK={"kty":"EC","crv":"P-256","x":"ua5yCrP6PglOVRFHaZHG_tmk_kfWf
 NODE_SECRET=dev-node-secret-at-least-32-characters
 ADMIN_KEY=dev-admin-key-at-least-32-characters-x
 STATIC_NODE_URL=ws://localhost:8443
+# Capacity manager (used when STATIC_NODE_URL is empty). Placeholders: with these, launches fail
+# closed (no launch template) and nothing reaches AWS or Cloudflare.
+NODE_SECRET_KEY=dev-node-secret-key-at-least-32-characters
+AWS_ACCESS_KEY_ID=AKIDLOCALDEVNOTREAL0
+AWS_SECRET_ACCESS_KEY=local-dev-not-a-real-aws-secret-key-000
+CF_DNS_TOKEN=local-dev-not-a-real-dns-token-000000

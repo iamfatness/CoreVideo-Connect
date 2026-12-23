@@ -574,8 +574,10 @@ Spec section 5 "Cloud capacity". Every number below is in Global Constraints.
     All placement state changes go through it, so placements never race.
   - `CapacityPlacer implements Placer` (routes to the show's region allocator; reservation = crew-list
     size + `guest_slots`).
-  - `interface Cloud { list(region): Promise<Instance[]>; start(id): Promise<void>; stop(id): Promise<void>; launch(region, bootstrapCode): Promise<Instance>; terminate(id): Promise<void> }`,
-    `type Instance = {id: string, state: "pending"|"running"|"stopping"|"stopped"|"terminated", publicIp: string | null}`;
+  - `interface Cloud { list(region): Promise<Instance[]>; start(id): Promise<void>; stop(id): Promise<void>; launch(region, bootstrapCode, nodeId): Promise<Instance>; terminate(id): Promise<void> }`,
+    `type Instance = {id: string, state: "pending"|"running"|"stopping"|"stopped"|"terminated", publicIp: string | null, nodeId: string | null}`
+    (`nodeId` is the `ClientToken` idempotency key and the `corevideo-connect-node` tag, so a retried or
+    half-recorded launch is found again);
     `AwsCloud` (EC2 Query API signed with `aws4fetch`; `RunInstances` uses only `LaunchTemplate.LaunchTemplateId`
     from var `AWS_LAUNCH_TEMPLATE_ID`, tags `corevideo-connect=node`, user data carries only the bootstrap
     code) and `FakeCloud` (tests: settable boot delay, quota, and failures).
