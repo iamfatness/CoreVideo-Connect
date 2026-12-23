@@ -1,9 +1,10 @@
 name: ci
 
+# Every branch push runs CI; a PR's checks come from its head branch run.
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: ['**']
+  workflow_dispatch:
 
 permissions:
   contents: read
