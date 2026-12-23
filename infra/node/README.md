@@ -102,7 +102,10 @@ id or host keys) and powers off, printing `CONNECT-AMI-BUILD-OK <commit>` on the
 The script then images the stopped builder and deletes the builder and its security group (the
 builder is also terminated on any failure).
 
-`launch-template.sh` creates security group `corevideo-connect-node` (443/tcp, 3478/udp+tcp,
+`launch-template.sh` first checks (read-only) that the account's default EBS key is
+`alias/aws/ebs`: the Worker's IAM user has no KMS permissions, and only the AWS-managed key lets EC2
+use it for every principal of the account. Otherwise it stops and names the KMS grants needed. It
+then creates security group `corevideo-connect-node` (443/tcp, 3478/udp+tcp,
 5349/tcp, 40000/udp from anywhere; nothing else) and launch template `corevideo-connect-node`
 (`c7i.large`, the AMI, a default subnet in a zone offering `c7i.large`, public IPv4, 16 GB gp3 encrypted with the account's default `aws/ebs` key,
 IMDSv2 required with hop limit 1, stop on shutdown, no instance profile, no `TagSpecifications`),
@@ -146,6 +149,9 @@ need the AMI, but replacing one from the template does.
   rendered config: it relays with a credential minted as the Worker mints it, refuses another node's
   or an expired credential and any peer but the mixer, loads the certificate and reloads it on
   SIGUSR2.
+- `infra/node/test/systemd-test.sh` (Docker `--privileged`; CI job `node image`): every unit passes
+  `systemd-analyze verify`, and under real systemd a boot that fails its first attempt (no metadata
+  service) succeeds on the 10 s retry, after which `Upholds=` starts the server, Caddy and coturn units.
 - `docker build -f infra/node/Dockerfile .` (CI job `node image`, never pushed).
 
 ## Measuring capacity

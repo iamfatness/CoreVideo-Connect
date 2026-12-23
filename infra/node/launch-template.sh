@@ -85,6 +85,23 @@ fi
 
 ACCOUNT=$(aws_get ACCOUNT_ID sts get-caller-identity --query Account)
 
+# Pre-flight (read-only): the node disks are encrypted with the account's default EBS key, which
+# must be the AWS-managed alias/aws/ebs. The Worker's Connect-only IAM user has no KMS permission
+# (infra/aws/iam-policy.json); the AWS-managed key's own policy lets EC2 use it for any principal
+# of the account, a customer-managed default key does not.
+KMS=$(aws_get alias/aws/ebs ec2 get-ebs-default-kms-key-id --query KmsKeyId)
+if [[ "$KMS" != alias/aws/ebs ]]; then
+	cat >&2 <<EOF
+The account's default EBS encryption key is $KMS, not alias/aws/ebs. Launches by the Worker's
+Connect-only IAM user would fail. Either reset the default key
+  aws ec2 reset-ebs-default-kms-key-id --region $REGION
+or grant that user, on key $KMS (key policy or IAM, conditioned on kms:ViaService=ec2.$REGION.amazonaws.com):
+  kms:CreateGrant, kms:Decrypt, kms:DescribeKey, kms:GenerateDataKeyWithoutPlaintext, kms:ReEncrypt*
+and add them to infra/aws/iam-policy.json (and its test) in the same change.
+EOF
+	exit 1
+fi
+
 # The AMI must be ours.
 tag=$(aws_get node ec2 describe-images --image-ids "$AMI" \
 	--query "Images[0].Tags[?Key=='corevideo-connect'].Value | [0]")

@@ -6,6 +6,9 @@
 Description=CoreVideo Connect node boot (bootstrap, addresses, runtime config)
 StartLimitIntervalSec=300
 StartLimitBurst=5
+# A retried boot that succeeds starts the server, Caddy and coturn (their own start attempt failed
+# with this unit the first time); while this unit is active they are kept running.
+Upholds=corevideo-connect-server.service corevideo-connect-caddy.service corevideo-connect-turn.service
 Wants=network-online.target
 After=network-online.target
 Before=corevideo-connect-server.service corevideo-connect-caddy.service corevideo-connect-turn.service

@@ -134,3 +134,5 @@ jobs:
           grep -q "CONNECT_PUBLIC_IP is required" <<<"$out"
       - name: Node boot and TURN test
         run: infra/node/test/boot-test.sh
+      - name: Boot unit retry under systemd (Upholds starts the dependents)
+        run: infra/node/test/systemd-test.sh
