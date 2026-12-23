@@ -124,6 +124,8 @@ neither is a refused link.
   back through the Worker (1, 2, 4, 8, then every 10 s) and keeps the operator's listens and levels.
   Reconnects (and reloads in the same tab) rejoin with the `rejoin` credential from the first join,
   so a one-use link is not used up by them.
+- In a tab holding a rejoin credential the name bound at the first join is used; an edited name in the
+  join form is ignored until a fresh link is opened.
 - Moving a level slider never switches listening on.
 - A `Draining` refusal from the node sends the client back to the Worker once, which places the show
   on another node.

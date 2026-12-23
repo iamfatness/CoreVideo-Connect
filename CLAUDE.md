@@ -86,7 +86,7 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `STATIC_NODE_URL` at the node) and the node, and seeds a 12-channel show and four guest links through
   the admin CLI; scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
   90% of bursts; C on 2 only: zero detections and nothing above -60 dBFS RMS while A talks, then a
-  positive control: C hears D on 2), `rejoin` (one-use link: the connection drops, the panel reconnects
+  positive control: A talks on 2 and C hears it), `rejoin` (one-use link: the connection drops, the panel reconnects
   through the rejoin credential and hears again), `no_mic` (listen-only, keys
   disabled, still hears), `latency` (30 bursts A to B, p50/p95 to `test-results/latency.json`, reported not
   gated), `a11y` (axe on join, Starting, Show full and the panel idle, talking, in a call, connection lost and audio
