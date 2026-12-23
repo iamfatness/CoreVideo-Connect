@@ -25,6 +25,15 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   assigned to); `tests/alloc.rs` proves `mix` allocates nothing once warm; `benches/mix.rs` times one
   tick at 100 sessions, 32 channels, 10 talkers (budget under 1 ms; CI prints it). The workspace builds
   this crate at `opt-level = 3` in dev so the proptest stays quick
+- `crates/connect-auth/` join-token verification for nodes: hand-parsed ES256 compact JWS (`typ: cj+jwt`,
+  `aud: connect-node`, life <= 120 s, 60 s skew), Connect JWKS parse/fetch, per-node `jti` replay set.
+  Mirrors the platform verifier's checks (`cvp-platform-core/services/platform/src/verify/`)
+- `tests/fixtures/` test-only Connect signing key (`connect-test-key.jwk.json`, never trusted in production)
+  and signed join-token vectors (`join-tokens.json`) shared by the Rust verifier and the Worker signer tests.
+  Regenerate the vectors with `cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures`;
+  `fixtures_are_current` fails when the file is stale. That key is refused (whatever its kid) unless the
+  `insecure-test-key` feature is on; only tests enable it (`cargo test -p connect-auth --features insecure-test-key`,
+  a separate CI step), never a node build
 - `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
 
 The plan's "Shared interfaces" section is the contract between crates and services: the

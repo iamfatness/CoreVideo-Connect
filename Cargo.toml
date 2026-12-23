@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/chirp", "crates/connect-mixer", "crates/connect-proto"]
+members = ["crates/chirp", "crates/connect-auth", "crates/connect-mixer", "crates/connect-proto"]
 
 [workspace.package]
 edition = "2024"
@@ -19,6 +19,14 @@ opus = "0.4.0"
 proptest = "1.12.0"
 criterion = "0.8.2"
 connect-proto = { path = "crates/connect-proto" }
+
+# connect-auth: ES256 verification only in production code; the signer lives in tests.
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "std"] }
+base64 = "0.22.1"
+# JWKS fetch: rustls with ring (no OpenSSL, no aws-lc build), bundled webpki roots.
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
+tokio = { version = "1.55.0", default-features = false }
+url = "2.5.9"
 
 # The isolation proptest runs 10,000 random shows through the mixer; optimise the mixer and its
 # tests even in dev builds so `cargo test` stays quick.

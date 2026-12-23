@@ -1,0 +1,43 @@
+[package]
+name = "connect-auth"
+version = "0.1.0"
+description = "CoreVideo Connect join-token verification (ES256 compact JWS, JWKS, jti replay set)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+# Trust the committed fixture key (tests/fixtures/connect-test-key.jwk.json). Test builds only:
+# its private half is in the repo. Never enable it in a node build.
+insecure-test-key = []
+
+[dependencies]
+connect-proto = { path = "../connect-proto" }
+p256.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# Tests sign tokens (fixture generator); production code only verifies.
+p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }
+
+# The fixture vectors are signed by the test key, so these tests need it trusted:
+#   cargo test -p connect-auth --features insecure-test-key
+# Without the feature, tests/test_key_refused.rs checks the key is refused.
+[[test]]
+name = "verify"
+required-features = ["insecure-test-key"]
+
+[[test]]
+name = "fixtures"
+required-features = ["insecure-test-key"]
+
+[[test]]
+name = "fetch"
+required-features = ["insecure-test-key"]
