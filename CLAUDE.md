@@ -19,6 +19,13 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `correlator.*`) for isolation and latency tests; CLI `chirp gen --seconds N out.wav`,
   `chirp detect [--channel N] in.wav` (one onset in seconds per line). Its tests build libopus from
   source (`opus` dev-dependency), so CMake and a C compiler must be on PATH
+- `crates/connect-auth/` join-token verification for nodes: hand-parsed ES256 compact JWS (`typ: cj+jwt`,
+  `aud: connect-node`, life <= 120 s, 60 s skew), Connect JWKS parse/fetch, per-node `jti` replay set.
+  Mirrors the platform verifier's checks (`cvp-platform-core/services/platform/src/verify/`)
+- `tests/fixtures/` test-only Connect signing key (`connect-test-key.jwk.json`, never trusted in production)
+  and signed join-token vectors (`join-tokens.json`) shared by the Rust verifier and the Worker signer tests.
+  Regenerate the vectors with `cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures`;
+  `fixtures_are_current` fails when the file is stale
 - `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
 
 The plan's "Shared interfaces" section is the contract between crates and services: the

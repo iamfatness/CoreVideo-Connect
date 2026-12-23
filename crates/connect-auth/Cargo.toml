@@ -1,0 +1,23 @@
+[package]
+name = "connect-auth"
+version = "0.1.0"
+description = "CoreVideo Connect join-token verification (ES256 compact JWS, JWKS, jti replay set)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+connect-proto = { path = "../connect-proto" }
+p256.workspace = true
+base64.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# Tests sign tokens (fixture generator); production code only verifies.
+p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }

@@ -18,5 +18,8 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+Join-token fixture vectors (`tests/fixtures/join-tokens.json`) are generated from the test-only key with
+`cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures`.
+
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.

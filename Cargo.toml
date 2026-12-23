@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/chirp", "crates/connect-proto"]
+members = ["crates/chirp", "crates/connect-auth", "crates/connect-proto"]
 
 [workspace.package]
 edition = "2024"
@@ -16,3 +16,10 @@ ts-rs = "12.0.1"
 tempfile = "3.27.0"
 realfft = "3.5.1"
 opus = "0.4.0"
+# connect-auth: ES256 verification only in production code; the signer lives in tests.
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "std"] }
+base64 = "0.22.1"
+# JWKS fetch: rustls with ring (no OpenSSL, no aws-lc build), bundled webpki roots.
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
+tokio = { version = "1.55.0", default-features = false }
+url = "2.5.9"

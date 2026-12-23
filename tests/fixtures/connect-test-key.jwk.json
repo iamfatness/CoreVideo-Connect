@@ -1,0 +1,10 @@
+{
+  "kty": "EC",
+  "crv": "P-256",
+  "x": "ua5yCrP6PglOVRFHaZHG_tmk_kfWfv-bhWS3EgzYOo0",
+  "y": "C_IO01P6gnmvFoacIetMgRKiDl4mdHhR0CHY_3lKHWg",
+  "d": "s2z4WH5HXjYdESj_nflM3EJ-MuV-bCwxUi015nTYa-c",
+  "kid": "connect-test-1",
+  "alg": "ES256",
+  "use": "sig"
+}
