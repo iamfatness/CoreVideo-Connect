@@ -32,13 +32,16 @@ pub const TEST_KEY_X: &str = "ua5yCrP6PglOVRFHaZHG_tmk_kfWfv-bhWS3EgzYOo0";
 /// `y` of the committed test key.
 pub const TEST_KEY_Y: &str = "C_IO01P6gnmvFoacIetMgRKiDl4mdHhR0CHY_3lKHWg";
 
-/// Whether `(x, y)` is the committed test key and test keys are not allowed in this build.
-fn is_refused_test_key(x: &[u8], y: &[u8]) -> bool {
+/// Whether `x` is the committed test key's and test keys are not allowed in this build.
+///
+/// Matches on `x` alone: the negated point `(x, p - y)` has private key `n - d`, which anyone can
+/// compute from the committed `d`, so both points sharing that `x` are refused. `TEST_KEY_Y` only
+/// pins which key this is.
+fn is_refused_test_key(x: &[u8]) -> bool {
     if cfg!(feature = "insecure-test-key") {
         return false;
     }
     b64url_decode(TEST_KEY_X).is_some_and(|tx| tx == x)
-        && b64url_decode(TEST_KEY_Y).is_some_and(|ty| ty == y)
 }
 
 #[derive(Clone, Debug)]
@@ -75,7 +78,7 @@ fn usable_key(o: &serde_json::Map<String, Value>) -> Option<VerifyingKey> {
     }
     let x = coordinate(o.get("x"))?;
     let y = coordinate(o.get("y"))?;
-    if is_refused_test_key(&x, &y) {
+    if is_refused_test_key(&x) {
         return None;
     }
     let mut sec1 = Vec::with_capacity(65);
