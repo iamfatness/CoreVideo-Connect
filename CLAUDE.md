@@ -15,6 +15,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 ## Layout
 
 - `crates/connect-proto/` wire messages and show config types (serde), TypeScript export (ts-rs)
+- `crates/chirp/` chirp probe signal and matched-filter detector (port of ZComms `src/audio/signal.*`,
+  `correlator.*`) for isolation and latency tests; CLI `chirp gen --seconds N out.wav`,
+  `chirp detect [--channel N] in.wav` (one onset in seconds per line). Its tests build libopus from
+  source (`opus` dev-dependency), so CMake and a C compiler must be on PATH
 - `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
 
 The plan's "Shared interfaces" section is the contract between crates and services: the

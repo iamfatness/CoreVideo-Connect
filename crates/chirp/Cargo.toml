@@ -1,0 +1,17 @@
+[package]
+name = "chirp"
+version = "0.1.0"
+description = "Chirp probe signal and matched-filter detector for codec and isolation tests"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+realfft.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Builds the bundled libopus with CMake (present on the ubuntu, windows and macos runners).
+opus.workspace = true
+tempfile.workspace = true

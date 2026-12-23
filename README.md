@@ -10,7 +10,8 @@ Zoom meeting, see [ZComms](https://github.com/iamfatness/ZComms).
 
 ## Build
 
-Install Rust stable with [rustup](https://rustup.rs) (the repo's `rust-toolchain.toml` selects it), then:
+Install Rust stable with [rustup](https://rustup.rs) (the repo's `rust-toolchain.toml` selects it) and CMake (the
+`chirp` tests build libopus from source), then:
 
 ```sh
 cargo build --workspace
