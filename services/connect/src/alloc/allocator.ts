@@ -822,10 +822,14 @@ export class AllocatorCore implements AllocatorApi {
       }
     }
 
-    // 6. Spares: keep spare_per_region stopped nodes (the most recently stopped); terminate the
-    // rest once stopped for 24 hours. A stopped instance has nobody on it.
+    // 6. Spares: keep spare_per_region usable stopped nodes (the most recently stopped); terminate
+    // the rest once stopped for 24 hours. A node that never booted (boot_timeout) is never a spare
+    // (step 4 never starts it), so it never holds a spare slot either. A stopped instance has
+    // nobody on it.
     const stopped = nodes.filter((n) => n.state === "stopped" && n.keep_on === 0).sort((a, b) => b.state_since - a.state_since || (a.id < b.id ? -1 : 1));
-    for (const n of stopped.slice(settings.spare_per_region)) {
+    const usable = stopped.filter((n) => n.flag !== "boot_timeout");
+    const kept = new Set(usable.slice(0, settings.spare_per_region).map((n) => n.id));
+    for (const n of stopped.filter((x) => !kept.has(x.id))) {
       if (now - n.state_since < CAPACITY.spareTtlS) continue;
       const r = await this.db
         .prepare(`UPDATE nodes SET state = 'terminated', state_since = ?2, public_ip = NULL, ${SQL_HOURS} WHERE id = ?1 AND state = 'stopped' AND keep_on = 0`)

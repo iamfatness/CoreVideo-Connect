@@ -251,6 +251,26 @@ describe("lifecycle", () => {
     expect(h.cloud.ops("launch")).toEqual([]);
   });
 
+  it("never_booted_stopped_node_does_not_hold_the_spare_slot", async () => {
+    const h = harness();
+    const t = h.clock.now;
+    const usable = await seedNode(h, { state: "stopped", state_since: t - 3000 });
+    const broken = await seedNode(h, { state: "stopped", state_since: t - 1000 }); // newer, but never booted
+    await env.DB.prepare("UPDATE nodes SET flag = 'boot_timeout' WHERE id = ?1").bind(broken.id).run();
+    h.clock.now = t - 1000 + 86400;
+    await h.core.tick(h.clock.now);
+    expect(h.cloud.ops("terminate")).toEqual([broken.instance]);
+    expect((await nodeRow(broken.id)).state).toBe("terminated");
+    expect((await nodeRow(usable.id)).state).toBe("stopped");
+    // Within 24 h a broken one is left alone (an operator can still look at it).
+    await resetCapacity();
+    const h2 = harness();
+    const b2 = await seedNode(h2, { state: "stopped", state_since: h2.clock.now - 100 });
+    await env.DB.prepare("UPDATE nodes SET flag = 'boot_timeout' WHERE id = ?1").bind(b2.id).run();
+    await h2.core.tick(h2.clock.now);
+    expect(h2.cloud.ops("terminate")).toEqual([]);
+  });
+
   it("dns_rewritten_when_ip_changes_on_start", async () => {
     const h = harness();
     const n = await seedNode(h, { state: "stopped" });

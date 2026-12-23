@@ -252,16 +252,25 @@ describe("nodes", () => {
     const deps = testDeps({ limit: limiterFrom(env) });
     const ip = `192.0.2.${1 + Math.floor(Math.random() * 200)}`;
     const send = (path: string) => call(deps, path, { method: "POST", headers: { "cf-connecting-ip": ip, ...JSON_HDR }, body: "{}" });
-    let last: Response | null = null;
-    for (let i = 0; i < 1201; i++) last = await send("/api/guest");
-    expect(last!.status).toBe(429);
-    expect(last!.headers.get("retry-after")).toBe("60");
-    expect(await last!.json()).toEqual({ error: "rate_limited" });
+    // Parallel batches until a 429 (at most 2500): sent within a few seconds, so even if a limiter
+    // window rolls over mid-run, one window sees more than 1200 and refuses.
+    const until429 = async (path: string): Promise<Response | undefined> => {
+      for (let sent = 0; sent < 2500; sent += 100) {
+        const batch = await Promise.all(Array.from({ length: 100 }, () => send(path)));
+        const limited = batch.find((r) => r.status === 429);
+        if (limited) return limited;
+        for (const r of batch) expect([400, 401]).toContain(r.status);
+      }
+      return undefined;
+    };
+    const limited = await until429("/api/guest");
+    expect(limited?.status).toBe(429);
+    expect(limited!.headers.get("retry-after")).toBe("60");
+    expect(await limited!.json()).toEqual({ error: "rate_limited" });
     // Another address is not affected; /api/join is limited the same way.
     const other = await call(deps, "/api/guest", { method: "POST", headers: { "cf-connecting-ip": "198.51.100.77", ...JSON_HDR }, body: "{}" });
     expect(other.status).toBe(400);
-    for (let i = 0; i < 1201; i++) last = await send("/api/join");
-    expect(last!.status).toBe(429);
+    expect((await until429("/api/join"))?.status).toBe(429);
   });
 
   it("capacity_placer_through_the_durable_object", async () => {
