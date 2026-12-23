@@ -1,0 +1,20 @@
+{
+  "name": "@corevideo/connect-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "types": "wrangler types --strict-vars=false",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p test && tsc --noEmit -p scripts",
+    "test": "vitest run",
+    "admin": "node scripts/admin.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.13.0",
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2",
+    "wrangler": "4.176.0"
+  }
+}

@@ -1,0 +1,66 @@
+import { env } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
+import { ADMIN, call, NODE, put, seedShow, showId, testDeps } from "./helpers";
+
+describe("internal node API", () => {
+  it("internal_requires_node_secret", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    for (const path of [`/internal/shows/${s.show}/config`, `/internal/shows/${s.show}/version`]) {
+      for (const headers of [{}, ADMIN, { authorization: `Bearer ${env.NODE_SECRET}x` }, { authorization: env.NODE_SECRET }]) {
+        const res = await call(deps, path, { headers });
+        expect(res.status, `${path} ${JSON.stringify(headers)}`).toBe(401);
+      }
+      expect((await call(deps, path, { headers: NODE })).status).toBe(200);
+    }
+  });
+
+  it("short_or_missing_node_secret_disables_internal", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    for (const NODE_SECRET of ["", "short"]) {
+      const res = await call(deps, `/internal/shows/${s.show}/version`, { headers: { authorization: `Bearer ${NODE_SECRET}` } }, { NODE_SECRET });
+      expect(res.status).toBe(500);
+    }
+  });
+
+  it("config_is_the_show_config", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const res = await call(deps, `/internal/shows/${s.show}/config`, { headers: NODE });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const cfg = (await res.json()) as ShowConfig;
+    const expected: ShowConfig = {
+      show: s.show,
+      org: s.org,
+      name: "Booth show",
+      version: 4,
+      channels: [
+        { id: 1, name: "Production", color: "#ff0000" },
+        { id: 2, name: "Camera", color: "#00ff00" },
+      ],
+      members: [
+        { id: s.crew, kind: "person", person: s.person, name: "Director", assigns: [{ channel: 1, talk: true, listen: true, level_db: 0, pan: 0 }] },
+        { id: s.guest, kind: "guest_link", person: null, name: "Guest", assigns: [{ channel: 2, talk: true, listen: true, level_db: -6, pan: 0.5 }] },
+      ].sort((a, b) => (a.id < b.id ? -1 : 1)) as ShowConfig["members"],
+    };
+    expect(cfg).toEqual(expected);
+  });
+
+  it("version_tracks_writes", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const v = async () => ((await (await call(deps, `/internal/shows/${s.show}/version`, { headers: NODE })).json()) as { version: number }).version;
+    expect(await v()).toBe(4);
+    await put(deps, `/api/admin/shows/${s.show}`, { org: s.org, name: "Renamed" });
+    expect(await v()).toBe(5);
+  });
+
+  it("unknown_show_404", async () => {
+    const deps = testDeps();
+    expect((await call(deps, `/internal/shows/${showId()}/config`, { headers: NODE })).status).toBe(404);
+    expect((await call(deps, `/internal/shows/${showId()}/version`, { headers: NODE })).status).toBe(404);
+    expect((await call(deps, `/internal/shows/bogus/version`, { headers: NODE })).status).toBe(404);
+  });
+});
