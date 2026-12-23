@@ -1,0 +1,52 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "corevideo-connect",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Not deployed in phase 0 (production deploys need the owner's yes). No routes, no workers.dev:
+  // the production hostname (connect.corevideo.io) is added with the first deploy.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Shows, channels, members, assigns, guest links. The id is a placeholder until the owner creates
+  // the database; nothing is deployed before then.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "corevideo-connect",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "vars": {
+    // `iss` of platform access tokens accepted by POST /api/join.
+    "PLATFORM_ISSUER": "https://manage.corevideo.io",
+    // Platform public keys (https only; cached per isolate for 5 minutes).
+    "PLATFORM_JWKS_URL": "https://manage.corevideo.io/.well-known/jwks.json",
+    // Phase 0 static placement: every join is sent to this node (https:// or wss://). Empty means
+    // no node, and joins answer 500. Task 12 replaces StaticPlacer with the capacity placer.
+    "STATIC_NODE_URL": "",
+    // Origin guest link URLs are built on (POST /api/admin/shows/:id/links).
+    "PUBLIC_ORIGIN": "https://connect.corevideo.io",
+    // "1" lets the committed test signing key (tests/fixtures/connect-test-key.jwk.json) sign. Always
+    // "0" here: only .dev.vars (wrangler dev) and vitest.config.ts set "1", and vitest.config.ts fails
+    // if this file says anything but "0". Any value other than exactly "1" refuses the test key.
+    "ALLOW_TEST_KEY": "0"
+  },
+
+  // Values never live in this file: `wrangler secret put <NAME>` in production, .dev.vars locally.
+  // CONNECT_SIGNING_JWK: private P-256 JWK with a kid. NODE_SECRET: the static node's bearer secret
+  // (Task 12 replaces it with per-node secrets). ADMIN_KEY: phase 0 bootstrap admin key (deleted in
+  // phase 1). NODE_SECRET and ADMIN_KEY must be at least 32 characters or their routes refuse.
+  "secrets": { "required": ["CONNECT_SIGNING_JWK", "NODE_SECRET", "ADMIN_KEY"] },
+
+  // Join tokens and guest codes never travel in query strings, but strip them from logs anyway.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true
+  }
+}

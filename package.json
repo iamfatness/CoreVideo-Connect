@@ -1,0 +1,7 @@
+{
+  "name": "corevideo-connect",
+  "private": true,
+  "workspaces": [
+    "services/connect"
+  ]
+}

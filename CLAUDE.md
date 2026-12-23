@@ -29,6 +29,18 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `insecure-test-key` feature is on; only tests enable it (`cargo test -p connect-auth --features insecure-test-key`,
   a separate CI step), never a node build
 - `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
+- `services/connect/` the Connect Worker (Cloudflare Workers + D1, wrangler 4.176.0; npm workspace of the
+  root `package.json`). Show config, guest links (128-bit codes, only SHA-256 stored, uses counted by one
+  conditional UPDATE and only on a `200`), signed-in joins (platform person access tokens verified by
+  `src/platform-verify/`, a verbatim copy of `cvp-platform-core` `services/platform/src/verify/` at the
+  commit named in each file header: never edit it, re-copy it), ES256 join tokens (`src/sign.ts`), JWKS,
+  node reads (`/internal/shows/:id/config|version`, `NODE_SECRET`) and the phase 0 bootstrap admin API
+  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). Join code sees only `Placer` (`src/placer.ts`;
+  `StaticPlacer` on `STATIC_NODE_URL` until Task 12). Config writes validate the whole new `ShowConfig`
+  (connect-proto `validate` rules plus Worker-only rules in `src/validate.ts`) and land as one
+  version-guarded D1 batch that bumps `shows.version`. The committed test key signs only with
+  `ALLOW_TEST_KEY = "1"` (`.dev.vars` and `vitest.config.ts`; `wrangler.jsonc` must say `"0"`, which
+  vitest enforces); otherwise every route answers 500. Nothing is deployed without the owner's yes
 
 The plan's "Shared interfaces" section is the contract between crates and services: the
 `connect-proto` types (implemented here), the Connect join token, and the Node to Worker capacity
@@ -36,8 +48,7 @@ API (`POST /internal/nodes/:id/report` every 10 s; `POST /internal/drain` answer
 only with zero sessions, after which the node refuses `Hello` with `ErrorCode::Draining`, else
 `409 {sessions}`; `POST /internal/undrain`). Change the plan and the code together.
 
-Further crates, `services/connect/` (Worker), `web/` (client) and `infra/` arrive with later plan tasks;
-see the plan's file structure.
+Further crates, `web/` (client) and `infra/` arrive with later plan tasks; see the plan's file structure.
 
 ## Build and test
 
@@ -55,8 +66,22 @@ cargo test -p connect-proto --features export-ts
 
 `ts_bindings_are_current` fails whenever `web/src/protocol/` does not match the Rust types.
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on ubuntu, windows and macos. ubuntu and
-windows gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu and windows
+The Worker (Node 24, from the repo root):
+
+```sh
+npm ci
+npm run typecheck -w services/connect
+npm test -w services/connect          # vitest in the Workers runtime, local D1
+```
+
+After changing `services/connect/wrangler.jsonc`, regenerate `worker-configuration.d.ts` with
+`npm run types -w services/connect` (CI runs `wrangler types --check`). Local dev: copy
+`services/connect/.dev.vars.example` to `.dev.vars`, apply migrations with
+`npx wrangler d1 migrations apply corevideo-connect --local`, then `npm run dev -w services/connect`; drive
+it with `CONNECT_URL=... CONNECT_ADMIN_KEY=... npm run admin -w services/connect -- <command>`.
+
+CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on ubuntu, windows and macos, and the `worker`
+job (ubuntu: npm ci, `wrangler types --check`, typecheck, test). ubuntu, windows and worker gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows and worker
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 

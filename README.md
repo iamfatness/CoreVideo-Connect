@@ -21,5 +21,8 @@ cargo test --workspace
 Join-token fixture vectors (`tests/fixtures/join-tokens.json`) are generated from the test-only key with
 `cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures`.
 
+The Connect Worker (`services/connect`) needs Node 24: from the repo root, `npm ci`, then
+`npm run typecheck -w services/connect` and `npm test -w services/connect`.
+
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.
