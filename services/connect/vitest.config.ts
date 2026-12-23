@@ -1,0 +1,52 @@
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
+import { readFileSync } from "node:fs";
+import { defineConfig } from "vitest/config";
+
+// ALLOW_TEST_KEY = "1" lets the committed test key sign. The deployable config must say "0".
+const wranglerText = readFileSync("./wrangler.jsonc", "utf8");
+const allowSettings = [...wranglerText.matchAll(/"ALLOW_TEST_KEY"\s*:\s*("[^"]*"|[^,\s}]+)/g)].map((m) => m[1]);
+if (allowSettings.length !== 1 || allowSettings[0] !== '"0"') {
+  throw new Error(`wrangler.jsonc must set ALLOW_TEST_KEY to "0" exactly once (found ${JSON.stringify(allowSettings)})`);
+}
+
+const fixtures = "../../tests/fixtures";
+
+// Synthetic test-only values; they override any .dev.vars. None of these is a real secret. The
+// signing key is the committed fixture key (kid connect-test-1), allowed only by ALLOW_TEST_KEY.
+const TEST_SECRETS = {
+  CONNECT_SIGNING_JWK: readFileSync(`${fixtures}/connect-test-key.jwk.json`, "utf8"),
+  NODE_SECRET: "test-node-secret-not-a-secret-0123456789",
+  ADMIN_KEY: "test-admin-key-not-a-secret-0123456789ab",
+  NODE_SECRET_KEY: "test-node-secret-key-not-a-secret-012345",
+  // Never used to reach AWS or Cloudflare: capacity tests run on FakeCloud / FakeDns / fake fetch.
+  AWS_ACCESS_KEY_ID: "AKIDTESTNOTAREALKEY00",
+  AWS_SECRET_ACCESS_KEY: "test-aws-secret-not-a-secret-0123456789",
+  CF_DNS_TOKEN: "test-dns-token-not-a-secret-0123456789",
+};
+// Wrangler checks `secrets.required` before the bindings below apply.
+Object.assign(process.env, TEST_SECRETS);
+
+const migrations = await readD1Migrations("./migrations");
+
+export default defineConfig({
+  plugins: [
+    cloudflareTest({
+      wrangler: { configPath: "./wrangler.jsonc" },
+      miniflare: {
+        bindings: {
+          ...TEST_SECRETS,
+          ALLOW_TEST_KEY: "1",
+          STATIC_NODE_URL: "wss://node.test",
+          PLATFORM_JWKS_URL: "https://manage.test/.well-known/jwks.json",
+          TEST_MIGRATIONS: migrations,
+          TEST_JOIN_VECTORS: readFileSync(`${fixtures}/join-tokens.json`, "utf8"),
+          TEST_IAM_POLICY: readFileSync("../../infra/aws/iam-policy.json", "utf8"),
+        },
+      },
+    }),
+  ],
+  test: {
+    include: ["test/**/*.test.ts"],
+    setupFiles: ["./test/setup.ts"],
+  },
+});

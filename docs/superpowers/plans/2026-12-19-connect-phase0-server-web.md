@@ -514,8 +514,10 @@ Design the tests pin:
   - Both join endpoints, after auth: `Placer.place` → `ready`: `200 {node, token}`; `starting`:
     `202 {status: "starting", retry_after_s}` (the guest link use is **not** counted until a `200`);
     `at_capacity`: `503 {status: "at_capacity"}`.
-  - `POST /api/guest/:code` body `{name}` (1-40 chars, trimmed) → as above; `404` unknown,
-    revoked or expired link; `409` max uses reached.
+  - `POST /api/guest` body `{code, name}` (name 1-40 chars, trimmed) → as above; `404` unknown,
+    revoked or expired link; `409` max uses reached. The code never appears in any URL path or query
+    the Worker sees (request URLs are logged): guest link URLs are `${PUBLIC_ORIGIN}/j#<code>`, a
+    fragment the browser never sends, and the web client reads `location.hash`.
   - `POST /api/join` `Authorization: Bearer <platform access token>` body `{show}` → as above;
     `401` bad token; `403` wrong org, show not in `shows`, or person not a member of the show.
   - `GET /.well-known/jwks.json` → Connect public keys.
@@ -524,7 +526,7 @@ Design the tests pin:
     `PUT /api/admin/shows/:id {org,name,region,starts_at?,ends_at?,guest_slots?}` (region default
     `us-east-1`, guest_slots default 5), `PUT /api/admin/shows/:id/channels Channel[]`,
     `PUT /api/admin/shows/:id/members/:mid MemberConfig`, `DELETE /api/admin/shows/:id/members/:mid`,
-    `POST /api/admin/shows/:id/links {member,expires_at,max_uses}` → `{code,url}`,
+    `POST /api/admin/shows/:id/links {member,expires_at,max_uses}` → `{id,code,url}` (`url` = `${PUBLIC_ORIGIN}/j#<code>`),
     `DELETE /api/admin/links/:id`. Every config write validates (same rules as `connect-proto::validate`)
     and bumps `shows.version`.
   - Secrets: `CONNECT_SIGNING_JWK` (private P-256 JWK), `NODE_SECRET` (static node only; Task 12
@@ -572,8 +574,10 @@ Spec section 5 "Cloud capacity". Every number below is in Global Constraints.
     All placement state changes go through it, so placements never race.
   - `CapacityPlacer implements Placer` (routes to the show's region allocator; reservation = crew-list
     size + `guest_slots`).
-  - `interface Cloud { list(region): Promise<Instance[]>; start(id): Promise<void>; stop(id): Promise<void>; launch(region, bootstrapCode): Promise<Instance>; terminate(id): Promise<void> }`,
-    `type Instance = {id: string, state: "pending"|"running"|"stopping"|"stopped"|"terminated", publicIp: string | null}`;
+  - `interface Cloud { list(region): Promise<Instance[]>; start(id): Promise<void>; stop(id): Promise<void>; launch(region, bootstrapCode, nodeId): Promise<Instance>; terminate(id): Promise<void> }`,
+    `type Instance = {id: string, state: "pending"|"running"|"stopping"|"stopped"|"terminated", publicIp: string | null, nodeId: string | null}`
+    (`nodeId` is the `ClientToken` idempotency key and the `corevideo-connect-node` tag, so a retried or
+    half-recorded launch is found again);
     `AwsCloud` (EC2 Query API signed with `aws4fetch`; `RunInstances` uses only `LaunchTemplate.LaunchTemplateId`
     from var `AWS_LAUNCH_TEMPLATE_ID`, tags `corevideo-connect=node`, user data carries only the bootstrap
     code) and `FakeCloud` (tests: settable boot delay, quota, and failures).
@@ -663,7 +667,8 @@ activity light; calls and roster in their own rows. The look is the owner's to d
   `reducer_connection_lost_releases_all_keys`; `join_202_shows_starting_and_retries_after_retry_after_s`;
   `join_503_shows_at_capacity_no_retry_loop`; `draining_error_rejoins_through_worker_once` (Review Focus 6).
 - [ ] **Step 2: Run** `npm test -w web` — fails. **Step 3: Implement** state, net, and UI per the
-  Task 9 design. Join flow: `/j/:code` → name field → `POST /api/guest/:code` (`202` → "Starting",
+  Task 9 design. Join flow: `/j#<code>` (code read from `location.hash`, never sent in a URL) → name field →
+  `POST /api/guest {code, name}` (`202` → "Starting",
   retry after `retry_after_s`, give up after 3 minutes; `503` → "at capacity") → mic permission
   (denied/absent → listen-only, said on screen) → `ConnectSession.join`. No sign-in button yet
   (platform phase 3 dependency).

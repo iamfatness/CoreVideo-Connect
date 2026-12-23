@@ -1,0 +1,85 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "corevideo-connect",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Not deployed in phase 0 (production deploys need the owner's yes). No routes, no workers.dev:
+  // the production hostname (connect.corevideo.io) is added with the first deploy.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Shows, channels, members, assigns, guest links. The id is a placeholder until the owner creates
+  // the database; nothing is deployed before then.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "corevideo-connect",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "vars": {
+    // `iss` of platform access tokens accepted by POST /api/join.
+    "PLATFORM_ISSUER": "https://manage.corevideo.io",
+    // Platform public keys (https only; cached per isolate for 5 minutes).
+    "PLATFORM_JWKS_URL": "https://manage.corevideo.io/.well-known/jwks.json",
+    // Static placement for local dev and e2e: when set, every join is sent to this node (https:// or
+    // wss://) and the static NODE_SECRET reads every show. Empty (production): the capacity manager
+    // places shows on cloud nodes and only per-node secrets open /internal.
+    "STATIC_NODE_URL": "",
+    // Node names are n-<id>.<NODE_DOMAIN>; the Worker writes their A records (DNS only, TTL 60).
+    "NODE_DOMAIN": "connect.corevideo.io",
+    // The one AWS region with a Connect launch template (phase 0: us-east-1).
+    "AWS_REGION": "us-east-1",
+    // The Connect launch template (instance type, AMI, network, disk). Empty until the owner creates
+    // it (Task 11): launches then fail closed (500 misconfigured), nothing is launched without it.
+    "AWS_LAUNCH_TEMPLATE_ID": "",
+    // Cloudflare zone id of connect.corevideo.io. Empty until the owner provides it.
+    "CF_ZONE_ID": "",
+    // c7i.large on-demand, us-east-1 (USD per hour), for the Servers page cost estimate.
+    "NODE_HOURLY_USD": "0.08925",
+    // Origin guest link URLs are built on (POST /api/admin/shows/:id/links).
+    "PUBLIC_ORIGIN": "https://connect.corevideo.io",
+    // "1" lets the committed test signing key (tests/fixtures/connect-test-key.jwk.json) sign. Always
+    // "0" here: only .dev.vars (wrangler dev) and vitest.config.ts set "1", and vitest.config.ts fails
+    // if this file says anything but "0". Any value other than exactly "1" refuses the test key.
+    "ALLOW_TEST_KEY": "0"
+  },
+
+  // Values never live in this file: `wrangler secret put <NAME>` in production, .dev.vars locally.
+  // CONNECT_SIGNING_JWK: private P-256 JWK with a kid. NODE_SECRET: the static node's bearer secret
+  // (honoured only while STATIC_NODE_URL is set). ADMIN_KEY: phase 0 bootstrap admin key (deleted in
+  // phase 1). NODE_SECRET_KEY: HMAC key node secrets are derived from (D1 stores only their hash).
+  // AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY: the Connect-only IAM user (infra/aws/iam-policy.json).
+  // CF_DNS_TOKEN: Cloudflare API token scoped to DNS edit on the connect.corevideo.io zone.
+  // NODE_SECRET, ADMIN_KEY and NODE_SECRET_KEY must be at least 32 characters or their routes refuse.
+  "secrets": {
+    "required": ["CONNECT_SIGNING_JWK", "NODE_SECRET", "ADMIN_KEY", "NODE_SECRET_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "CF_DNS_TOKEN"]
+  },
+
+  // One capacity allocator per region (alloc:<region>): every placement and node lifecycle change
+  // for the region is serialized there (src/alloc/allocator.ts). State lives in D1.
+  "durable_objects": {
+    "bindings": [{ "name": "ALLOCATOR", "class_name": "Allocator" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Allocator"] }],
+
+  // Every minute each active region's allocator ticks: scheduled starts, show ends, idle
+  // drain-then-stop, spare upkeep, unhealthy marking and DNS.
+  "triggers": { "crons": ["* * * * *"] },
+
+  // Per-IP limits on the unauthenticated join endpoints and node bootstrap (key: endpoint + client
+  // IP). 1200 a minute leaves room for a full show (100 members) behind one venue NAT retrying a
+  // cold start every 15 s (about 400 a minute) with margin.
+  "ratelimits": [{ "name": "JOIN_LIMIT", "namespace_id": "1001", "simple": { "limit": 1200, "period": 60 } }],
+
+  // Join tokens and guest codes never travel in query strings, but strip them from logs anyway.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true
+  }
+}
