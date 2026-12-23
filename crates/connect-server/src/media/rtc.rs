@@ -1,7 +1,7 @@
 //! WebRTC plumbing: one str0m `Rtc` per session (ICE-lite, Opus only), the SDP answer, and the
 //! shared UDP socket demultiplexed to shows by ICE ufrag, then by remote address.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -20,6 +20,9 @@ pub struct Packet {
     pub source: SocketAddr,
     pub at: Instant,
     pub data: Vec<u8>,
+    /// The binding of `source` to `session`, when there is one: the media thread stamps it with
+    /// [`Demux::mark_seen`] once the session's `Rtc` accepted the datagram.
+    pub seen: Option<Arc<AtomicU64>>,
 }
 
 /// Packets queued per show before the UDP reader starts dropping (about 1 s of audio at 100 sessions).
@@ -105,10 +108,18 @@ pub fn stun_local_ufrag(d: &[u8]) -> Option<&str> {
 struct Route {
     session: SessionId,
     show: Sender<Packet>,
+    /// Address bindings only: when the session's `Rtc` last accepted a datagram from this address
+    /// (milliseconds since the demux epoch plus one; 0 = never).
+    seen: Option<Arc<AtomicU64>>,
 }
 
 /// Most remote addresses one session may hold; a new one evicts the oldest.
 pub const MAX_ADDRS_PER_SESSION: usize = 8;
+
+/// A connected session that accepted a datagram from an address this recently keeps it: an
+/// authenticated check for another session cannot move it away (a member replaying a captured
+/// check, or two clients racing for one NAT mapping, never cuts a live listener's media).
+pub const ADDR_HOLD: Duration = Duration::from_secs(10);
 
 /// Routes datagrams on the shared socket to the media thread that owns their session.
 ///
@@ -116,11 +127,22 @@ pub const MAX_ADDRS_PER_SESSION: usize = 8;
 /// name a known ufrag from a spoofed source. Only the media thread binds an address, with
 /// [`Demux::bind`], after the session's `Rtc` has accepted a STUN check from it (ufrag and
 /// MESSAGE-INTEGRITY verified by str0m). DTLS and RTP are routed by bound address only.
-#[derive(Default)]
 pub struct Demux {
     inner: RwLock<Routes>,
     full_drops: AtomicU64,
     last_warn: Mutex<Option<Instant>>,
+    epoch: Instant,
+}
+
+impl Default for Demux {
+    fn default() -> Self {
+        Demux {
+            inner: RwLock::default(),
+            full_drops: AtomicU64::new(0),
+            last_warn: Mutex::new(None),
+            epoch: Instant::now(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -129,20 +151,45 @@ struct Routes {
     by_addr: HashMap<SocketAddr, Route>,
     /// Bound addresses per session, oldest first.
     addrs: HashMap<SessionId, VecDeque<SocketAddr>>,
+    /// Sessions whose `Rtc` is connected (ICE and DTLS up, not since disconnected).
+    connected: HashSet<SessionId>,
 }
 
 impl Demux {
     pub fn add(&self, ufrag: String, session: SessionId, show: Sender<Packet>) {
-        self.inner
-            .write()
-            .unwrap()
-            .by_ufrag
-            .insert(ufrag, Route { session, show });
+        self.inner.write().unwrap().by_ufrag.insert(
+            ufrag,
+            Route {
+                session,
+                show,
+                seen: None,
+            },
+        );
+    }
+
+    /// Records whether `session`'s `Rtc` is connected (its addresses are then held, [`ADDR_HOLD`]).
+    pub fn set_connected(&self, session: SessionId, connected: bool) {
+        let mut r = self.inner.write().unwrap();
+        if connected {
+            r.connected.insert(session);
+        } else {
+            r.connected.remove(&session);
+        }
+    }
+
+    /// Stamps a binding: its session's `Rtc` accepted a datagram from that address at `at`.
+    pub fn mark_seen(&self, seen: &AtomicU64, at: Instant) {
+        seen.fetch_max(self.stamp(at), Ordering::Relaxed);
+    }
+
+    fn stamp(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.epoch).as_millis() as u64 + 1
     }
 
     pub fn remove(&self, session: SessionId) {
         let mut r = self.inner.write().unwrap();
         r.by_ufrag.retain(|_, v| v.session != session);
+        r.connected.remove(&session);
         if let Some(addrs) = r.addrs.remove(&session) {
             for a in addrs {
                 if r.by_addr.get(&a).is_some_and(|v| v.session == session) {
@@ -152,16 +199,46 @@ impl Demux {
         }
     }
 
-    /// Binds `source` to `session` once its `Rtc` has authenticated a STUN check from there. An
-    /// address another session held moves to this one (the newer authenticated check wins); a
-    /// session already holding [`MAX_ADDRS_PER_SESSION`] addresses drops its oldest.
-    pub fn bind(&self, source: SocketAddr, session: SessionId, show: Sender<Packet>) {
+    /// Binds `source` to `session` once its `Rtc` has authenticated a STUN check from there (at
+    /// `now`). An address another session held moves to this one (the newer authenticated check
+    /// wins) unless that session is connected and accepted a datagram from it within
+    /// [`ADDR_HOLD`]: then the bind is refused and `false` returned. A session already holding
+    /// [`MAX_ADDRS_PER_SESSION`] addresses drops its oldest.
+    pub fn bind(
+        &self,
+        source: SocketAddr,
+        session: SessionId,
+        show: Sender<Packet>,
+        now: Instant,
+    ) -> bool {
         let mut r = self.inner.write().unwrap();
-        if r.by_addr.get(&source).is_some_and(|v| v.session == session) {
-            return;
+        if let Some(cur) = r.by_addr.get(&source) {
+            if cur.session == session {
+                return true;
+            }
+            let seen = cur.seen.as_ref().map_or(0, |s| s.load(Ordering::Relaxed));
+            let held = r.connected.contains(&cur.session)
+                && seen > 0
+                && self.stamp(now).saturating_sub(seen) < ADDR_HOLD.as_millis() as u64;
+            if held {
+                tracing::debug!(
+                    %source,
+                    holder = cur.session,
+                    session,
+                    "address held by a live session; bind refused"
+                );
+                return false;
+            }
         }
-        if let Some(prev) = r.by_addr.insert(source, Route { session, show })
-            && let Some(list) = r.addrs.get_mut(&prev.session)
+        let seen = Some(Arc::new(AtomicU64::new(self.stamp(now))));
+        if let Some(prev) = r.by_addr.insert(
+            source,
+            Route {
+                session,
+                show,
+                seen,
+            },
+        ) && let Some(list) = r.addrs.get_mut(&prev.session)
         {
             list.retain(|a| *a != source);
         }
@@ -175,6 +252,7 @@ impl Demux {
         if let Some(old) = evicted {
             r.by_addr.remove(&old);
         }
+        true
     }
 
     /// How many addresses are bound to `session`.
@@ -187,11 +265,20 @@ impl Demux {
             .map_or(0, |l| l.len())
     }
 
-    /// Where `data` from `source` goes: STUN by ufrag, everything else by bound address.
+    /// Where `data` from `source` goes: STUN by ufrag, everything else by bound address. A STUN
+    /// route carries the address binding's stamp only when that binding is the same session's.
     fn route(&self, source: SocketAddr, data: &[u8]) -> Option<Route> {
         let r = self.inner.read().unwrap();
         match stun_local_ufrag(data) {
-            Some(ufrag) => r.by_ufrag.get(ufrag).cloned(),
+            Some(ufrag) => {
+                let mut route = r.by_ufrag.get(ufrag).cloned()?;
+                route.seen = r
+                    .by_addr
+                    .get(&source)
+                    .filter(|b| b.session == route.session)
+                    .and_then(|b| b.seen.clone());
+                Some(route)
+            }
             None => r.by_addr.get(&source).cloned(),
         }
     }
@@ -217,6 +304,7 @@ impl Demux {
             source,
             at,
             data: data.to_vec(),
+            seen: route.seen,
         };
         match route.show.try_send(p) {
             Ok(()) => true,
@@ -249,7 +337,7 @@ pub fn spawn_reader(
     let handle = std::thread::Builder::new()
         .name("udp-rx".into())
         .spawn(move || {
-            crate::media::clock::realtime_thread();
+            crate::media::clock::set_thread_role(crate::media::clock::Role::UdpRx);
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_io()
                 .build()
@@ -345,10 +433,10 @@ mod tests {
         assert!(!d.deliver(a, &[0x80, 0, 0, 0], now));
         assert_eq!(d.bound(1), 0);
         // Once session 1's Rtc has authenticated a check from `a`, media from `a` is session 1's.
-        d.bind(a, 1, tx1.clone());
+        d.bind(a, 1, tx1.clone(), Instant::now());
         assert!(d.deliver(a, &[0x80, 0, 0, 0], now));
         assert_eq!(rx1.len(), 2);
-        d.bind(b, 2, tx2.clone());
+        d.bind(b, 2, tx2.clone(), Instant::now());
         assert!(d.deliver(b, &[0x80, 0, 0, 0], now));
         assert_eq!(rx2.len(), 1);
         d.remove(1);
@@ -368,7 +456,7 @@ mod tests {
         d.add("u1".into(), 1, tx1.clone());
         d.add("u2".into(), 2, tx2);
         let alice: SocketAddr = "198.51.100.1:5000".parse().unwrap();
-        d.bind(alice, 1, tx1);
+        d.bind(alice, 1, tx1, Instant::now());
         let now = Instant::now();
         // A member sprays checks naming its own ufrag with Alice's source address.
         for _ in 0..10 {
@@ -384,6 +472,76 @@ mod tests {
         assert_eq!(d.bound(2), 0);
     }
 
+    /// What the media thread does when session `who`'s `Rtc` accepts a datagram it was handed.
+    fn accept(d: &Demux, rx: &crossbeam_channel::Receiver<Packet>) {
+        while let Ok(p) = rx.try_recv() {
+            if let Some(seen) = &p.seen {
+                d.mark_seen(seen, p.at);
+            }
+        }
+    }
+
+    #[test]
+    fn live_session_keeps_its_address() {
+        let d = Demux::default();
+        let (tx1, rx1) = crossbeam_channel::bounded(64);
+        let (tx2, rx2) = crossbeam_channel::bounded(64);
+        d.add("u1".into(), 1, tx1.clone());
+        d.add("u2".into(), 2, tx2.clone());
+        let a: SocketAddr = "198.51.100.1:5000".parse().unwrap();
+        let t0 = Instant::now();
+        assert!(d.bind(a, 1, tx1.clone(), t0));
+        d.set_connected(1, true);
+        // Session 1 keeps hearing from `a` (media and its own consent checks).
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(d.deliver(a, &[0x80, 0, 0, 0], t1));
+        assert!(d.deliver(a, &stun("u1:x"), t1));
+        accept(&d, &rx1);
+        // An authenticated check for session 2 from `a` (a replayed check, a NAT mapping race)
+        // within ADDR_HOLD of session 1's last accepted datagram: refused.
+        let t2 = t1 + ADDR_HOLD - Duration::from_millis(5);
+        assert!(!d.bind(a, 2, tx2.clone(), t2));
+        assert!(d.deliver(a, &[0x80, 0, 0, 0], t2));
+        assert_eq!(rx1.len(), 1, "media from `a` still reaches session 1");
+        assert_eq!(rx2.len(), 0);
+        assert_eq!((d.bound(1), d.bound(2)), (1, 0));
+        // Session 1 went quiet for ADDR_HOLD: the address moves (the client really did move).
+        let t3 = t1 + ADDR_HOLD + Duration::from_millis(5);
+        assert!(d.bind(a, 2, tx2, t3));
+        assert!(d.deliver(a, &[0x80, 0, 0, 0], t3));
+        assert_eq!(rx2.len(), 1);
+        assert_eq!((d.bound(1), d.bound(2)), (0, 1));
+    }
+
+    #[test]
+    fn unconnected_or_stamped_only_by_others_does_not_hold() {
+        let d = Demux::default();
+        let (tx1, rx1) = crossbeam_channel::bounded(64);
+        let (tx2, rx2) = crossbeam_channel::bounded(64);
+        d.add("u1".into(), 1, tx1.clone());
+        d.add("u2".into(), 2, tx2.clone());
+        let a: SocketAddr = "198.51.100.1:5000".parse().unwrap();
+        let t0 = Instant::now();
+        // Bound and fresh, but the Rtc never connected: the newer check wins.
+        assert!(d.bind(a, 1, tx1.clone(), t0));
+        assert!(d.deliver(a, &[0x80, 0, 0, 0], t0));
+        accept(&d, &rx1);
+        assert!(d.bind(a, 2, tx2.clone(), t0 + Duration::from_secs(1)));
+        assert_eq!(d.bound(1), 0);
+        // A STUN check naming session 2's ufrag from an address bound to session 1 carries no
+        // stamp: session 2's checks cannot refresh session 1's hold, nor session 1's its own
+        // from someone else's binding.
+        let b: SocketAddr = "198.51.100.2:5000".parse().unwrap();
+        assert!(d.bind(b, 1, tx1.clone(), t0));
+        d.set_connected(1, true);
+        assert!(d.deliver(b, &stun("u2:x"), t0));
+        let p = rx2.try_recv().unwrap();
+        assert!(p.seen.is_none());
+        // Disconnected again: the hold ends at once.
+        d.set_connected(1, false);
+        assert!(d.bind(b, 2, tx2, t0 + Duration::from_secs(2)));
+    }
+
     #[test]
     fn bound_addresses_are_capped_per_session() {
         let d = Demux::default();
@@ -391,7 +549,7 @@ mod tests {
         d.add("u1".into(), 1, tx.clone());
         let addr = |i: u16| SocketAddr::from(([198, 51, 100, 9], 6000 + i));
         for i in 0..20 {
-            d.bind(addr(i), 1, tx.clone());
+            d.bind(addr(i), 1, tx.clone(), Instant::now());
             assert!(d.bound(1) <= MAX_ADDRS_PER_SESSION);
         }
         assert_eq!(d.bound(1), MAX_ADDRS_PER_SESSION);
@@ -407,7 +565,7 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::bounded(1);
         d.add("u1".into(), 1, tx.clone());
         let a: SocketAddr = "198.51.100.1:5000".parse().unwrap();
-        d.bind(a, 1, tx);
+        d.bind(a, 1, tx, Instant::now());
         let now = Instant::now();
         assert!(d.deliver(a, &[0x80, 0, 0, 0], now));
         for _ in 0..100 {

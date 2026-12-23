@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { AllocatorApi } from "../../src/alloc/allocator";
 import { runCron } from "../../src/alloc/cron";
 import { CapacityPlacer } from "../../src/alloc/placer";
+import { turnSecret } from "../../src/alloc/nodes";
 import { defaultDeps, limiterFrom } from "../../src/index";
 import { ADMIN, call, createLink, JSON_HDR, seedShow, testDeps, type TestDeps } from "../helpers";
 import { allNodes, boot, harness, livePlacement, nodeRow, nodeUrl, REGION, report, resetCapacity, seedNode, seedShowRow, type Harness } from "./harness";
@@ -38,9 +39,12 @@ describe("nodes", () => {
     const a = await launched(h);
     const res = await req(deps, "POST", "/internal/nodes/bootstrap", { code: a.code });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { node_id: string; secret: string };
+    const body = (await res.json()) as { node_id: string; secret: string; turn_secret: string };
     expect(body.node_id).toBe(a.node);
     expect(body.secret.length).toBeGreaterThanOrEqual(43);
+    // The node's coturn shared secret comes with it (and is not the node secret).
+    expect(body.turn_secret).toBe(await turnSecret(env.NODE_SECRET_KEY, a.node));
+    expect(body.turn_secret).not.toBe(body.secret);
     // Single use.
     expect((await req(deps, "POST", "/internal/nodes/bootstrap", { code: a.code })).status).toBe(401);
     // A Worker without NODE_SECRET_KEY refuses (500) without burning the code.

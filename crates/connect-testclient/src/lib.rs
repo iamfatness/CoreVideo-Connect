@@ -47,6 +47,8 @@ use tokio::sync::mpsc as tmpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+pub mod load;
+
 /// Sample rate of everything.
 pub const RATE: u32 = 48_000;
 /// One 10 ms frame.

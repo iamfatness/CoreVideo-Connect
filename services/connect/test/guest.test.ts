@@ -28,8 +28,9 @@ describe("guest join", () => {
     const res = await post(deps, "/api/guest", { code: link.code, name: "  Camera 3 " });
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    const body = (await res.json()) as { node: string; token: string };
+    const body = (await res.json()) as { node: string; token: string; ice: unknown[] };
     expect(body.node).toBe("wss://node.test");
+    expect(body.ice).toEqual([]);
 
     const jwks = await connectJwks(deps);
     const r = await verifyJoinToken(body.token, jwks as never, CONNECT_ISS, deps.clock.now + 1);

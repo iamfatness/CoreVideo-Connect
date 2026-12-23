@@ -13,6 +13,7 @@
 //! while keyed, a dead `Rtc`, media never connected) and `Talking` (at most every 100 ms, only on
 //! change).
 
+pub mod clock;
 pub mod codec;
 pub mod jitter;
 pub mod rtc;
@@ -33,7 +34,7 @@ use crossbeam_channel::{Receiver, Sender, select};
 use rayon::prelude::*;
 use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
-use str0m::{Event, Input, Output, Rtc};
+use str0m::{Event, IceConnectionState, Input, Output, Rtc};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -50,10 +51,10 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(20);
 pub const TALKING_EVERY: Duration = Duration::from_millis(100);
 /// Messages queued per client before it counts as stuck and is dropped.
 pub const OUT_QUEUE: usize = 256;
-/// Wake this long before a tick, then sleep precisely to it.
+/// Wake this long before a tick, then sleep precisely to it. The last part of the precise sleep
+/// is spun ([`clock::Sleeper`]: only the margin the OS has recently been late by; spike: lateness
+/// reflects scheduling, not timer slop).
 const GUARD: Duration = Duration::from_millis(2);
-/// The last part of the precise sleep is spun (spike: lateness reflects scheduling, not timer slop).
-const SPIN_US: u64 = 300;
 /// Behind by more than this (a stalled host), the schedule restarts instead of bursting ticks.
 const RESYNC: Duration = Duration::from_millis(50);
 /// Parallel encode below this many sessions costs more than it saves.
@@ -142,52 +143,6 @@ pub enum Cmd {
     Stop,
 }
 
-/// Process-wide timing setup (Windows: 1 ms timer resolution). Real-time thread priority is per thread.
-pub(crate) mod clock {
-    use std::time::{Duration, Instant};
-
-    #[cfg(windows)]
-    pub fn hires_process() {
-        // SAFETY: plain Win32 call with a constant argument.
-        unsafe {
-            windows_sys::Win32::Media::timeBeginPeriod(1);
-        }
-    }
-    #[cfg(not(windows))]
-    pub fn hires_process() {}
-
-    /// Windows: time-critical priority for the calling thread. Elsewhere the default scheduler
-    /// (Linux nodes run the mixer with nothing else competing).
-    #[cfg(windows)]
-    pub fn realtime_thread() {
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-        };
-        // SAFETY: the pseudo-handle of the calling thread is always valid.
-        unsafe {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-        }
-    }
-    #[cfg(not(windows))]
-    pub fn realtime_thread() {}
-
-    /// Sleeps until an absolute deadline, spinning the last `spin_us`.
-    pub fn sleep_until(deadline: Instant, spin_us: u64) {
-        let now = Instant::now();
-        if deadline <= now {
-            return;
-        }
-        let left = deadline - now;
-        let spin = Duration::from_micros(spin_us);
-        if left > spin {
-            std::thread::sleep(left - spin);
-        }
-        while Instant::now() < deadline {
-            std::hint::spin_loop();
-        }
-    }
-}
-
 /// Test-only fault injection. Costs one relaxed atomic load per tick when unused.
 #[doc(hidden)]
 pub mod test_hooks {
@@ -219,13 +174,15 @@ pub mod test_hooks {
     }
 }
 
-/// The pool every show's parallel encodes run on, at real-time priority.
+/// The pool every show's parallel encodes run on: one worker per core but one
+/// ([`clock::encode_threads`]), scheduled below the media threads ([`clock::Role::Encode`]).
 fn encode_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
+            .num_threads(clock::encode_threads())
             .thread_name(|i| format!("opus-enc-{i}"))
-            .start_handler(|_| clock::realtime_thread())
+            .start_handler(|_| clock::set_thread_role(clock::Role::Encode))
             .build()
             .expect("encode pool")
     })
@@ -351,7 +308,8 @@ fn not_permitted(what: &str) -> ServerMsg {
 
 impl Show {
     fn run(mut self) {
-        clock::realtime_thread();
+        clock::set_thread_role(clock::Role::Media);
+        let mut sleeper = clock::Sleeper::default();
         tracing::info!(show = %self.show, "media thread up");
         let mut next_tick = Instant::now() + TICK;
         'ticks: loop {
@@ -385,7 +343,7 @@ impl Show {
                     break 'ticks;
                 }
             }
-            clock::sleep_until(next_tick, SPIN_US);
+            sleeper.sleep_until(next_tick);
             // Everything that arrived before the deadline makes this tick.
             for _ in 0..CMD_BATCH {
                 match self.cmd_rx.try_recv() {
@@ -463,13 +421,16 @@ impl Show {
         if !s.rtc.accepts(&input) {
             return;
         }
+        if let Some(seen) = &p.seen {
+            self.env.demux.mark_seen(seen, p.at);
+        }
         if let Err(e) = s.rtc.handle_input(input) {
             tracing::debug!(session = s.id, "rtc input: {e}");
         }
         if rtc::is_stun(&p.data) {
             self.env
                 .demux
-                .bind(p.source, p.session, self.pkt_tx.clone());
+                .bind(p.source, p.session, self.pkt_tx.clone(), p.at);
         }
         self.drain(i, p.at);
     }
@@ -493,6 +454,7 @@ impl Show {
                     Event::Connected => {
                         s.connected = true;
                         s.connected_at = Some(now);
+                        self.env.demux.set_connected(s.id, true);
                         tracing::info!(session = s.id, "media connected");
                     }
                     Event::MediaAdded(m) if m.kind == MediaKind::Audio => {
@@ -510,6 +472,9 @@ impl Show {
                     }
                     Event::IceConnectionStateChange(st) => {
                         tracing::debug!(session = s.id, "ice {st:?}");
+                        if st == IceConnectionState::Disconnected {
+                            self.env.demux.set_connected(s.id, false);
+                        }
                     }
                     _ => {}
                 },
@@ -996,9 +961,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sleep_until_is_not_early() {
-        let d = Instant::now() + Duration::from_millis(3);
-        clock::sleep_until(d, SPIN_US);
-        assert!(Instant::now() >= d);
+    fn tick_guard_leaves_room_for_the_spin() {
+        assert!(GUARD > clock::SPIN_MAX);
     }
 }

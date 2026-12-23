@@ -1,0 +1,7 @@
+[Unit]
+Description=CoreVideo Connect: hand Caddy's certificate to coturn
+After=corevideo-connect-turn.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/corevideo-connect/turn-certs.sh

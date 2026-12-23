@@ -1,0 +1,15 @@
+# Bootstrap (first boot) and per-boot runtime files: infra/node/boot.sh.
+[Unit]
+Description=CoreVideo Connect node boot (bootstrap, addresses, runtime config)
+Wants=network-online.target
+After=network-online.target
+Before=corevideo-connect-server.service corevideo-connect-caddy.service corevideo-connect-turn.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/corevideo-connect/boot.sh
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

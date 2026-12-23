@@ -792,6 +792,45 @@ async fn report_counts_sessions_per_show() {
     }
 }
 
+async fn get_stats(s: &Server, secret: Option<&str>) -> (u16, serde_json::Value) {
+    let mut req = reqwest::Client::new().get(format!("http://{}/internal/stats", s.ws()));
+    if let Some(secret) = secret {
+        req = req.header("authorization", format!("Bearer {secret}"));
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status().as_u16();
+    let body = res.text().await.unwrap();
+    (
+        status,
+        serde_json::from_str(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stats_need_the_node_secret_and_count_ticks() {
+    // Served with a node secret even without a node id (the local load-test node).
+    let s = server().await;
+    for secret in [None, Some("wrong"), Some("")] {
+        assert_eq!(get_stats(&s, secret).await.0, 401, "{secret:?}");
+    }
+    let _a = join(s.ws(), ALICE).await;
+    let (status, first) = get_stats(&s, Some(NODE_SECRET)).await;
+    assert_eq!(status, 200);
+    assert_eq!(first["sessions"], 1, "{first}");
+    assert_eq!(first["shows"], serde_json::json!({ SHOW: 1 }), "{first}");
+    assert!(first["overruns"].is_u64(), "{first}");
+    assert!(
+        ["realtime", "default"].contains(&first["rt"].as_str().unwrap()),
+        "{first}"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_, later) = get_stats(&s, Some(NODE_SECRET)).await;
+    assert!(
+        later["ticks"].as_u64().unwrap() >= first["ticks"].as_u64().unwrap() + 10,
+        "{first} -> {later}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn healthz_ok() {
     let s = server().await;

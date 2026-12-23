@@ -1,0 +1,11 @@
+# Renewals (Caddy renews about 30 days before expiry) and a first certificate that arrived after
+# coturn started.
+[Unit]
+Description=CoreVideo Connect: check coturn's certificate every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
