@@ -1,0 +1,341 @@
+//! Server jitter buffer, one per transmitting session (Task 1 spike, decision 1).
+//!
+//! Packets are ordered by RTP sequence number (16-bit, wrap-safe). The extra delay (`target`) starts
+//! at 0 frames: a packet is consumed at the first tick after it arrives. Each underrun (nothing to
+//! play while a stream is playing) adds one frame, up to [`MAX_EXTRA`] (30 ms); after
+//! [`DRAIN_TICKS`] (0.5 s) without an underrun it drains back one frame, dropping one standing frame
+//! so the latency really comes down. Per tick: the next packet present is played; missing but the
+//! one after present, the lost frame is rebuilt from that packet's in-band FEC; otherwise packet
+//! loss concealment. A standing depth above `target + 2` is cut back to `target` by dropping the
+//! oldest frames, so a burst never builds lasting delay.
+//!
+//! The buffer never decodes; [`JitterBuffer::tick`] says what to decode. It allocates nothing once
+//! warm: payloads are the `Arc`s str0m hands over, kept in a fixed ring.
+
+use std::sync::Arc;
+
+/// Most extra delay, frames (30 ms).
+pub const MAX_EXTRA: usize = 3;
+/// Ticks without an underrun before the extra delay drains back one frame (0.5 s).
+pub const DRAIN_TICKS: u32 = 50;
+/// Ticks of concealment after a stream stops before the buffer forgets it and goes idle (100 ms).
+pub const IDLE_AFTER_TICKS: u32 = 10;
+/// Ring size. Sequence numbers further ahead than this of the play point are refused.
+const SLOTS: usize = 64;
+
+/// What to decode this tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Play {
+    /// Decode this packet.
+    Packet(Arc<[u8]>),
+    /// The due packet is lost: decode this (the next) packet's in-band FEC for it.
+    Fec(Arc<[u8]>),
+    /// Conceal one frame (Opus PLC).
+    Plc,
+    /// No stream: nothing to decode, the input is silent.
+    Silence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// No stream. The first packet to arrive anchors the next one; packets within half a ring of
+    /// the anchor join it.
+    Idle { anchor: Option<u16> },
+    /// Playing; `next` is the sequence number due at the next tick.
+    Playing { next: u16 },
+    /// Underrun: waiting for `1 + target` frames, concealing meanwhile. Packets up to `last` are late.
+    Rebuffering { last: u16, ticks: u32 },
+}
+
+/// `a` comes after `b` in 16-bit sequence space.
+fn after(a: u16, b: u16) -> bool {
+    (a.wrapping_sub(b) as i16) > 0
+}
+
+pub struct JitterBuffer {
+    ring: [Option<(u16, Arc<[u8]>)>; SLOTS],
+    len: usize,
+    state: State,
+    target: usize,
+    since_underrun: u32,
+    underruns: u64,
+    dropped: u64,
+}
+
+impl Default for JitterBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JitterBuffer {
+    pub fn new() -> Self {
+        JitterBuffer {
+            ring: std::array::from_fn(|_| None),
+            len: 0,
+            state: State::Idle { anchor: None },
+            target: 0,
+            since_underrun: 0,
+            underruns: 0,
+            dropped: 0,
+        }
+    }
+
+    fn slot(seq: u16) -> usize {
+        seq as usize % SLOTS
+    }
+
+    fn has(&self, seq: u16) -> bool {
+        matches!(&self.ring[Self::slot(seq)], Some((s, _)) if *s == seq)
+    }
+
+    fn take(&mut self, seq: u16) -> Option<Arc<[u8]>> {
+        let slot = &mut self.ring[Self::slot(seq)];
+        if matches!(slot, Some((s, _)) if *s == seq) {
+            self.len -= 1;
+            slot.take().map(|(_, d)| d)
+        } else {
+            None
+        }
+    }
+
+    fn peek(&self, seq: u16) -> Option<Arc<[u8]>> {
+        match &self.ring[Self::slot(seq)] {
+            Some((s, d)) if *s == seq => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    /// Oldest buffered sequence number (relative to `from`, which is at or before every entry).
+    fn oldest_from(&self, from: u16) -> Option<u16> {
+        if self.len == 0 {
+            return None;
+        }
+        (0..SLOTS as u16)
+            .map(|d| from.wrapping_add(d))
+            .find(|&s| self.has(s))
+    }
+
+    /// Oldest buffered sequence number (entries span less than half the sequence space).
+    fn oldest(&self) -> Option<u16> {
+        let mut best: Option<u16> = None;
+        for (s, _) in self.ring.iter().flatten() {
+            if best.is_none_or(|b| after(b, *s)) {
+                best = Some(*s);
+            }
+        }
+        best
+    }
+
+    fn clear(&mut self) {
+        self.ring.fill(None);
+        self.len = 0;
+    }
+
+    /// Adds a received packet. Refused (false): an empty payload (RTP padding, never audio), a
+    /// duplicate, a packet already due or played (late), or one too far ahead of the play point.
+    pub fn push(&mut self, seq: u16, payload: Arc<[u8]>) -> bool {
+        if payload.is_empty() {
+            return false;
+        }
+        match self.state {
+            State::Playing { next } => {
+                if after(next, seq) || seq.wrapping_sub(next) as usize >= SLOTS {
+                    return false;
+                }
+            }
+            State::Rebuffering { last, .. } => {
+                if !after(seq, last) || seq.wrapping_sub(last) as usize > SLOTS {
+                    return false;
+                }
+            }
+            State::Idle { anchor } => match anchor {
+                Some(a) if (seq.wrapping_sub(a) as i16).unsigned_abs() as usize >= SLOTS / 2 => {
+                    // Not the stream the held packets belong to (a new SSRC): it replaces them.
+                    self.clear();
+                    self.state = State::Idle { anchor: Some(seq) };
+                }
+                Some(_) => {}
+                None => self.state = State::Idle { anchor: Some(seq) },
+            },
+        }
+        let slot = &mut self.ring[Self::slot(seq)];
+        match slot {
+            Some((s, _)) if *s == seq => false,
+            Some(_) => {
+                // A stale entry a whole ring behind: replace it.
+                *slot = Some((seq, payload));
+                true
+            }
+            None => {
+                *slot = Some((seq, payload));
+                self.len += 1;
+                true
+            }
+        }
+    }
+
+    /// One 10 ms tick: what to decode for this session's input.
+    pub fn tick(&mut self) -> Play {
+        let underruns = self.underruns;
+        let play = self.step();
+        if self.underruns == underruns {
+            self.since_underrun = self.since_underrun.saturating_add(1);
+        }
+        if self.since_underrun >= DRAIN_TICKS && self.target > 0 {
+            self.target -= 1;
+            self.since_underrun = 0;
+            // Drop one standing frame so the lower target is the real delay.
+            if let State::Playing { next } = self.state
+                && self.len > self.target
+                && self.take(next).is_some()
+            {
+                self.dropped += 1;
+                self.state = State::Playing {
+                    next: next.wrapping_add(1),
+                };
+            }
+        }
+        play
+    }
+
+    fn step(&mut self) -> Play {
+        match self.state {
+            State::Idle { .. } => match self.oldest() {
+                Some(first) if self.len > self.target => {
+                    self.state = State::Playing { next: first };
+                    self.play()
+                }
+                _ => Play::Silence,
+            },
+            State::Rebuffering { last, ticks } => {
+                if self.len > self.target {
+                    let first = self
+                        .oldest_from(last.wrapping_add(1))
+                        .expect("len > 0 has an oldest entry");
+                    self.state = State::Playing { next: first };
+                    return self.play();
+                }
+                if ticks >= IDLE_AFTER_TICKS {
+                    // The stream has stopped (key up): forget it.
+                    self.state = State::Idle { anchor: None };
+                    self.clear();
+                    return Play::Silence;
+                }
+                self.state = State::Rebuffering {
+                    last,
+                    ticks: ticks + 1,
+                };
+                Play::Plc
+            }
+            State::Playing { .. } => self.play(),
+        }
+    }
+
+    fn play(&mut self) -> Play {
+        let State::Playing { mut next } = self.state else {
+            unreachable!("play() only while playing");
+        };
+        // Standing depth above target + 2: cut back to target (oldest frames go).
+        if self.len > 0 && self.len - 1 > self.target + 2 {
+            // Every held entry is within one ring ahead of `next`, so this ends within SLOTS steps.
+            for _ in 0..SLOTS {
+                if self.len <= self.target + 1 {
+                    break;
+                }
+                if self.take(next).is_some() {
+                    self.dropped += 1;
+                }
+                next = next.wrapping_add(1);
+            }
+        }
+        if self.len == 0 {
+            // Underrun: conceal, grow the delay by one frame and wait for the stream to refill.
+            self.underruns += 1;
+            self.since_underrun = 0;
+            self.target = (self.target + 1).min(MAX_EXTRA);
+            // The underrun tick is the first of IDLE_AFTER_TICKS concealed ticks.
+            self.state = State::Rebuffering {
+                last: next.wrapping_sub(1),
+                ticks: 1,
+            };
+            return Play::Plc;
+        }
+        self.state = State::Playing {
+            next: next.wrapping_add(1),
+        };
+        if let Some(d) = self.take(next) {
+            Play::Packet(d)
+        } else if let Some(d) = self.peek(next.wrapping_add(1)) {
+            Play::Fec(d)
+        } else {
+            Play::Plc
+        }
+    }
+
+    /// Current extra delay, frames.
+    pub fn extra(&self) -> usize {
+        self.target
+    }
+
+    /// Packets held.
+    pub fn depth(&self) -> usize {
+        self.len
+    }
+
+    /// Underruns so far.
+    pub fn underruns(&self) -> u64 {
+        self.underruns
+    }
+
+    /// Frames dropped to cut standing delay.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_is_wrap_safe() {
+        assert!(after(1, 0));
+        assert!(after(0, 65_535));
+        assert!(!after(65_535, 0));
+        assert!(!after(7, 7));
+        assert!(after(10, 65_530));
+    }
+
+    #[test]
+    fn idle_after_stream_stops_forgets_sequence() {
+        let mut j = JitterBuffer::new();
+        j.push(100, Arc::from(vec![1u8]));
+        assert!(matches!(j.tick(), Play::Packet(_)));
+        // Key up: concealment for a few ticks, then silence and idle.
+        let plays: Vec<Play> = (0..IDLE_AFTER_TICKS + 5).map(|_| j.tick()).collect();
+        assert!(
+            plays
+                .iter()
+                .take(IDLE_AFTER_TICKS as usize)
+                .all(|p| *p == Play::Plc)
+        );
+        assert!(
+            plays
+                .iter()
+                .skip(IDLE_AFTER_TICKS as usize)
+                .all(|p| *p == Play::Silence)
+        );
+        // A new stream with an unrelated sequence number (new SSRC) is taken.
+        assert!(j.push(40_000, Arc::from(vec![1u8])));
+    }
+
+    #[test]
+    fn far_ahead_packet_is_refused_while_playing() {
+        let mut j = JitterBuffer::new();
+        j.push(0, Arc::from(vec![1u8]));
+        j.tick();
+        assert!(!j.push(SLOTS as u16 + 1, Arc::from(vec![1u8])));
+        assert!(j.push(5, Arc::from(vec![1u8])));
+    }
+}

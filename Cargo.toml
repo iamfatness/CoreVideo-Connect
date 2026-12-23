@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/chirp", "crates/connect-auth", "crates/connect-mixer", "crates/connect-proto"]
+members = [
+    "crates/chirp",
+    "crates/connect-auth",
+    "crates/connect-mixer",
+    "crates/connect-proto",
+    "crates/connect-server",
+    "crates/connect-testclient",
+]
 
 [workspace.package]
 edition = "2024"
@@ -19,6 +26,8 @@ opus = "0.4.0"
 proptest = "1.12.0"
 criterion = "0.8.2"
 connect-proto = { path = "crates/connect-proto" }
+connect-mixer = { path = "crates/connect-mixer" }
+connect-auth = { path = "crates/connect-auth" }
 
 # connect-auth: ES256 verification only in production code; the signer lives in tests.
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "std"] }

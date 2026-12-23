@@ -18,7 +18,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - `crates/chirp/` chirp probe signal and matched-filter detector (port of ZComms `src/audio/signal.*`,
   `correlator.*`) for isolation and latency tests; CLI `chirp gen --seconds N out.wav`,
   `chirp detect [--channel N] in.wav` (one onset in seconds per line). Its tests build libopus from
-  source (`opus` dev-dependency), so CMake and a C compiler must be on PATH
+  source (`opus` dev-dependency), so CMake and a C compiler must be on PATH. `tests/reject.rs` proves steady
+  tones, click trains, clipped square waves and speech-like noise bursts are never detected (raw and
+  through Opus), which the isolation gates rely on
 - `crates/connect-mixer/` pure per-listener mix-minus mixer (no I/O): sessions, talk keys, listens,
   private calls, -1 dBFS limiter. Channel access comes only from the show config. `tests/isolation.rs`
   is the zero-tolerance gate (10,000 random shows: nobody hears a channel or call they are not
@@ -28,6 +30,36 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - `crates/connect-auth/` join-token verification for nodes: hand-parsed ES256 compact JWS (`typ: cj+jwt`,
   `aud: connect-node`, life <= 120 s, 60 s skew), Connect JWKS parse/fetch, per-node `jti` replay set.
   Mirrors the platform verifier's checks (`cvp-platform-core/services/platform/src/verify/`)
+- `crates/connect-server/` the mixer node (lib + `connect-server` binary). tokio runs `GET /ws` (one task
+  per WebSocket; first message `Hello`, any join error is `Error` then close), `GET /healthz`,
+  `POST /internal/drain|undrain`, one config poller per show (version every 2 s) and the node report
+  loop. One shared non-blocking UDP socket; its `udp-rx` thread routes STUN to sessions by ICE ufrag and
+  everything else by remote address; an address is bound to a session only after its `Rtc` accepted a
+  STUN check from it (MESSAGE-INTEGRITY verified), at most 8 per session. One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
+  carries `a=ptime:10`), jitter buffers (`media/jitter.rs`: 0-extra floor, +1 frame per underrun, -1
+  after 0.5 s, cap 3), Opus decoders/encoders and the `Mixer`, and ticks every 10 ms on absolute
+  deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads); encodes run on a rayon pool.
+  Commands go in on a crossbeam channel; everything a client is told comes back on its own bounded
+  tokio mpsc, in order. Padding-only RTP is dropped before decode. Sessions are removed (keys and
+  calls released) when the WebSocket closes, the client stops reading (a write stalls 15 s, or its
+  queue fills), a keyed session with connected media sends no audio for 3 s, or media never connects
+  within 20 s. A media-thread panic closes every session of the show (Error `Internal`) and the next
+  join starts a new thread. Join tokens must name the show's org. Config: `CONNECT_*` env vars (`ServerConfig::from_env`); plain HTTP is
+  loopback-only (TLS terminates in front). `run_for_test` starts an in-process node for e2e tests and returns a `TestNode` (addresses, `Stats`) that shuts it down on drop.
+  Its tests enable connect-auth's `insecure-test-key` in `[dev-dependencies]` only; the binary refuses
+  to start if the test key is trusted. `tests/e2e.rs` holds the release gates, run by
+  `cargo test --workspace` (about 2 minutes, one test at a time behind a lock): party-line and
+  private-call isolation through the real codec (zero tolerance: any chirp detection, or a signal above
+  -60 dBFS RMS, at a listener who must not hear fails; an allowed listener may miss at most 10%),
+  server-path latency (60 bursts, talker phase swept across the tick, p95 within
+  `tests/latency-budget.toml`; prints p50/p95, shown in CI by `--show-output`) and 5% uplink loss (90% still detected, no sample
+  outside [-1, 1]). Talkers run one at a time: `detect_onsets` merges overlapping probes
+- `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
+  the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
+  uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
+  arrival with a fixed 20 ms playout buffer, seeded uplink packet loss; `sign_test_token` signs join
+  tokens with the fixture key. Latency definition (the spike's): emit = capture time of the onset
+  sample, receive = decoded at arrival, playout buffer subtracted
 - `tests/fixtures/` test-only Connect signing key (`connect-test-key.jwk.json`, never trusted in production)
   and signed join-token vectors (`join-tokens.json`) shared by the Rust verifier and the Worker signer tests.
   Regenerate the vectors with `cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures`;
@@ -67,6 +99,12 @@ API (`POST /internal/nodes/:id/report` every 10 s; `POST /internal/drain` answer
 only with zero sessions, after which the node refuses `Hello` with `ErrorCode::Draining`, else
 `409 {sessions}`; `POST /internal/undrain`; the node secret comes from `POST /internal/nodes/bootstrap {code}`).
 Change the plan and the code together.
+
+Note: `cargo test --workspace` unifies connect-server's dev-dependency features, so connect-auth's
+feature-off test (`test_key_refused.rs`) runs only in CI's separate `cargo test -p connect-auth` step.
+
+The node binary reads its secret from `CONNECT_NODE_SECRET` in the environment; Task 11's boot script
+fills it by calling `POST /internal/nodes/bootstrap {code}` (the binary has no bootstrap client).
 
 `infra/aws/` holds the Connect-only IAM policy (`iam-policy.json`, checked by `test/alloc/aws.test.ts`) and
 the launch template and DNS notes. Further crates, `web/` (client) and `infra/node/` arrive with later plan

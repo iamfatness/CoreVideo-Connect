@@ -10,13 +10,29 @@ Zoom meeting, see [ZComms](https://github.com/iamfatness/ZComms).
 
 ## Build
 
-Install Rust stable with [rustup](https://rustup.rs) (the repo's `rust-toolchain.toml` selects it) and CMake (the
-`chirp` tests build libopus from source), then:
+Install Rust stable with [rustup](https://rustup.rs) (the repo's `rust-toolchain.toml` selects it) and CMake (`chirp`'s
+tests and `connect-server` build libopus from source, and str0m's aws-lc crypto), then:
 
 ```sh
 cargo build --workspace
 cargo test --workspace
 ```
+
+`cargo test --workspace` includes the end-to-end release gates (`crates/connect-server/tests/e2e.rs`,
+about 2 minutes): channel and private-call isolation through Opus, server-path latency against
+`tests/latency-budget.toml`, and 5% packet loss. They print what each listener detected and the
+latency p50/p95; run them alone with `cargo test -p connect-server --test e2e -- --nocapture`.
+
+Run a mixer node locally (plain WebSocket on loopback only; the JWKS and Worker URLs must be https or
+loopback):
+
+```sh
+CONNECT_PUBLIC_IP=127.0.0.1 CONNECT_WORKER_URL=http://127.0.0.1:8787 CONNECT_JWKS_URL=http://127.0.0.1:8787/.well-known/jwks.json CONNECT_NODE_SECRET=dev-secret cargo run -p connect-server
+```
+
+Optional: `CONNECT_HTTP_ADDR` (default `127.0.0.1:8080`), `CONNECT_UDP_ADDR` (default `0.0.0.0:40000`),
+`CONNECT_ISS` (default `https://connect.corevideo.io`), `CONNECT_NODE_ID` (set on capacity-managed cloud
+nodes: enables the 10 s report and `/internal/drain`).
 
 Join-token fixture vectors (`tests/fixtures/join-tokens.json`) are generated from the test-only key with
 `cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures`.

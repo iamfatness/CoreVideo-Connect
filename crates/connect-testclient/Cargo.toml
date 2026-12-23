@@ -1,0 +1,30 @@
+[package]
+name = "connect-testclient"
+version = "0.1.0"
+description = "Headless CoreVideo Connect client for end-to-end tests: WebSocket control, str0m WebRTC, Opus, chirp probe"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# Test-only crate: signs join tokens with the committed fixture key (tests/fixtures). Never a
+# dependency of a node or product build.
+
+[dependencies]
+connect-proto.workspace = true
+# The claims type only. Never `insecure-test-key` here: signing does not need the verifier to
+# trust the key; the in-process tests that do enable it in their own [dev-dependencies].
+connect-auth.workspace = true
+chirp = { path = "../chirp" }
+anyhow = "1.0.100"
+base64.workspace = true
+futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }
+opus.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
+serde_json.workspace = true
+str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = "0.28.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Threading"] }
