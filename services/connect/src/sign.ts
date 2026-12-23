@@ -29,6 +29,10 @@ export class SigningKeyError extends Error {}
 const enc = new TextEncoder();
 const ES256 = { name: "ECDSA", hash: "SHA-256" } as const;
 const KID = /^[A-Za-z0-9._-]{1,64}$/;
+// Strict canonical base64url coordinate (43 characters, zero trailing bits). Load-bearing for the
+// test-key guard below, which compares x as text: workerd imports non-canonical spellings of the same
+// x (a different last character, or padding), so without this check such a spelling would carry the
+// test key past the comparison. Pinned by sign.test.ts non_canonical_test_key_x_refused_by_the_strict_decoder.
 const coord = (v: unknown): v is string => typeof v === "string" && v.length === 43 && b64urlDecode(v)?.byteLength === 32;
 
 /**

@@ -127,7 +127,7 @@ describe("fixture vectors and the signer agree", () => {
 describe("test key guard", () => {
   const routes: [string, RequestInit][] = [
     ["/.well-known/jwks.json", {}],
-    ["/api/guest/abcdefghijklmnopqrstuvwxyz", { method: "POST", body: "{}" }],
+    ["/api/guest", { method: "POST", body: "{}" }],
     ["/api/join", { method: "POST", body: "{}" }],
     ["/internal/shows/s_Qm9vdGhTaG93SWQx/version", {}],
     ["/api/admin/shows/s_Qm9vdGhTaG93SWQx", { method: "PUT", body: "{}" }],
@@ -186,6 +186,29 @@ describe("test key guard", () => {
     await expect(loadSigningKey(jwk, "1")).rejects.toThrow(/does not (import|match)/);
   });
 
+  it("non_canonical_test_key_x_refused_by_the_strict_decoder", async () => {
+    // The guard compares x as text. x's last character carries 4 data bits and 2 zero bits, so other
+    // spellings decode to the same point; workerd imports them. Only the strict canonical decoder in
+    // loadSigningKey (coord) stops such an x from dodging the text comparison.
+    const x = FIXTURE_JWK.x!;
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const alt = x.slice(0, -1) + alphabet[alphabet.indexOf(x.at(-1)!) + 1];
+    expect(alt).not.toBe(x);
+    const imported = await crypto.subtle
+      .importKey("jwk", { kty: "EC", crv: "P-256", x: alt, y: FIXTURE_JWK.y, d: FIXTURE_JWK.d }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"])
+      .then(
+        () => true,
+        () => false,
+      );
+    expect(imported, "workerd accepts the non-canonical x; the strict decoder is load-bearing").toBe(true);
+    for (const badX of [alt, x + "="]) {
+      const jwk = JSON.stringify({ ...FIXTURE_JWK, x: badX, kid: "dodge" });
+      const res = await call(testDeps(), "/.well-known/jwks.json", {}, { CONNECT_SIGNING_JWK: jwk, ALLOW_TEST_KEY: undefined });
+      expect(res.status, badX).toBe(500);
+      await expect(loadSigningKey(jwk, "1"), badX).rejects.toThrow(/not a private P-256 JWK/);
+    }
+  });
+
   it("bad_signing_jwk_is_misconfigured_everywhere", async () => {
     for (const bad of ["", "not json", JSON.stringify({ kty: "EC", crv: "P-256" }), JSON.stringify({ ...FIXTURE_JWK, kid: undefined })]) {
       const res = await call(testDeps(), "/.well-known/jwks.json", {}, { CONNECT_SIGNING_JWK: bad });
@@ -221,6 +244,21 @@ describe("name normalization", () => {
     // 40 scalars, not 40 UTF-16 units.
     expect(normalizeGuestName("\u{1F600}".repeat(40))).toBe("\u{1F600}".repeat(40));
     expect(normalizeGuestName("\u00e9".repeat(40))).toBe("\u00e9".repeat(40));
+  });
+
+  it("invisible_only_names_rejected_or_fall_back", () => {
+    // ZWJ, variation selectors, Hangul fillers, CGJ, combining marks, other default-ignorables and
+    // spaces alone would show as a blank roster line.
+    const blanks = ["\u200d", "\ufe0f", "\u{e0100}", "\u3164", "\u115f\u1160", "\uffa0", "\u034f", "\u0301", "\u20dd", "\u200d\u3164 \ufe0f", "\u3164\u3000\u3164", "\u180b", "\u2800"];
+    for (const b of blanks) {
+      expect(normalizeGuestName(b), JSON.stringify(b)).toBeNull();
+      expect(normalizeProfileName(b), JSON.stringify(b)).toBe("");
+    }
+    // One visible scalar is enough, and the invisible ones around it are kept as typed.
+    expect(normalizeGuestName("a\u200d")).toBe("a\u200d");
+    expect(normalizeGuestName("e\u0301")).toBe("e\u0301");
+    expect(normalizeGuestName("\u2764\ufe0f")).toBe("\u2764\ufe0f");
+    expect(normalizeProfileName("\u3164Kim")).toBe("\u3164Kim");
   });
 
   it("profile_names_are_truncated_to_40_scalars", () => {

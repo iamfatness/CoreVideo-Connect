@@ -8,6 +8,7 @@
 //   member put <show> <member> <member.json>     JSON {kind, person, name, assigns}
 //   member delete <show> <member>
 //   link create <show> <member> --expires <ISO or +<n>h / +<n>d> [--max-uses 1]
+//                                                prints {id, code, url}; url is <origin>/j#<code> (fragment)
 //   link revoke <link>
 //   new-member-id                                prints a fresh mb_ id
 //

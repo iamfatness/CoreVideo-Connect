@@ -108,10 +108,17 @@ export function writeChannels(db: D1Database, show: string, version: number, cha
   ]);
 }
 
-/** Creates or replaces one member and its assigns. */
+/**
+ * Creates or replaces one member and its assigns. A member that is not (or no longer) a guest_link
+ * member has its guest links revoked in the same batch, so flipping its kind back later can never
+ * revive an old code.
+ */
 export function writeMember(db: D1Database, show: string, version: number, m: MemberConfig): Promise<boolean> {
   const assigns = JSON.stringify(m.assigns);
   return guarded(db, show, version, [
+    db
+      .prepare(`UPDATE guest_links SET revoked = 1 WHERE show_id = ?1 AND member_id = ?3 AND ?4 != 'guest_link' AND revoked = 0 AND ${GUARD}`)
+      .bind(show, version, m.id, m.kind),
     db.prepare(`DELETE FROM assigns WHERE show_id = ?1 AND member_id = ?3 AND ${GUARD}`).bind(show, version, m.id),
     db
       .prepare(

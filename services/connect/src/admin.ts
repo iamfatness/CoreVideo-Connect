@@ -89,8 +89,9 @@ export async function createLink(req: Request, rawId: string, c: Ctx): Promise<R
   // The member must exist in this show as a guest_link member, checked in the insert itself.
   const ok = await insertLink(c.env.DB, { id: linkId, code_hash: await codeHash(code), show: id, member: l.member, expires_at: l.expires_at, max_uses: l.max_uses });
   if (!ok) return fail(404, "not_found");
-  // The code travels in the URL fragment, which browsers never send to a server or in Referer.
-  const url = `${new URL(c.env.PUBLIC_ORIGIN).origin}/guest#${code}`;
+  // The code travels in the URL fragment, which browsers never send to a server or in Referer; the
+  // web client reads location.hash and posts the code in a JSON body.
+  const url = `${new URL(c.env.PUBLIC_ORIGIN).origin}/j#${code}`;
   return json(200, { id: linkId, code, url, expires_at: l.expires_at, max_uses: l.max_uses });
 }
 

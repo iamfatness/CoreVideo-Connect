@@ -159,6 +159,19 @@ describe("signed-in join", () => {
     expect(r).toMatchObject({ ok: true, claims: { name: "N".repeat(40) } });
   });
 
+  it("invisible_profile_name_falls_back_to_member", async () => {
+    const k = await platformKey();
+    const deps = testDeps({ platform: k.jwks });
+    const s = await seedShow(deps);
+    const { env } = await import("cloudflare:test");
+    await env.DB.prepare("UPDATE members SET name = ? WHERE show_id = ? AND id = ?").bind("\u3164\u200d\ufe0f", s.show, s.crew).run();
+    const token = await personToken(k, { person: s.person, org: s.org, shows: "*", now: T0 });
+    const res = await post(deps, "/api/join", { show: s.show }, bearer(token));
+    expect(res.status).toBe(200);
+    const r = await verifyJoinToken(((await res.json()) as { token: string }).token, (await connectJwks(deps)) as never, CONNECT_ISS, T0);
+    expect(r).toMatchObject({ ok: true, claims: { name: "Member" } });
+  });
+
   it("unused_admin_headers_do_not_authorize_join", async () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });

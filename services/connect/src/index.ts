@@ -1,7 +1,7 @@
 // CoreVideo Connect Worker (plan Task 8): show config in D1, guest links, and the short-lived ES256
 // join tokens mixer nodes verify. Routes:
 //   GET    /.well-known/jwks.json                     public
-//   POST   /api/guest/:code                           guest code
+//   POST   /api/guest {code, name}                    guest code (in the body: request URLs are logged)
 //   POST   /api/join                                  platform person access token
 //   GET    /internal/shows/:id/config | /version      NODE_SECRET
 //   PUT    /api/admin/shows/:id                       ADMIN_KEY (phase 0 bootstrap)
@@ -74,8 +74,8 @@ async function route(req: Request, c: Ctx): Promise<Response> {
   if (path === "/.well-known/jwks.json") {
     return m === "GET" || m === "HEAD" ? connectJwksResponse(c.key) : methodNotAllowed("GET, HEAD");
   }
-  if ((g = /^\/api\/guest\/([^/]{1,64})$/.exec(path))) {
-    return m === "POST" ? guestJoin(req, g[1]!, c) : methodNotAllowed("POST");
+  if (path === "/api/guest") {
+    return m === "POST" ? guestJoin(req, c) : methodNotAllowed("POST");
   }
   if (path === "/api/join") {
     return m === "POST" ? signedInJoin(req, c) : methodNotAllowed("POST");

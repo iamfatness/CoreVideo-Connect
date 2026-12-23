@@ -1,5 +1,6 @@
-// POST /api/guest/:code {name}: join through a guest link. No other credential: the 128-bit code is
-// the secret, compared only by its SHA-256.
+// POST /api/guest {code, name}: join through a guest link. No other credential: the 128-bit code is
+// the secret, compared only by its SHA-256. The code travels only in the JSON body, never in a URL
+// path or query, because request URLs are logged (observability); links carry it in the fragment.
 
 import { codeHash, GUEST_CODE } from "./ids";
 import { consumeLink, findLink } from "./db";
@@ -9,9 +10,12 @@ import { normalizeGuestName } from "./names";
 import { mintJoinToken } from "./sign";
 import type { Ctx } from "./index";
 
-export async function guestJoin(req: Request, rawCode: string, c: Ctx): Promise<Response> {
+export async function guestJoin(req: Request, c: Ctx): Promise<Response> {
   const body = await readJson(req, 4096);
-  if (!isObjectWith(body, ["name"])) throw new HttpError(400, "body");
+  if (!isObjectWith(body, ["code", "name"])) throw new HttpError(400, "body");
+  const rawCode = body.code;
+  if (typeof rawCode !== "string") throw new HttpError(400, "body");
+  if (rawCode.length > 64) return fail(404, "not_found");
   const name = normalizeGuestName(body.name);
   if (name === null) return fail(400, "name");
 

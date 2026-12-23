@@ -21,8 +21,17 @@ function clean(s: string): string {
 const scalars = (s: string) => [...s].length;
 
 /**
+ * At least one scalar that shows: outside Cf, Mn, Me, Zs and Default_Ignorable_Code_Point (ZWJ,
+ * variation selectors, CGJ, Hangul fillers, ...), and not U+2800 BRAILLE PATTERN BLANK. A name made
+ * only of those renders as a blank roster line.
+ */
+const VISIBLE = /[^\p{Cf}\p{Mn}\p{Me}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/u;
+const hasVisible = (s: string) => VISIBLE.test(s);
+
+/**
  * A guest's typed name: trimmed and stripped. Null (answer 400) when it is not a string, is not
- * well-formed UTF-16 (lone surrogates), or is empty or longer than 40 scalars after normalization.
+ * well-formed UTF-16 (lone surrogates), is empty or longer than 40 scalars after normalization, or
+ * has nothing visible (see VISIBLE).
  */
 export function normalizeGuestName(v: unknown): string | null {
   return normalizeLabel(v, MAX_NAME_CHARS);
@@ -33,21 +42,21 @@ export function normalizeLabel(v: unknown, max: number): string | null {
   if (typeof v !== "string" || !v.isWellFormed() || v.length > 1024) return null;
   const s = clean(v);
   const n = scalars(s);
-  return n >= 1 && n <= max ? s : null;
+  return n >= 1 && n <= max && hasVisible(s) ? s : null;
 }
 
 /**
  * A name the Worker does not control (platform profile, stored member name): never refused, only
  * repaired. Lone surrogates become U+FFFD, then the same stripping and trimming as guest names, then
- * truncation to 40 scalars (and a second trim, since a cut can land before a space). May return ""
- * when nothing printable is left; callers substitute their own fallback.
+ * truncation to 40 scalars (and a second trim, since a cut can land before a space). Returns "" when
+ * nothing visible is left; callers substitute their own fallback ("Member" for signed-in joins).
  */
 export function normalizeProfileName(v: string): string {
-  const s = clean(v.toWellFormed());
-  return [...s].slice(0, MAX_NAME_CHARS).join("").trim();
+  const s = [...clean(v.toWellFormed())].slice(0, MAX_NAME_CHARS).join("").trim();
+  return hasVisible(s) ? s : "";
 }
 
 /** Whether `s` already satisfies the verifier's name rule (the signer's last check). */
 export function isTokenName(s: unknown): s is string {
-  return typeof s === "string" && s.isWellFormed() && clean(s) === s && scalars(s) >= 1 && scalars(s) <= MAX_NAME_CHARS;
+  return typeof s === "string" && s.isWellFormed() && clean(s) === s && scalars(s) >= 1 && scalars(s) <= MAX_NAME_CHARS && hasVisible(s);
 }

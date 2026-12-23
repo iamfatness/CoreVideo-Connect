@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { ADMIN, call, createLink, memberId, NODE, orgId, post, put, seedShow, showId, testDeps } from "./helpers";
+import { ADMIN, call, createLink, memberId, NODE, orgId, personId, post, put, seedShow, showId, testDeps } from "./helpers";
 
 const version = async (show: string) =>
   (await env.DB.prepare("SELECT version FROM shows WHERE id = ?").bind(show).first<{ version: number }>())?.version;
@@ -313,6 +313,30 @@ describe("admin links", () => {
       expect([400, 404], what).toContain(res.status);
     }
     expect((await post(deps, `/api/admin/shows/${showId()}/links`, { member: s.guest, expires_at: now + 60, max_uses: 1 }, ADMIN)).status).toBe(404);
+  });
+
+  it("member_leaving_guest_link_kind_revokes_its_links", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const link = await createLink(deps, s);
+    const asPerson = { kind: "person", person: personId(), name: "Now crew", assigns: [] };
+    expect((await put(deps, `/api/admin/shows/${s.show}/members/${s.guest}`, asPerson)).status).toBe(200);
+    const row = await env.DB.prepare("SELECT revoked FROM guest_links WHERE id = ?").bind(link.id).first<{ revoked: number }>();
+    expect(row!.revoked).toBe(1);
+    // Flipping back does not revive the old code.
+    expect((await put(deps, `/api/admin/shows/${s.show}/members/${s.guest}`, member({ assigns: [] }))).status).toBe(200);
+    expect((await post(deps, "/api/guest", { code: link.code, name: "A" })).status).toBe(404);
+    // A guest_link member staying guest_link keeps its links.
+    const keep = await createLink(deps, s);
+    expect((await put(deps, `/api/admin/shows/${s.show}/members/${s.guest}`, member({ name: "Renamed", assigns: [] }))).status).toBe(200);
+    expect((await post(deps, "/api/guest", { code: keep.code, name: "A" })).status).toBe(200);
+  });
+
+  it("admin_rejects_invisible_names", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    expect((await put(deps, `/api/admin/shows/${s.show}/members/${memberId()}`, member({ name: "\u3164" }))).status).toBe(400);
+    expect((await put(deps, `/api/admin/shows/${s.show}/channels`, [{ id: 1, name: "\u200d", color: "#000000" }])).status).toBe(400);
   });
 
   it("revoke_unknown_link_404", async () => {
