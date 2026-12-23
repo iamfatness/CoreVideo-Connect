@@ -40,3 +40,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --workspace
+      # connect-auth's vector tests need the committed test key trusted (feature
+      # insecure-test-key); without it (above, and every node build) that key is refused.
+      - name: cargo clippy (connect-auth test key)
+        run: cargo clippy -p connect-auth --all-targets --features insecure-test-key -- -D warnings
+      - name: cargo test (connect-auth test key refused)
+        run: cargo test -p connect-auth
+      - name: cargo test (connect-auth vectors, test key trusted)
+        run: cargo test -p connect-auth --features insecure-test-key

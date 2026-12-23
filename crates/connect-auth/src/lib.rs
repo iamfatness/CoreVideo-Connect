@@ -21,7 +21,7 @@
 //! `tests/fixtures/join-tokens.json` (repo root) holds signed vectors shared with the Worker's
 //! signer tests, made with the test-only key `tests/fixtures/connect-test-key.jwk.json`.
 //! Regenerate them with
-//! `cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures`.
+//! `cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures`.
 
 mod jwks;
 mod jws;
@@ -33,7 +33,7 @@ use connect_proto::{MemberId, ShowId};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-pub use jwks::{FETCH_TIMEOUT, Jwks, MAX_JWKS_BYTES, MAX_KEYS, fetch_jwks};
+pub use jwks::{FETCH_TIMEOUT, Jwks, MAX_JWKS_BYTES, MAX_KEYS, TEST_KEY_X, TEST_KEY_Y, fetch_jwks};
 pub use jws::MAX_JWS_LEN;
 
 /// Production issuer of join tokens.

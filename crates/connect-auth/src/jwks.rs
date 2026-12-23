@@ -6,6 +6,11 @@
 //! are `ES256` and `sig`. Other entries are only rejected when looked up, so one bad entry in a
 //! rotation does not take the whole set down. A set holding any private key (`d`) is refused
 //! outright: it means the signing key has been published.
+//!
+//! The committed test key (`tests/fixtures/connect-test-key.jwk.json`, public point
+//! [`TEST_KEY_X`], [`TEST_KEY_Y`]) is refused whatever its `kid`, unless the crate is built with
+//! the `insecure-test-key` feature, which only test builds enable. Its private half is public, so
+//! a node that trusted it would admit anyone.
 
 use std::time::Duration;
 
@@ -21,6 +26,20 @@ pub const MAX_KEYS: usize = 32;
 pub const MAX_JWKS_BYTES: usize = 64 * 1024;
 /// Whole-request timeout for `fetch_jwks`.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `x` of the committed test key (kid `connect-test-1`). Never trusted without `insecure-test-key`.
+pub const TEST_KEY_X: &str = "ua5yCrP6PglOVRFHaZHG_tmk_kfWfv-bhWS3EgzYOo0";
+/// `y` of the committed test key.
+pub const TEST_KEY_Y: &str = "C_IO01P6gnmvFoacIetMgRKiDl4mdHhR0CHY_3lKHWg";
+
+/// Whether `(x, y)` is the committed test key and test keys are not allowed in this build.
+fn is_refused_test_key(x: &[u8], y: &[u8]) -> bool {
+    if cfg!(feature = "insecure-test-key") {
+        return false;
+    }
+    b64url_decode(TEST_KEY_X).is_some_and(|tx| tx == x)
+        && b64url_decode(TEST_KEY_Y).is_some_and(|ty| ty == y)
+}
 
 #[derive(Clone, Debug)]
 struct Entry {
@@ -56,6 +75,9 @@ fn usable_key(o: &serde_json::Map<String, Value>) -> Option<VerifyingKey> {
     }
     let x = coordinate(o.get("x"))?;
     let y = coordinate(o.get("y"))?;
+    if is_refused_test_key(&x, &y) {
+        return None;
+    }
     let mut sec1 = Vec::with_capacity(65);
     sec1.push(0x04);
     sec1.extend_from_slice(&x);
@@ -104,6 +126,13 @@ impl Jwks {
         }
     }
 
+    /// How many entries are usable ES256 keys. A JWKS refresh must keep the old set (not call
+    /// [`crate::Verifier::set_jwks`]) when the new one has none: an empty or all-bad answer from
+    /// the issuer would otherwise refuse every join.
+    pub fn usable_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.key.is_some()).count()
+    }
+
     /// Every `kid` in the set, usable or not (for logs).
     pub fn kids(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|e| e.kid.as_str())
@@ -138,6 +167,8 @@ pub async fn fetch_jwks(url: &str) -> Result<Jwks, AuthError> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(FETCH_TIMEOUT)
         .https_only(url.scheme() == "https")
+        // Straight to the issuer: no HTTP(S)_PROXY from the environment in the trust path.
+        .no_proxy()
         .build()
         .map_err(|_| AuthError::JwksUnavailable)?;
     let mut res = client
@@ -169,8 +200,9 @@ pub async fn fetch_jwks(url: &str) -> Result<Jwks, AuthError> {
 mod tests {
     use super::*;
 
-    const X: &str = "ua5yCrP6PglOVRFHaZHG_tmk_kfWfv-bhWS3EgzYOo0";
-    const Y: &str = "C_IO01P6gnmvFoacIetMgRKiDl4mdHhR0CHY_3lKHWg";
+    // The P-256 base point G: a valid public key that is not the test key.
+    const X: &str = "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY";
+    const Y: &str = "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU";
 
     fn jwks(keys: &str) -> Result<Jwks, AuthError> {
         Jwks::from_json(format!(r#"{{"keys":[{keys}]}}"#).as_bytes())
@@ -209,9 +241,9 @@ mod tests {
             key("").replace("P-256", "P-384"),
             key("").replace(X, &X[..42]),
             // Off the curve: y changed.
-            key("").replace(Y, "C_IO01P6gnmvFoacIetMgRKiDl4mdHhR0CHY_3lKHWk"),
+            key("").replace(Y, "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfY"),
             // Non-canonical coordinate (trailing bits set).
-            key("").replace(X, "ua5yCrP6PglOVRFHaZHG_tmk_kfWfv-bhWS3EgzYOo1"),
+            key("").replace(X, "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZ"),
             // Identity / zero point.
             key("")
                 .replace(X, &"A".repeat(43))
@@ -284,5 +316,45 @@ mod tests {
         assert!(allowed_url("https://a:b@connect.corevideo.io/jwks.json").is_none());
         assert!(allowed_url("file:///etc/passwd").is_none());
         assert!(allowed_url("jwks.json").is_none());
+    }
+
+    #[test]
+    fn usable_count_counts_only_usable_keys() {
+        assert_eq!(jwks(&key("")).unwrap().usable_count(), 1);
+        assert_eq!(
+            Jwks::from_json(br#"{"keys":[]}"#).unwrap().usable_count(),
+            0
+        );
+        let bad = key("").replace("P-256", "P-384");
+        assert_eq!(jwks(&bad).unwrap().usable_count(), 0);
+        let two = format!("{},{}", key(""), bad.replace("k1", "k2"));
+        assert_eq!(jwks(&two).unwrap().usable_count(), 1);
+    }
+
+    fn test_key_jwks(kid: &str) -> Jwks {
+        let k = format!(
+            r#"{{"kty":"EC","crv":"P-256","x":"{TEST_KEY_X}","y":"{TEST_KEY_Y}","kid":"{kid}"}}"#
+        );
+        jwks(&k).unwrap()
+    }
+
+    #[cfg(not(feature = "insecure-test-key"))]
+    #[test]
+    fn test_key_is_refused_under_any_kid() {
+        for kid in ["connect-test-1", "prod-2027-01"] {
+            let j = test_key_jwks(kid);
+            assert_eq!(j.key(kid).err(), Some(AuthError::UnknownKid), "{kid}");
+            assert_eq!(j.usable_count(), 0);
+        }
+    }
+
+    #[cfg(feature = "insecure-test-key")]
+    #[test]
+    fn test_key_is_allowed_with_the_feature() {
+        assert!(
+            test_key_jwks("connect-test-1")
+                .key("connect-test-1")
+                .is_ok()
+        );
     }
 }

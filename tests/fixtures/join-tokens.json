@@ -1,5 +1,5 @@
 {
-  "about": "CoreVideo Connect join-token vectors (test key only, never trusted in production). Each vector: verify `token` at `now_s` against `jwks` with issuer `iss`; `expect` is \"ok\" or the exact connect-auth AuthError variant name. Ok vectors decode to `ok_claims`, except name_40_multibyte whose name is 40 x U+00E9. Stateful rules the vectors cannot show: an accepted jti is refused as Replayed until exp + skew_s. Regenerate: cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures",
+  "about": "CoreVideo Connect join-token vectors (test key only, never trusted in production). Each vector: verify `token` at `now_s` against `jwks` with issuer `iss`; `expect` is \"ok\" or the exact connect-auth AuthError variant name. Ok vectors decode to `ok_claims`, except name_40_multibyte whose name is 40 x U+00E9. Stateful rules the vectors cannot show: an accepted jti is refused as Replayed until exp + skew_s. Regenerate: cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures",
   "aud": "connect-node",
   "iss": "https://connect.corevideo.io",
   "jwks": {

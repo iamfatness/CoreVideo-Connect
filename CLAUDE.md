@@ -24,8 +24,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   Mirrors the platform verifier's checks (`cvp-platform-core/services/platform/src/verify/`)
 - `tests/fixtures/` test-only Connect signing key (`connect-test-key.jwk.json`, never trusted in production)
   and signed join-token vectors (`join-tokens.json`) shared by the Rust verifier and the Worker signer tests.
-  Regenerate the vectors with `cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures`;
-  `fixtures_are_current` fails when the file is stale
+  Regenerate the vectors with `cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures`;
+  `fixtures_are_current` fails when the file is stale. That key is refused (whatever its kid) unless the
+  `insecure-test-key` feature is on; only tests enable it (`cargo test -p connect-auth --features insecure-test-key`,
+  a separate CI step), never a node build
 - `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
 
 The plan's "Shared interfaces" section is the contract between crates and services: the

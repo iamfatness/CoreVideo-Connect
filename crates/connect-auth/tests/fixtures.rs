@@ -5,7 +5,7 @@
 //! a vector:
 //!
 //! ```sh
-//! cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures
+//! cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures
 //! ```
 //!
 //! `fixtures_are_current` fails whenever the committed file differs from what this builds.
@@ -807,7 +807,7 @@ pub fn build_vectors() -> Value {
 
     let jwks: Value = serde_json::from_str(&fixture_jwks_json()).unwrap();
     json!({
-        "about": "CoreVideo Connect join-token vectors (test key only, never trusted in production). Each vector: verify `token` at `now_s` against `jwks` with issuer `iss`; `expect` is \"ok\" or the exact connect-auth AuthError variant name. Ok vectors decode to `ok_claims`, except name_40_multibyte whose name is 40 x U+00E9. Stateful rules the vectors cannot show: an accepted jti is refused as Replayed until exp + skew_s. Regenerate: cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures",
+        "about": "CoreVideo Connect join-token vectors (test key only, never trusted in production). Each vector: verify `token` at `now_s` against `jwks` with issuer `iss`; `expect` is \"ok\" or the exact connect-auth AuthError variant name. Ok vectors decode to `ok_claims`, except name_40_multibyte whose name is 40 x U+00E9. Stateful rules the vectors cannot show: an accepted jti is refused as Replayed until exp + skew_s. Regenerate: cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures",
         "iss": ISS,
         "aud": AUD,
         "typ": TYP,
@@ -823,6 +823,13 @@ pub fn build_vectors() -> Value {
 }
 
 #[test]
+fn refused_test_point_is_the_fixture_key() {
+    let jwk = fixture_private_jwk();
+    assert_eq!(jwk["x"], connect_auth::TEST_KEY_X);
+    assert_eq!(jwk["y"], connect_auth::TEST_KEY_Y);
+}
+
+#[test]
 fn fixtures_are_current() {
     let built = build_vectors();
     let text = std::fs::read_to_string(vectors_path()).expect(
@@ -831,7 +838,7 @@ fn fixtures_are_current() {
     let committed: Value = serde_json::from_str(&text).expect("join-tokens.json is JSON");
     assert!(
         committed == built,
-        "tests/fixtures/join-tokens.json is stale: cargo test -p connect-auth --test fixtures -- --ignored regenerate_fixtures"
+        "tests/fixtures/join-tokens.json is stale: cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures"
     );
 }
 
