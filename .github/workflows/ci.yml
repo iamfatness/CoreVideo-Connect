@@ -38,8 +38,10 @@ jobs:
         run: cargo fmt --all --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # --show-output: the e2e gates (connect-server tests/e2e.rs) print per-listener detections and
+      # the latency p50/p95 even when they pass.
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace -- --show-output
       # Reports one 10 ms tick for 100 sessions, 32 channels, 10 talkers (budget: under 1 ms).
       - name: mixer bench
         run: cargo bench -p connect-mixer --bench mix -- --warm-up-time 1 --measurement-time 3

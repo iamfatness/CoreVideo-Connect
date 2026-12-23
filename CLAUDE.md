@@ -52,7 +52,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   private-call isolation through the real codec (zero tolerance: any chirp detection, or a signal above
   -60 dBFS RMS, at a listener who must not hear fails; an allowed listener may miss at most 10%),
   server-path latency (60 bursts, talker phase swept across the tick, p95 within
-  `tests/latency-budget.toml`; prints p50/p95) and 5% uplink loss (90% still detected, no sample
+  `tests/latency-budget.toml`; prints p50/p95, shown in CI by `--show-output`) and 5% uplink loss (90% still detected, no sample
   outside [-1, 1]). Talkers run one at a time: `detect_onsets` merges overlapping probes
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
