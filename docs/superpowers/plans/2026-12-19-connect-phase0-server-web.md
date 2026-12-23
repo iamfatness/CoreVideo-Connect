@@ -433,10 +433,12 @@ Design the tests pin:
   `Welcome`. Any error closes the socket after the `Error` message.
 - **Opus:** decoder per transmitting session (skip decode when `!is_transmitting`, keep the jitter
   buffer flowing); encoder per listener: stereo, 64 kbit/s, 10 ms, complexity 5, FEC on, DTX off.
-- **Jitter buffer** (`media/jitter.rs`): ordered by RTP sequence (u16 wrap-safe). Target depth
-  `clamp(ceil(p95 inter-arrival jitter over the last 2 s / 10 ms) + 1, 1, 3)` frames (values confirmed
-  by Task 1). Per tick: next seq present → decode it; missing but next+1 present → FEC decode from
-  next+1; else PLC. Depth above target + 2 → drop oldest down to target.
+- **Jitter buffer** (`media/jitter.rs`, algorithm from the Task 1 spike, decision 1): ordered by RTP
+  sequence (u16 wrap-safe). Extra delay starts at **0 frames** (a packet is consumed at the first tick
+  after it arrives); each underrun adds 1 frame; after 0.5 s with no underrun it drains back 1 frame;
+  capped at 3 frames (30 ms). Per tick: next seq present → decode it; missing but next+1 present → FEC
+  decode from next+1; else PLC. Depth above target + 2 → drop oldest down to target. The Task 7 gate
+  (`server_path_p95_ms = 44`) assumes this 0-extra floor; a fixed 10 ms floor would need 53.
 - **Liveness (Review Focus 1):** WebSocket closed, or no RTP from a transmitting session for 3 s →
   `remove_session` (keys released, calls ended), `Roster` updated.
 - **Roster** sent to all sessions on join/leave; `Talking` at most every 100 ms and only on change.
@@ -444,7 +446,8 @@ Design the tests pin:
 - [ ] **Step 1: Failing jitter tests:** `in_order_stream_plays_every_frame`;
   `reordered_pair_plays_in_order`; `single_loss_uses_fec_from_next`; `burst_loss_of_5_uses_plc_no_panic`;
   `sequence_wraps_at_65535`; `depth_never_exceeds_target_plus_2_under_bursty_arrival` (synthetic trace:
-  30 frames arrive at once after 300 ms silence); `target_rises_with_jitter_and_falls_back`.
+  30 frames arrive at once after 300 ms silence); `steady_arrival_plays_at_first_tick_with_zero_extra`;
+  `underrun_grows_one_frame_then_drains_after_500ms`; `extra_delay_capped_at_3_frames`.
 - [ ] **Step 2: Failing control tests** (in-process server with `StaticShowSource`, raw WebSocket
   client, SDP from a str0m client): `bad_version_rejected`; `bad_token_rejected`;
   `unknown_member_rejected`; `101st_session_gets_show_full`; `welcome_carries_show_view_for_member`;
@@ -481,7 +484,8 @@ Design the tests pin:
     channel it may talk on, and every listener is checked: a detection at a listener not allowed is a
     failure (zero tolerance), a miss at an allowed listener above 10% is a failure.
   - `private_call_isolation`: A calls B, B answers, A call-key down → B detects, C and D detect 0.
-  - `server_path_latency_within_budget`: 30 bursts A→B, latency = detection onset − emit time minus the
+  - `server_path_latency_within_budget`: 60 bursts A→B (GitHub runners are noisier than the spike box;
+    if the gate is flaky on runners, measure runner noise and record it before changing the number), latency = detection onset − emit time minus the
     client's fixed 20 ms buffer; p95 ≤ `server_path_p95_ms` from `tests/latency-budget.toml`. Prints
     p50/p95.
   - `loss_5pct_still_intelligible` (Review Focus 5): drop 5% of A's packets at random in the test client

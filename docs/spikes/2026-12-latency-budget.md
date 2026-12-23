@@ -192,10 +192,18 @@ To get under 50 ms would need all of these together:
 That is a design change, not tuning. Per the brief's stop condition, these numbers go to the owner
 before Task 4.
 
+**Owner ruling, 2026-12-23:** the LAN release gate is 75 ms p95 for wired native clients on normal
+audio settings, which needs the native clients to trim the defaults (render buffer of one device
+period instead of cpal's full buffer, 20 ms client jitter buffer); about 88 ms composes from the parts
+above with only the render trim, so the client buffer and render alignment matter. An opt-in
+low-latency mode (all four levers above) aims at 50 ms and is published separately, not gated.
+
 ## Limitations
 
 - About 15 bursts per phase, 30 to 40 s sessions, about 25 minutes of runs. No stability claim is made
   beyond that window.
 - Loopback only: no real NIC, switch or Wi-Fi.
+- CI-runner headroom is unmeasured: the 10 ms margin in the gate was derived on this box with a
+  time-critical tick thread; shared GitHub runners may need more bursts or a recorded noise allowance.
 - Device numbers are what WASAPI reports, not acoustic measurements.
 - Chrome's synchronization-source time is in whole milliseconds on Chrome's own clock (about ±1 ms).

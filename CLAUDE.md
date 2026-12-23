@@ -47,7 +47,9 @@ cargo test -p connect-proto --features export-ts
 `ts_bindings_are_current` fails whenever `web/src/protocol/` does not match the Rust types.
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on ubuntu, windows and macos. ubuntu and
-windows gate merges; the macOS job is advisory (`continue-on-error`). Actions are pinned by commit SHA.
+windows gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu and windows
+job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
+Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 
 ## Global constraints
 

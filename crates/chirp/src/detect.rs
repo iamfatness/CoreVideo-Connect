@@ -76,7 +76,9 @@ pub fn find_burst(hay: &[f32], needle: &[f32], cfg: &DetectorConfig, rate: u32) 
 
 /// Every probe burst (up and down) in `hay`, as onset times in seconds from its first sample,
 /// sorted. Each detection must pass the same gates as [`find_burst`], with the sidelobes taken
-/// from +/- half a period around the peak.
+/// from +/- half a period around the peak. Candidates within half a period of a stronger one are
+/// suppressed, so two overlapping probes with the same period merge into one detection: run probes
+/// sequentially, or use [`find_burst`] per window.
 pub fn detect_onsets(hay: &[f32], p: &SignalParams, cfg: &DetectorConfig, rate: u32) -> Vec<f64> {
     let half_period = ((p.period_ms * rate as f64 / 2000.0) as usize).max(1);
     let guard = guard_samples(cfg, rate);

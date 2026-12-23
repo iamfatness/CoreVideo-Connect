@@ -44,11 +44,14 @@ Goals:
    same-region internet 120 ms; further = network round trip / 2 + 60 ms. Measured automatically with
    the ZComms chirp probe. The phase 0 latency spike (`docs/spikes/2026-12-latency-budget.md`) measured
    the server path at 34 ms p95 and composed wired-native mouth to ear at about 100 ms with default
-   Windows shared-mode audio and about 70 ms tuned, so 50 ms is not reachable as a default.
+   Windows shared-mode audio and about 70 ms tuned, so 50 ms is not reachable as a default. **75 ms
+   requires the native clients to trim the defaults** (render buffer of one device period instead of
+   cpal's full buffer, 20 ms client jitter buffer); it is unproven until the phase 3/4 native clients
+   are measured, and the Windows and Mac clients are built to that budget.
    **Low-latency mode (owner 2026-12-23):** an opt-in setting on the native apps for wired LAN use,
    aiming at 50 ms: exclusive-mode audio device (WASAPI exclusive/ASIO on Windows, small CoreAudio
    buffers on Mac; the headset cannot be shared with other apps while it is on), Opus low-delay mode
-   (no in-band FEC), and minimum client buffers. Measured and published separately; not a release gate.
+   (no in-band FEC), minimum client buffers, and render scheduling aligned to packet arrival. Measured and published separately; not a release gate.
    **The gate applies to wired native clients (call).** Browser and iPhone-on-Wi-Fi are measured and
    published per client type, with their own numbers, and are not release gates.
 5. Encryption always on, every tier **(call)**.
