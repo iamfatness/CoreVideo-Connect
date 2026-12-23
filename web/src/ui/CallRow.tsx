@@ -106,10 +106,11 @@ export function CallRows({ calls, roster, me, canCall, micOk, dispatch }: Props)
               <div className="acts">
                 {c.state === "active" && (
                   <button
-                    className="btn calltalk"
+                    className="talk calltalk"
                     type="button"
                     aria-pressed={c.key ? "true" : "false"}
                     aria-disabled={micOk ? undefined : "true"}
+                    aria-keyshortcuts="`"
                     onPointerDown={down}
                     onPointerUp={up}
                     onPointerCancel={up}
@@ -124,13 +125,16 @@ export function CallRows({ calls, roster, me, canCall, micOk, dispatch }: Props)
                       dispatch({ type: "call_release", call: c.call, at });
                     }}
                   >
-                    {c.key?.mode === "latched" ? "Latched" : "Talk"}
-                    <span className="vh"> to {who}</span>
+                    <span>
+                      Talk<span className="vh"> to {who}</span>
+                    </span>
+                    <small>{c.key?.mode === "latched" ? "Latched" : c.key ? "Talking" : ""}</small>
+                    <kbd aria-hidden="true">`</kbd>
                   </button>
                 )}
-                <button className="btn stop" type="button" onClick={() => dispatch({ type: "call_end", call: c.call })}>
+                <button className="btn stop" type="button" aria-label="Hang up" onClick={() => dispatch({ type: "call_end", call: c.call })}>
                   <Hang />
-                  Hang up
+                  <span className="label">Hang up</span>
                 </button>
               </div>
             </div>

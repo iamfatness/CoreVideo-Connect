@@ -2,7 +2,20 @@ import { describe, expect, it } from "vitest";
 import type { ChannelView } from "../protocol/ChannelView";
 import type { ClientMsg } from "../protocol/ClientMsg";
 import type { ServerMsg } from "../protocol/ServerMsg";
-import { canTalk, initialPanel, outbound, panelReducer, stripChannel, TAP_LATCH_MS, txEnabled, type PanelEvent, type PanelState } from "./panel";
+import {
+  activeCall,
+  canTalk,
+  initialPanel,
+  outbound,
+  panelReducer,
+  RING_TIMEOUT_MS,
+  ringingFrom,
+  stripChannel,
+  TAP_LATCH_MS,
+  txEnabled,
+  type PanelEvent,
+  type PanelState,
+} from "./panel";
 
 const ch = (id: number, talk: boolean, listen: boolean, level_db = 0): ChannelView => ({
   channel: { id, name: `Ch ${id}`, color: "#3366cc" },
@@ -182,5 +195,52 @@ describe("panelReducer", () => {
     r = run(live(), { type: "server", at: 5, msg: { type: "call_incoming", call: 8, from: 11 } }, { type: "call_end", call: 8 });
     expect(r.sent).toEqual([{ type: "call_end", call: 8 }]);
     expect(r.s.calls).toEqual([]);
+  });
+});
+
+describe("comms fixes", () => {
+  it("reducer_release_all_drops_every_talk_and_call_key", () => {
+    let s = run(live(), { type: "latch", channel: 1 }, { type: "latch", channel: 2 }, { type: "press", channel: 12, at: 0 }).s;
+    s = run(s, { type: "server", at: 0, msg: { type: "call_incoming", call: 4, from: 9 } }, { type: "call_answer", call: 4 }).s;
+    s = run(s, { type: "server", at: 0, msg: { type: "call_update", call: 4, state: { type: "active" } } }, { type: "call_press", call: 4, at: 0 }, { type: "call_release", call: 4, at: 10 }).s;
+    expect(s.calls[0]!.key).toEqual({ mode: "latched" });
+    expect(txEnabled(s)).toBe(true);
+    const r = run(s, { type: "release_all" });
+    expect(r.s.talk).toEqual({});
+    expect(r.s.calls[0]!.key).toBeNull();
+    expect(r.s.calls[0]!.state).toBe("active");
+    expect(txEnabled(r.s)).toBe(false);
+    expect(r.sent).toEqual([
+      { type: "key", channel: 1, action: "unlatch" },
+      { type: "key", channel: 2, action: "unlatch" },
+      { type: "key", channel: 12, action: "up" },
+      { type: "call_key", call: 4, down: false },
+    ]);
+    // Nothing on: a no-op that sends nothing.
+    expect(run(r.s, { type: "release_all" }).sent).toEqual([]);
+  });
+
+  it("active_call_is_the_first_active_call", () => {
+    let s = live();
+    expect(activeCall(s)).toBeNull();
+    s = run(s, { type: "server", at: 0, msg: { type: "call_incoming", call: 4, from: 9 } }).s;
+    expect(activeCall(s)).toBeNull();
+    s = run(s, { type: "call_answer", call: 4 }, { type: "server", at: 0, msg: { type: "call_update", call: 4, state: { type: "active" } } }).s;
+    expect(activeCall(s)).toBe(4);
+  });
+
+  it("ringing_from_incoming_calls_until_answered_or_timeout", () => {
+    let s = run(live(), { type: "server", at: 1000, msg: { type: "roster", sessions: [{ session: 9, member: "mb_x", name: "Kim Hale" }] } }).s;
+    expect(ringingFrom(s, 1000)).toBeNull();
+    s = run(s, { type: "server", at: 1000, msg: { type: "call_incoming", call: 4, from: 9 } }).s;
+    expect(ringingFrom(s, 1000)).toBe("Kim Hale");
+    expect(ringingFrom(s, 1000 + RING_TIMEOUT_MS - 1)).toBe("Kim Hale");
+    expect(ringingFrom(s, 1000 + RING_TIMEOUT_MS)).toBeNull();
+    // Answering stops it at once (before the node confirms), and so does declining.
+    expect(ringingFrom(run(s, { type: "call_answer", call: 4 }).s, 1500)).toBeNull();
+    expect(ringingFrom(run(s, { type: "call_end", call: 4 }).s, 1500)).toBeNull();
+    // Our own outgoing call never rings here.
+    const out = run(live(), { type: "call_start", to: 9 }, { type: "server", at: 0, msg: { type: "call_update", call: 3, state: { type: "ringing" } } }).s;
+    expect(ringingFrom(out, 0)).toBeNull();
   });
 });

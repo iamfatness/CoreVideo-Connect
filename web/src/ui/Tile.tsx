@@ -52,6 +52,7 @@ function TileView({ strip, view, talk, canTalk, listen, talkers, active, micMiss
       data-channel={ch}
       data-active={active ? "on" : "off"}
       data-listening={listen?.on ? "on" : "off"}
+      data-talk={view.talk ? "yes" : "no"}
       style={{ "--c": view.channel.color } as CSSProperties}
       aria-label={`${strip} ${name}`}
     >
@@ -85,9 +86,7 @@ function TileView({ strip, view, talk, canTalk, listen, talkers, active, micMiss
           </span>
           <small>{talk?.mode === "latched" ? "Latched" : talk ? "Talking" : ""}</small>
         </button>
-      ) : (
-        <div className="plate">Listen</div>
-      )}
+      ) : null}
       <div className="lis">
         <button
           className="ear"

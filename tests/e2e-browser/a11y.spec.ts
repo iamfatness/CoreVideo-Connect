@@ -97,6 +97,38 @@ for (const scheme of ["dark", "light"] as const) {
   });
 }
 
+// Phone, portrait and landscape: the sticky dock stays at most half the screen while ringing and in
+// a call (compact call row, 48 px keys).
+for (const [label, viewport] of [
+  ["phone", { width: 390, height: 844 }],
+  ["phone-landscape", { width: 844, height: 390 }],
+] as const) {
+  test(`axe: ringing and in call on a ${label}`, async ({ browser }) => {
+    const b = await join(browser, "b", "chirp", { viewport });
+    const a = await join(browser, "a");
+    const dockAtMostHalf = async () => {
+      const box = await b.locator(".dock").boundingBox();
+      expect(box!.height).toBeLessThanOrEqual(viewport.height / 2 + 1);
+      expect(await b.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    };
+    await a.getByRole("button", { name: "Call Sam Ortiz" }).click();
+    await expect(b.getByRole("button", { name: "Answer" })).toBeVisible();
+    await dockAtMostHalf();
+    expect((await b.getByRole("button", { name: "Answer" }).boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    await evidence(b, `panel-ringing-${label}-dark`);
+    await b.getByRole("button", { name: "Answer" }).click();
+    const talk = b.getByRole("button", { name: "Talk to Kim Hale" });
+    await expect(talk).toBeVisible();
+    await b.waitForTimeout(1200);
+    await dockAtMostHalf();
+    expect((await talk.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    expect((await b.getByRole("button", { name: "Hang up" }).boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    await evidence(b, `panel-in-call-${label}-dark`);
+    await b.getByRole("button", { name: "Hang up" }).click();
+    for (const p of [a, b]) await p.context().close();
+  });
+}
+
 test("axe: audio did not connect (node's 20 s media limit)", async ({ browser }) => {
   test.setTimeout(120_000);
   const b = await join(browser, "b", "chirp", { noMedia: true });
