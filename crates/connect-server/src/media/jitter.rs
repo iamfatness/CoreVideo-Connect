@@ -128,9 +128,7 @@ impl JitterBuffer {
     }
 
     fn clear(&mut self) {
-        for slot in &mut self.ring {
-            *slot = None;
-        }
+        self.ring.fill(None);
         self.len = 0;
     }
 
