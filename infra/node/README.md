@@ -1,0 +1,153 @@
+# Cloud mixer nodes
+
+A node is one EC2 `c7i.large` in `us-east-1` running `connect-server`, Caddy and coturn, launched,
+started, stopped and terminated only by the Connect Worker's capacity manager
+(`services/connect/src/alloc/`, spec section 5) from the Connect launch template. Nothing here is
+applied without the owner's yes (plan Task 11 step 2); every script refuses to run without
+`--dry-run` (prints every AWS call, calls nothing) or `--yes`.
+
+## What runs on a node
+
+| Unit | What |
+|---|---|
+| `corevideo-connect-boot.service` | `boot.sh`: first boot exchanges the bootstrap code, every boot writes the runtime config |
+| `corevideo-connect-server.service` | `connect-server` (image `corevideo-connect/server:node`), host network: UDP 40000 media, 127.0.0.1:8080 HTTP |
+| `corevideo-connect-caddy.service` | Caddy: TLS on 443 for `n-<id>.connect.corevideo.io`, proxies `/ws` and `/internal/*` to 127.0.0.1:8080 (`Caddyfile`) |
+| `corevideo-connect-turn.service` | coturn: TURN on 3478 UDP/TCP and 5349 TLS (`turnserver.conf`) |
+| `corevideo-connect-turn-certs.timer` | every minute, `turn-certs.sh` hands Caddy's certificate to coturn (SIGUSR2 reload) |
+
+All three images are in the AMI (built or pulled on the builder at bake time; units run `--pull=never`): a node
+never talks to a registry, so it needs no IAM role. Third-party images are pinned by digest in
+`images.env`.
+
+### Boot and secrets
+
+The Worker launches with user data = the node's single-use bootstrap code (26 characters, valid 10
+minutes; `services/connect/src/alloc/aws.ts`). On first boot `boot.sh` reads it over IMDSv2, posts
+it to `POST https://connect.corevideo.io/internal/nodes/bootstrap {code}` and gets
+`{node_id, secret, turn_secret}`, which it keeps in `/var/lib/corevideo-connect/node.env` (root, 0600,
+on the instance disk). On every boot it reads the public and private IPv4 from IMDSv2 (the public
+one changes on each start) and writes `/run/corevideo-connect/` (tmpfs, root only):
+`server.env` (`CONNECT_NODE_ID`, `CONNECT_NODE_SECRET`, `CONNECT_PUBLIC_IP`, Worker and JWKS URLs),
+`caddy.env` and the rendered `turnserver.conf`. A stopped and started node finds `node.env` and
+never bootstraps again (its code is spent). A 401 from bootstrap fails the boot at once and loudly;
+the capacity manager then flags the node `boot_timeout` and stops it (`servers forget` drops it).
+
+No secret is ever in git or in the AMI: the node secret and the TURN secret exist only on that
+instance (and are derivable only by the Worker, from `NODE_SECRET_KEY`).
+
+### TURN
+
+coturn uses the TURN REST API scheme (`use-auth-secret`). Its shared secret is the node's own
+`turn_secret` (HMAC of `NODE_SECRET_KEY` and the node id under a TURN label, so it reveals nothing
+about the node secret and differs per node). Every join answer is `{node, token, ice}` where `ice`
+is `[{urls: [turn:<node>:3478?transport=udp, turn:<node>:3478?transport=tcp,
+turns:<node>:5349?transport=tcp], username: "<expiry>:<member>", credential}]`
+(`services/connect/src/turn.ts`, 24 h life: a TURN allocation refreshes against the credential it
+was made with for the whole session). The web client passes it to its `RTCPeerConnection`. The
+static node of local dev and e2e gets `ice: []`.
+
+coturn relays only to this node's own public address (every other peer, the metadata service and
+the VPC included, is denied), so the node is never an open relay. Its TLS certificate is Caddy's,
+copied by `turn-certs.sh`; renewals reach it by SIGUSR2 without dropping allocations.
+
+### Real time
+
+The media and `udp-rx` threads ask for `SCHED_FIFO` (50 and 51), the media thread also sets a 1 µs
+timer slack, and the encode pool (one worker per core but one) stays `SCHED_OTHER`
+(`crates/connect-server/src/media/clock.rs`). The image runs as a non-root user, and a non-root
+process may use `SCHED_FIFO` up to its `RLIMIT_RTPRIO`, so the unit runs the container with
+`--ulimit rtprio=60` (Docker gives non-root container processes no effective capabilities, so the
+systemd `AmbientCapabilities=CAP_SYS_NICE` of a bare service does not apply). If the kernel refuses
+anyway, the server logs one warning and runs at default priority; `GET /internal/stats` reports
+`"rt": "realtime" | "default"`. `sysctl.conf` raises socket buffers for the shared media socket.
+
+### Looking at a node
+
+There is no SSH and no Session Manager (no instance profile). The journal is forwarded to the serial
+console (`journald/90-corevideo-connect.conf`):
+
+```sh
+aws ec2 get-console-output --latest --instance-id <i-...> --query Output --output text
+```
+
+`GET https://n-<id>.connect.corevideo.io/internal/stats` with `Authorization: Bearer <node secret>`
+answers `{ticks, overruns, sessions, shows, rt}`. The node secret is
+`base64url(HMAC-SHA256(NODE_SECRET_KEY, "corevideo-connect node secret v1:<id>"))`:
+
+```sh
+printf 'corevideo-connect node secret v1:%s' <id> | openssl dgst -sha256 -hmac "$NODE_SECRET_KEY" -binary \
+  | basenc --base64url | tr -d '='
+```
+
+## Building and rolling the image
+
+Operator credentials (`AWS_PROFILE`), never the Worker's Connect-only key. The commit must be pushed:
+the builder clones the public repository at it.
+
+```sh
+infra/node/build-ami.sh --dry-run            # then --yes, with the owner's go
+infra/node/launch-template.sh --dry-run --ami <ami-...>   # then --yes
+```
+
+`build-ami.sh` launches a builder (`c7i.xlarge`, latest Amazon Linux 2023 from the public SSM
+parameter, no key pair, no instance profile, a security group with no inbound rules) whose user data
+(`builder-user-data.sh`) builds `Dockerfile` at the commit, pulls Caddy and coturn by digest,
+installs Docker, the units and scripts, cleans up (no build cache, sources, cloud-init state, machine
+id or host keys) and powers off, printing `CONNECT-AMI-BUILD-OK <commit>` on the serial console.
+The script then images the stopped builder and deletes the builder and its security group (the
+builder is also terminated on any failure).
+
+`launch-template.sh` creates security group `corevideo-connect-node` (443/tcp, 3478/udp+tcp,
+5349/tcp, 40000/udp from anywhere; nothing else) and launch template `corevideo-connect-node`
+(`c7i.large`, the AMI, a default subnet in a zone offering `c7i.large`, public IPv4, 16 GB gp3,
+IMDSv2 required with hop limit 1, stop on shutdown, no instance profile, no `TagSpecifications`),
+and prints the template id and ARN to substitute into `infra/aws/iam-policy.json` and the Worker
+var `AWS_LAUNCH_TEMPLATE_ID`. Rolling: run both again; the template gets a new version with the new
+AMI as its default, which every later launch uses. Running nodes keep their image until replaced
+(`servers forget` a stopped node; a node is never stopped with sessions).
+
+AWS resources the scripts create:
+
+| Script | Resource | Tag | Lives |
+|---|---|---|---|
+| `build-ami.sh` | security group `corevideo-connect-builder-<sha7>-<time>` (no inbound) | `corevideo-connect=builder` | deleted at the end |
+| `build-ami.sh` | builder instance (`c7i.xlarge`) and its 16 GB gp3 volume | `corevideo-connect=builder` | terminated at the end |
+| `build-ami.sh` | AMI `corevideo-connect-node-<sha7>-<time>` and its EBS snapshot | `corevideo-connect=node`, `corevideo-connect-ref=<commit>` | kept |
+| `launch-template.sh` | security group `corevideo-connect-node` (5 inbound rules) | `corevideo-connect=node` | kept |
+| `launch-template.sh` | launch template `corevideo-connect-node` (or a new version of it) | `corevideo-connect=node` | kept |
+
+Nodes themselves are launched only by the Worker.
+
+## Tests
+
+- `infra/node/test/boot-test.sh` (Docker, no cloud; CI job `node image`): `boot.sh` and
+  `turn-certs.sh` in Amazon Linux 2023 against a fake IMDSv2 and Worker (first boot, stop/start with
+  new IPs and a spent code, a spent code on a fresh disk, a damaged `node.env`), then coturn on the
+  rendered config: it relays with a credential minted as the Worker mints it, refuses another node's
+  or an expired credential and any peer but the mixer, loads the certificate and reloads it on
+  SIGUSR2.
+- `docker build -f infra/node/Dockerfile .` (CI job `node image`, never pushed).
+
+## Measuring capacity
+
+`connect-load` (`crates/connect-testclient`) joins listeners in steps of 20 (one in ten latches the
+talk channel and sends Opus every 10 ms) and reads the node's tick and overrun counters
+(`/internal/stats`) over a 2-minute window per step, stopping when overruns pass 0.1% of ticks.
+
+Against a cloud node (plan Task 11 step 3; run from a second instance in the same region):
+
+```sh
+CONNECT_ADMIN_KEY=... connect-load setup --worker https://connect.corevideo.io --shows 5 --out codes.json
+#   (servers settings --max-nodes 1 --capacity 10000 so every load show lands on one node)
+CONNECT_LOAD_NODE_SECRET=<node secret> connect-load run --worker https://connect.corevideo.io --codes codes.json
+CONNECT_ADMIN_KEY=... connect-load teardown --worker https://connect.corevideo.io --codes codes.json
+```
+
+Locally (smoke):
+
+```sh
+CONNECT_LOAD_NODE_SECRET=local-load-secret-0123456789 cargo run --release -p connect-server --example load-node
+CONNECT_LOAD_NODE_SECRET=local-load-secret-0123456789 cargo run --release -p connect-testclient --bin connect-load -- \
+  run --node ws://127.0.0.1:18080/ws --test-key --max 120 --window-s 20
+```

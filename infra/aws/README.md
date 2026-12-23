@@ -24,6 +24,10 @@ action or loses a condition.
 
 ## Launch template
 
+`infra/node/launch-template.sh` creates it (and the security group) from the AMI that
+`infra/node/build-ami.sh` bakes, and prints the id and ARN for this policy; both are `--dry-run`
+unless run with `--yes`.
+
 One template in `us-east-1` (`AWS_REGION`), its id in the Worker var `AWS_LAUNCH_TEMPLATE_ID`. It
 carries everything about the instance: instance type (`c7i.large`), AMI, subnet, security group
 (443/tcp, 3478/udp+tcp, 5349/tcp, 40000/udp), disk, and no instance profile (an instance profile would
@@ -35,8 +39,8 @@ the same change. `RunInstances` from the Worker sends only:
 - `LaunchTemplate.LaunchTemplateId`, `MinCount = MaxCount = 1`
 - `ClientToken = connect-node-<node id>` (a retried launch returns the same instance)
 - `UserData` = base64 of the node's single-use bootstrap code (26 characters, valid 10 minutes);
-  `infra/node/boot.sh` (Task 11) exchanges it at `POST /internal/nodes/bootstrap` for the node id and
-  node secret
+  `infra/node/boot.sh` exchanges it at `POST /internal/nodes/bootstrap` for the node id, node secret
+  and TURN secret (`infra/node/README.md`)
 - tags `corevideo-connect = node` and `corevideo-connect-node = <node id>`
 
 ## Spend limits

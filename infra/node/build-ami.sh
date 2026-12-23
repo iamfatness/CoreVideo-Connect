@@ -105,7 +105,10 @@ if grep -q '@[A-Z_]*@' "$userdata"; then
 	echo "builder user data has unfilled values" >&2
 	exit 1
 fi
-echo "# builder user data: $userdata (ref $REF)"
+# The path as the aws CLI sees it (a Windows CLI under Git Bash needs D:/...).
+userdata_cli=$userdata
+if command -v cygpath >/dev/null; then userdata_cli=$(cygpath -m "$userdata"); fi
+echo "# builder user data: $userdata_cli (ref $REF, $(wc -c <"$userdata") bytes; EC2 allows 16 KB)"
 
 if [[ "$MODE" == yes ]]; then
 	command -v aws >/dev/null || {
@@ -153,7 +156,7 @@ BUILDER=$(aws_get i-BUILDER ec2 run-instances --image-id "$BASE" --instance-type
 	--instance-initiated-shutdown-behavior stop \
 	--metadata-options HttpTokens=required,HttpEndpoint=enabled,HttpPutResponseHopLimit=1 \
 	--block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeSize=$VOLUME_GB,VolumeType=gp3,DeleteOnTermination=true}" \
-	--user-data "file://$userdata" \
+	--user-data "file://$userdata_cli" \
 	--tag-specifications \
 	"ResourceType=instance,Tags=[{Key=corevideo-connect,Value=builder},{Key=Name,Value=$NAME-builder}]" \
 	'ResourceType=volume,Tags=[{Key=corevideo-connect,Value=builder}]' \

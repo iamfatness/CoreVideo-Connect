@@ -158,6 +158,12 @@ pub fn validate(cfg: &ShowConfig) -> Result<(), ConfigError>; // ids unique, cha
 `{sessions: {[show]: number}, overruns_per_min: number, cpu: number}` with `Authorization: Bearer <node secret>`.
 Worker → node: `POST https://<node>/internal/drain` → `200 {drained: true}` only with zero sessions
 (node then refuses `Hello` with `Draining`), else `409 {sessions: number}`; `POST /internal/undrain` → `200`.
+Bootstrap (Task 11): `POST {worker}/internal/nodes/bootstrap {code}` → `{node_id, secret, turn_secret}`
+(`turn_secret`: the node's coturn REST shared secret, HMAC of `NODE_SECRET_KEY` under its own label).
+Node `GET /internal/stats` (node secret) → `{ticks, overruns, sessions, shows, rt}` for `connect-load`.
+Join answers (`ready`) are `200 {node, token, ice}`: `ice` is `RTCIceServer[]`, the placed node's
+coturn with a 24 h TURN REST credential (`<expiry>:<member>`, HMAC-SHA1 under that node's
+`turn_secret`), `[]` for the static node.
 Both authenticated with the same node secret.
 
 ## Execution
@@ -511,7 +517,8 @@ Design the tests pin:
     `type Placement = {state: "ready", node: string} | {state: "starting", retry_after_s: number} | {state: "at_capacity"}`,
     and `StaticPlacer` (always `ready` on the node URL in var `STATIC_NODE_URL`; local dev and e2e).
     Task 12 adds the capacity placer; the join code only sees `Placer`.
-  - Both join endpoints, after auth: `Placer.place` → `ready`: `200 {node, token}`; `starting`:
+  - Both join endpoints, after auth: `Placer.place` → `ready`: `200 {node, token}` (Task 11 adds
+    `ice`, Shared interfaces); `starting`:
     `202 {status: "starting", retry_after_s}` (the guest link use is **not** counted until a `200`);
     `at_capacity`: `503 {status: "at_capacity"}`.
   - `POST /api/guest` body `{code, name}` (name 1-40 chars, trimmed) → as above; `404` unknown,
@@ -592,7 +599,7 @@ Spec section 5 "Cloud capacity". Every number below is in Global Constraints.
     code) and `FakeCloud` (tests: settable boot delay, quota, and failures).
   - `interface Dns { setA(name: string, ip: string): Promise<void> }`: `CloudflareDns` (zone-scoped
     token, DNS only, TTL 60) and `FakeDns`.
-  - `POST /internal/nodes/bootstrap {code}` → `{node_id, secret}`; code single-use, 10-minute life, only
+  - `POST /internal/nodes/bootstrap {code}` → `{node_id, secret}` (Task 11 adds `turn_secret`); code single-use, 10-minute life, only
     hashes stored; secret only hashed in D1. `/internal/shows/:id/config|version` now accept a node secret
     only for shows placed on that node (`403` otherwise).
   - Admin (bootstrap key now; platform-admin token in phase 1 for the Servers page): `GET /api/admin/nodes`
