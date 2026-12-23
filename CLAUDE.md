@@ -53,7 +53,9 @@ windows gate merges; the macOS job is advisory (`continue-on-error`). Actions ar
 
 - Opus 48 kHz. Uplink mono, 10 ms frames, ~32 kbit/s, in-band FEC on, DTX off. Downlink stereo personal
   mix, 10 ms frames, ~64 kbit/s.
-- Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 10-30 ms; client 20-60 ms.
+- Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 0-30 ms extra (floor = play at the
+  first tick after arrival); client 20-60 ms. Server SDP answer carries `a=ptime:10`; padding-only RTP
+  packets are dropped before decode. LAN gate 75 ms p95 wired native (spike: docs/spikes/2026-12-latency-budget.md).
 - Up to 128 channels and 100 members per show.
 - WebRTC DTLS-SRTP on every media path, WSS on control; **no unencrypted mode exists** (local dev uses
   `ws://localhost` only; the server refuses non-loopback plain WS).

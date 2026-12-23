@@ -25,7 +25,9 @@ row of section 13; cloud capacity is spec section 5 "Cloud capacity" (amended 20
 
 - Opus 48 kHz. Uplink mono, 10 ms frames, ~32 kbit/s, in-band FEC on, DTX off. Downlink stereo personal
   mix, 10 ms frames, ~64 kbit/s.
-- Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 10-30 ms; client 20-60 ms.
+- Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 0-30 ms extra (floor = play at the
+  first tick after arrival); client 20-60 ms. Server SDP answer carries `a=ptime:10`; padding-only RTP
+  packets are dropped before decode. LAN gate 75 ms p95 wired native (spike: docs/spikes/2026-12-latency-budget.md).
 - Up to 128 channels and 100 members per show.
 - WebRTC DTLS-SRTP on every media path, WSS on control; **no unencrypted mode exists** (local dev uses
   `ws://localhost` only; the server refuses non-loopback plain WS).
@@ -449,6 +451,8 @@ Design the tests pin:
   `key_without_permission_returns_not_permitted`; `ws_close_releases_latched_key` (Review Focus 1:
   latch ch1, drop socket, other session's `Talking` for ch1 becomes empty within 500 ms);
   `config_version_bump_applies_within_3s` (Review Focus 3); `plain_ws_refused_on_non_loopback_bind`;
+  `answer_carries_ptime_10`; `padding_only_rtp_is_not_decoded` (spike: Chrome sends empty padding
+  packets about every 5 s; decoding them as loss pushed 120 ms into the buffer);
   `drain_refused_with_sessions_409`; `drain_ok_when_empty_then_hello_gets_draining` (Review Focus 6);
   `undrain_accepts_hello_again`; `drain_requires_node_secret`;
   `report_counts_sessions_per_show` (fake Worker endpoint receives `{sessions: {show: 2}}` within 11 s).
@@ -460,8 +464,8 @@ Design the tests pin:
 ### Task 7: Headless test client and end-to-end CI gates
 
 **Files:**
-- Create: `crates/connect-testclient/src/lib.rs`, `crates/connect-server/tests/e2e.rs`,
-  `tests/latency-budget.toml`
+- Create: `crates/connect-testclient/src/lib.rs`, `crates/connect-server/tests/e2e.rs`
+- Uses: `tests/latency-budget.toml` (committed in PR A from the Task 1 spike: `server_path_p95_ms = 44`)
 
 **Interfaces:**
 - Consumes: `run_for_test` (Task 6), `make_probe`/`detect_onsets` (Task 3), fixture signer key (Task 5).
