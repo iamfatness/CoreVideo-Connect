@@ -133,3 +133,44 @@ fn config_change_removes_member_returns_sessions() {
     assert!(!heard(&out, 4));
     assert!(!out.contains_key(&5));
 }
+
+#[test]
+fn config_change_moves_default_levels_but_keeps_session_overrides() {
+    // Talker 1 on channel 1, talker 2 on channel 2; the listener overrides only channel 2.
+    let cfg = |db: f32| {
+        show(
+            &[1, 2],
+            vec![
+                person("t1", vec![talk_only(1)]),
+                person("t2", vec![talk_only(2)]),
+                person(
+                    "l",
+                    vec![
+                        assign(1, false, true, db, 0.0),
+                        assign(2, false, true, db, 0.0),
+                    ],
+                ),
+            ],
+        )
+    };
+    let mut m = Mixer::new(&cfg(0.0));
+    m.add_session(1, &"t1".into()).unwrap();
+    m.add_session(2, &"t2".into()).unwrap();
+    m.add_session(3, &"l".into()).unwrap();
+    m.key(1, 1, KeyAction::Down).unwrap();
+    m.key(2, 2, KeyAction::Down).unwrap();
+    m.listen(3, 2, true, -6.0).unwrap();
+
+    m.apply_config(&cfg(-20.0));
+    let ch1 = peak(&tick(&mut m, &[(1, 0.25)])[&3]);
+    assert!(
+        (ch1 - 0.025).abs() < 1e-6,
+        "channel 1 follows the new default: {ch1}"
+    );
+    let ch2 = peak(&tick(&mut m, &[(2, 0.25)])[&3]);
+    let want = 0.25 * 10f32.powf(-6.0 / 20.0);
+    assert!(
+        (ch2 - want).abs() < 1e-6,
+        "channel 2 keeps the session's -6 dB: {ch2}"
+    );
+}

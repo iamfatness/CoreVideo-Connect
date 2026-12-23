@@ -7,6 +7,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use connect_mixer::{FRAME, MixError, Mixer};
@@ -15,6 +16,12 @@ use proptest::prelude::*;
 
 const UNKNOWN_SESSION: SessionId = 999_999;
 const UNKNOWN_CHANNEL: ChannelId = 200;
+
+// Cases in which the final check reached each kind of call route.
+static COVER_CALL: AtomicUsize = AtomicUsize::new(0);
+static COVER_CALL_AND_CHANNEL: AtomicUsize = AtomicUsize::new(0);
+static COVER_CALL_LOUDER: AtomicUsize = AtomicUsize::new(0);
+static COVER_CHANNEL_LOUDER: AtomicUsize = AtomicUsize::new(0);
 
 // ---------------------------------------------------------------- scenario generation
 
@@ -118,9 +125,9 @@ fn op() -> impl Strategy<Value = Op> {
         6 => (i.clone(), i.clone(), 0u8..4).prop_map(|(s, ch, a)| Op::Key { s, ch, a }),
         3 => (i.clone(), i.clone(), any::<bool>(), level()).prop_map(|(s, ch, on, level_db)| Op::Listen { s, ch, on, level_db }),
         3 => (i.clone(), i.clone()).prop_map(|(a, b)| Op::CallStart { a, b }),
-        2 => (i.clone(), i.clone()).prop_map(|(s, c)| Op::CallAnswer { s, c }),
+        5 => (i.clone(), i.clone()).prop_map(|(s, c)| Op::CallAnswer { s, c }),
         1 => (i.clone(), i.clone()).prop_map(|(s, c)| Op::CallEnd { s, c }),
-        3 => (i.clone(), i.clone(), any::<bool>()).prop_map(|(s, c, down)| Op::CallKey { s, c, down }),
+        6 => (i.clone(), i.clone(), any::<bool>()).prop_map(|(s, c, down)| Op::CallKey { s, c, down }),
         1 => i.clone().prop_map(|s| Op::Remove { s }),
         1 => i.clone().prop_map(|s| Op::Rejoin { s }),
         1 => Just(Op::Config),
@@ -140,7 +147,7 @@ fn scenario() -> impl Strategy<Value = Scenario> {
         proptest::collection::vec(member, 1..=12),
         proptest::collection::vec(member2, 12),
         proptest::collection::vec(0usize..12, 1..=16),
-        proptest::collection::vec(op(), 0..=48),
+        proptest::collection::vec(op(), 0..=96),
     )
         .prop_map(|(channels, members, members2, sessions, ops)| Scenario {
             channels,
@@ -201,6 +208,8 @@ struct SessionModel {
     latched: BTreeSet<ChannelId>,
     /// Channels this session listens to, with its listen level.
     listen: BTreeMap<ChannelId, f32>,
+    /// Channels whose level the session set itself with `listen`; the rest follow the config.
+    overridden: BTreeSet<ChannelId>,
 }
 
 #[derive(Debug)]
@@ -407,7 +416,19 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
     for op in &sc.ops {
         match *op {
             Op::Key { s, ch, a } => {
-                let (s, ch) = (pick_session(sc, s), pick_channel(sc, ch));
+                let s = pick_session(sc, s);
+                // Half the time a channel the session may talk on; otherwise any (or unknown).
+                let talkable: Vec<ChannelId> = sc
+                    .channels
+                    .iter()
+                    .copied()
+                    .filter(|&c| state.may_talk(s, c))
+                    .collect();
+                let ch = if ch % 2 == 0 && !talkable.is_empty() {
+                    talkable[(ch / 2) % talkable.len()]
+                } else {
+                    pick_channel(sc, ch)
+                };
                 let action = [
                     KeyAction::Down,
                     KeyAction::Up,
@@ -445,6 +466,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                     let sm = state.sessions.get_mut(&s).unwrap();
                     if on {
                         sm.listen.insert(ch, level_db);
+                        sm.overridden.insert(ch);
                     } else {
                         sm.listen.remove(&ch);
                     }
@@ -453,7 +475,27 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                 prop_assert_eq!(mixer.listen(s, ch, on, level_db), want);
             }
             Op::CallStart { a, b } => {
-                let (a, b) = (pick_session(sc, a), pick_session(sc, b));
+                let a = pick_session(sc, a);
+                // 40% of the time call someone `a` could also reach on a channel, so call and channel
+                // routes meet on one pair; otherwise any session.
+                let reachable: Vec<SessionId> = state
+                    .sessions
+                    .keys()
+                    .copied()
+                    .filter(|&l| {
+                        l != a
+                            && state
+                                .cfg
+                                .channels
+                                .iter()
+                                .any(|c| state.may_talk(a, c.id) && state.may_listen(l, c.id))
+                    })
+                    .collect();
+                let b = if b % 5 < 2 && !reachable.is_empty() {
+                    reachable[b % reachable.len()]
+                } else {
+                    pick_session(sc, b)
+                };
                 let got = mixer.call_start(a, b);
                 if !state.sessions.contains_key(&a) || !state.sessions.contains_key(&b) {
                     prop_assert_eq!(got, Err(MixError::UnknownSession));
@@ -491,12 +533,23 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                 }
             }
             Op::CallAnswer { s, c } | Op::CallEnd { s, c } | Op::CallKey { s, c, .. } => {
-                let s = pick_session(sc, s);
-                // Mostly issued ids (live or ended), sometimes one never issued.
+                // The call first: mostly issued ids (live or ended), sometimes one never issued.
                 let c = if issued.is_empty() || c % 8 == 7 {
                     77_777
                 } else {
                     issued[c % issued.len()]
+                };
+                // Then the session: for a live call, one of its two parties 80% of the time, else
+                // any session (including unknown).
+                let s = match state.calls.get(&c) {
+                    Some(call) if s % 10 < 8 => {
+                        if (s / 10) % 2 == 0 {
+                            call.from
+                        } else {
+                            call.to
+                        }
+                    }
+                    _ => pick_session(sc, s),
                 };
                 let mut want = check_call(&state, s, c);
                 match *op {
@@ -558,7 +611,8 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                     leave(&mut state, s);
                 }
                 // Remaining sessions: keys and listens the new config no longer allows are dropped;
-                // channels newly allowed to listen start listening at the assign's level, as on join.
+                // channels newly allowed to listen start listening at the assign's level, as on join;
+                // listens the session never set itself take the new assign level.
                 let old = std::mem::replace(&mut state.cfg, new);
                 let old_state = State {
                     cfg: old,
@@ -587,6 +641,16 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                     sm.down.retain(talk);
                     sm.latched.retain(talk);
                     sm.listen.retain(|ch, _| listen(ch));
+                    sm.overridden.retain(listen);
+                    for (ch, level) in sm.listen.iter_mut() {
+                        if !sm.overridden.contains(ch) {
+                            *level = new_assigns
+                                .iter()
+                                .find(|a| a.channel == *ch)
+                                .unwrap()
+                                .level_db;
+                        }
+                    }
                     for a in new_assigns
                         .iter()
                         .filter(|a| a.listen && !old_listen.contains(&a.channel))
@@ -621,6 +685,45 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
         }
     }
     prop_assert_eq!(mixer.talking(), want_talking);
+
+    // Coverage: how often the final check reaches call routes.
+    let mut any_call = false;
+    let mut call_and_channel = false;
+    let mut call_louder = false;
+    let mut channel_louder = false;
+    for &l in &live {
+        for &t in &live {
+            if state.is_self(l, t) || !state.call_carries(l, t) {
+                continue;
+            }
+            any_call = true;
+            let best_channel = state
+                .cfg
+                .channels
+                .iter()
+                .filter(|c| state.talks_on(t, c.id) && state.listens_on(l, c.id))
+                .map(|c| state.sessions[&l].listen[&c.id])
+                .fold(None, |b: Option<f32>, db| Some(b.map_or(db, |b| b.max(db))));
+            if let Some(db) = best_channel {
+                call_and_channel = true;
+                if db < 0.0 {
+                    call_louder = true;
+                } else if db > 0.0 {
+                    channel_louder = true;
+                }
+            }
+        }
+    }
+    for (hit, counter) in [
+        (any_call, &COVER_CALL),
+        (call_and_channel, &COVER_CALL_AND_CHANNEL),
+        (call_louder, &COVER_CALL_LOUDER),
+        (channel_louder, &COVER_CHANNEL_LOUDER),
+    ] {
+        if hit {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     // The isolation property: each talker alone, every listener.
     let mut out = HashMap::new();
@@ -678,4 +781,11 @@ fn nobody_hears_what_they_are_not_assigned() {
     // Every generated case runs (nothing is filtered), so this counts real cases, not attempts.
     assert!(cases.get() >= CASES, "only {} cases ran", cases.get());
     println!("isolation: {} cases passed", cases.get());
+    println!(
+        "coverage (cases): active call carrying voice {}; call and channel route on one pair {}; call louder than channel {}; channel louder than call {}",
+        COVER_CALL.load(Ordering::Relaxed),
+        COVER_CALL_AND_CHANNEL.load(Ordering::Relaxed),
+        COVER_CALL_LOUDER.load(Ordering::Relaxed),
+        COVER_CHANNEL_LOUDER.load(Ordering::Relaxed),
+    );
 }

@@ -158,6 +158,9 @@ pub(crate) struct Session {
     pub down: Mask,
     pub latched: Mask,
     pub listen: Mask,
+    /// Channels whose listen level the session set itself with `Mixer::listen`. The others follow the
+    /// assign's level when the config changes.
+    pub overridden: Mask,
     /// Linear listen gain per channel (index `id - 1`).
     pub gain: [f32; CHANNELS],
     pub limiter: Limiter,
@@ -172,6 +175,7 @@ impl Session {
             down: 0,
             latched: 0,
             listen: 0,
+            overridden: 0,
             gain: [1.0; CHANNELS],
             limiter: Limiter::new(),
         };

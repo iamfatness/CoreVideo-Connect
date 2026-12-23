@@ -278,3 +278,31 @@ fn output_holds_exactly_the_live_sessions() {
     tick_into(&mut m, &[], &mut out);
     assert_eq!(out.keys().copied().collect::<Vec<_>>(), vec![2]);
 }
+
+#[test]
+fn non_finite_input_does_not_silence_other_talkers() {
+    let cfg = show(
+        &[1],
+        vec![
+            person("a", vec![talk_only(1)]),
+            person("b", vec![talk_only(1)]),
+            person("l", vec![listen_only(1)]),
+        ],
+    );
+    let mut m = Mixer::new(&cfg);
+    m.add_session(1, &"a".into()).unwrap();
+    m.add_session(2, &"b".into()).unwrap();
+    m.add_session(3, &"l".into()).unwrap();
+    m.key(1, 1, KeyAction::Down).unwrap();
+    m.key(2, 1, KeyAction::Down).unwrap();
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut out = Out::new();
+        let inputs = std::collections::HashMap::from([(1, [bad; FRAME]), (2, [0.25; FRAME])]);
+        m.mix(&inputs, &mut out);
+        assert!(
+            out[&3].iter().all(|&s| s == 0.25),
+            "input {bad}: listener got {:?}, want 0.25",
+            &out[&3][..2]
+        );
+    }
+}

@@ -8,6 +8,9 @@ use crate::calls::MAX_CALLS;
 use crate::state::Mask;
 use crate::{FRAME, Mixer};
 
+/// Largest input sample magnitude mixed; decoded Opus stays within +/-1, so this only bounds garbage.
+const MAX_INPUT: f32 = 4.0;
+
 /// A session whose input counts this tick, with its routes computed once.
 #[derive(Clone, Copy)]
 pub(crate) struct Talker {
@@ -43,6 +46,13 @@ impl Mixer {
     /// ignored. `out` ends up with exactly one interleaved stereo frame per live session; entries for
     /// sessions that have left are removed. Allocates only when a new session first appears in `out` or
     /// more sessions talk at once than ever before.
+    ///
+    /// Input samples that are not finite (NaN, infinity) are taken as 0.0 and the rest are clamped to
+    /// +/-4.0, so one broken input cannot poison the sum for other talkers.
+    ///
+    /// Tie-breaks when a talker reaches a listener by several routes at the same gain: among channel
+    /// routes the lowest channel id wins (its pan is used); a channel route beats an equal-gain (0 dB)
+    /// call route, which replaces the channel route only when strictly louder.
     pub fn mix(
         &mut self,
         inputs: &HashMap<SessionId, [f32; FRAME]>,
@@ -74,9 +84,14 @@ impl Mixer {
             }
             let frame = scratch.talkers.len();
             if frame == scratch.frames.len() {
-                scratch.frames.push(*input);
-            } else {
-                scratch.frames[frame] = *input;
+                scratch.frames.push([0.0; FRAME]);
+            }
+            for (d, &x) in scratch.frames[frame].iter_mut().zip(input.iter()) {
+                *d = if x.is_finite() {
+                    x.clamp(-MAX_INPUT, MAX_INPUT)
+                } else {
+                    0.0
+                };
             }
             scratch.talkers.push(Talker {
                 slot,

@@ -177,3 +177,48 @@ fn remove_session_ends_calls_and_keys() {
     assert!(!m.is_transmitting(1));
     assert!(!heard(&tick(&mut m, &[(1, 0.25)]), 2));
 }
+
+/// `a` talks to `b` on channel 1 and through an active call with its call key down.
+fn call_and_channel(level_db: f32, pan: f32) -> Mixer {
+    let cfg = show(
+        &[1],
+        vec![
+            person("a", vec![talk_only(1)]),
+            person("b", vec![assign(1, false, true, level_db, pan)]),
+        ],
+    );
+    let mut m = Mixer::new(&cfg);
+    m.add_session(1, &"a".into()).unwrap();
+    m.add_session(2, &"b".into()).unwrap();
+    m.key(1, 1, KeyAction::Down).unwrap();
+    let c = m.call_start(1, 2).unwrap();
+    m.call_answer(2, c).unwrap();
+    m.call_key(1, c, true).unwrap();
+    m
+}
+
+#[test]
+fn call_louder_than_channel_wins_at_0db_centre() {
+    let mut m = call_and_channel(-6.0, -1.0);
+    let out = tick(&mut m, &[(1, 0.25)]);
+    assert!(
+        out[&2].iter().all(|&s| s == 0.25),
+        "want 0.25 centre (call route), got {:?}",
+        &out[&2][..2]
+    );
+}
+
+#[test]
+fn channel_louder_than_call_wins_with_its_pan() {
+    let mut m = call_and_channel(6.0, -1.0);
+    let out = tick(&mut m, &[(1, 0.25)]);
+    let want = 0.25 * 10f32.powf(0.3);
+    for i in 0..connect_mixer::FRAME {
+        assert!(
+            (out[&2][2 * i] - want).abs() < 1e-6,
+            "left {}",
+            out[&2][2 * i]
+        );
+        assert_eq!(out[&2][2 * i + 1], 0.0, "right sample {i}");
+    }
+}

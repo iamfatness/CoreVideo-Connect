@@ -66,7 +66,9 @@ impl Mixer {
     /// (keys released, calls ended) and their ids returned, sorted. For the rest, keys on channels the
     /// member may no longer talk on are dropped (not suspended: a later grant does not restore them),
     /// listens it may no longer hear are dropped, and channels newly granted listen start listening at
-    /// the assign's level, as on join. Existing listen levels are kept.
+    /// the assign's level, as on join. A listen level persists only where the session itself set it
+    /// with [`Mixer::listen`]; every other listened channel takes the new assign's `level_db`. Pan
+    /// always follows the config.
     pub fn apply_config(&mut self, cfg: &ShowConfig) -> Vec<SessionId> {
         let show = Show::build(cfg);
         let mut gone: Vec<SessionId> = self
@@ -86,7 +88,10 @@ impl Mixer {
             s.down &= new.talk;
             s.latched &= new.talk;
             s.listen &= new.listen;
-            s.start_listening(new, new.listen & !old.listen);
+            s.overridden &= new.listen;
+            // Listened channels the session never set itself, plus newly granted ones: assign level.
+            let follow = (s.listen & !s.overridden) | (new.listen & !old.listen);
+            s.start_listening(new, follow);
             s.member = member;
             s.person = new.person.then_some(member);
         }
@@ -161,6 +166,7 @@ impl Mixer {
         if on {
             let i = (ch - 1) as usize;
             session.listen |= b;
+            session.overridden |= b;
             session.gain[i] = db_to_gain(clamp_level(level_db, t.level_db[i]));
         } else {
             session.listen &= !b;
