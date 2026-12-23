@@ -1,0 +1,47 @@
+[package]
+name = "connect-server"
+version = "0.1.0"
+description = "CoreVideo Connect mixer node: WebSocket control, str0m WebRTC media, Opus, per-listener mixes"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "connect-server"
+path = "src/main.rs"
+
+[dependencies]
+connect-proto.workspace = true
+connect-mixer.workspace = true
+# Never `insecure-test-key` here: a node build must refuse the committed test key. Only
+# [dev-dependencies] below enable it, for the in-process tests.
+connect-auth.workspace = true
+anyhow = "1.0.100"
+async-trait = "0.1.89"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+cpu-time = "1.0.0"
+crossbeam-channel = "0.5.15"
+opus.workspace = true
+rayon = "1.12.0"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Frame-mode WebRTC. aws-lc-rs crypto (the latency spike's measured build); no example deps.
+str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = "0.7.16"
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Threading"] }
+
+[dev-dependencies]
+# The in-process tests sign join tokens with the committed fixture key, so they need it trusted.
+connect-auth = { workspace = true, features = ["insecure-test-key"] }
+base64.workspace = true
+futures-util = "0.3.31"
+p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
+tokio-tungstenite = "0.28.0"
