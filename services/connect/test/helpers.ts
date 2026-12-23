@@ -13,13 +13,22 @@ export const T0 = 1_900_000_000;
 
 export type TestDeps = Deps & { clock: { now: number } };
 
-/** Deps with a settable clock, the static placer and a platform JWKS the test controls. */
-export function testDeps(over: Partial<Deps> & { platform?: Jwks } = {}): TestDeps {
-  const clock = { now: T0 };
+/**
+ * Deps with a settable clock, the static placer, a platform JWKS the test controls, no rate limit,
+ * and no allocator unless one is given.
+ */
+export function testDeps(over: Partial<Deps> & { platform?: Jwks; clock?: { now: number } } = {}): TestDeps {
+  const clock = over.clock ?? { now: T0 };
   return {
     placer: over.placer ?? new StaticPlacer(env.STATIC_NODE_URL),
     platformJwks: over.platformJwks ?? (async () => over.platform ?? { keys: [] }),
     now: over.now ?? (() => clock.now),
+    allocator:
+      over.allocator ??
+      (() => {
+        throw new Error("this test has no allocator");
+      }),
+    limit: over.limit ?? (async () => true),
     clock,
   };
 }

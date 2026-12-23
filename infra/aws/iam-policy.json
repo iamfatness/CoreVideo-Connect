@@ -1,0 +1,32 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListConnectNodes",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeInstances",
+      "Resource": "*"
+    },
+    {
+      "Sid": "StartStopTerminateConnectNodesOnly",
+      "Effect": "Allow",
+      "Action": ["ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances"],
+      "Resource": "arn:aws:ec2:us-east-1:ACCOUNT_ID:instance/*",
+      "Condition": { "StringEquals": { "aws:ResourceTag/corevideo-connect": "node" } }
+    },
+    {
+      "Sid": "LaunchOnlyFromTheConnectTemplate",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "*",
+      "Condition": { "ArnEquals": { "ec2:LaunchTemplate": "arn:aws:ec2:us-east-1:ACCOUNT_ID:launch-template/LAUNCH_TEMPLATE_ID" } }
+    },
+    {
+      "Sid": "TagOnlyAtLaunch",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-1:ACCOUNT_ID:instance/*",
+      "Condition": { "StringEquals": { "ec2:CreateAction": "RunInstances" } }
+    }
+  ]
+}

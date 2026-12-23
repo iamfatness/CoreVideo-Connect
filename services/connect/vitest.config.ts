@@ -17,6 +17,11 @@ const TEST_SECRETS = {
   CONNECT_SIGNING_JWK: readFileSync(`${fixtures}/connect-test-key.jwk.json`, "utf8"),
   NODE_SECRET: "test-node-secret-not-a-secret-0123456789",
   ADMIN_KEY: "test-admin-key-not-a-secret-0123456789ab",
+  NODE_SECRET_KEY: "test-node-secret-key-not-a-secret-012345",
+  // Never used to reach AWS or Cloudflare: capacity tests run on FakeCloud / FakeDns / fake fetch.
+  AWS_ACCESS_KEY_ID: "AKIDTESTNOTAREALKEY00",
+  AWS_SECRET_ACCESS_KEY: "test-aws-secret-not-a-secret-0123456789",
+  CF_DNS_TOKEN: "test-dns-token-not-a-secret-0123456789",
 };
 // Wrangler checks `secrets.required` before the bindings below apply.
 Object.assign(process.env, TEST_SECRETS);
@@ -35,6 +40,7 @@ export default defineConfig({
           PLATFORM_JWKS_URL: "https://manage.test/.well-known/jwks.json",
           TEST_MIGRATIONS: migrations,
           TEST_JOIN_VECTORS: readFileSync(`${fixtures}/join-tokens.json`, "utf8"),
+          TEST_IAM_POLICY: readFileSync("../../infra/aws/iam-policy.json", "utf8"),
         },
       },
     }),

@@ -1,7 +1,7 @@
 // Node-facing reads: GET /internal/shows/:id/config -> ShowConfig, /version -> {version}.
-// `Authorization: Bearer <NODE_SECRET>` (constant-time, checked in index.ts). Phase 0 has one static
-// node that may read every show; Task 12 replaces NODE_SECRET with per-node secrets scoped to the
-// shows placed on that node.
+// Authorized in index.ts (alloc/nodes.ts requireShowReader): a per-node secret reads only shows live
+// on that node (403 otherwise); the static NODE_SECRET reads every show, and only while
+// STATIC_NODE_URL is set (local dev and e2e).
 
 import { loadShow, showVersion } from "./db";
 import { fail, json } from "./http";

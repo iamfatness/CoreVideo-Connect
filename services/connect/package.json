@@ -16,5 +16,8 @@
     "typescript": "5.9.3",
     "vitest": "5.1.2",
     "wrangler": "4.176.0"
+  },
+  "dependencies": {
+    "aws4fetch": "1.0.20"
   }
 }

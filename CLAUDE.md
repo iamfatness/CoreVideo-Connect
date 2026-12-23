@@ -40,11 +40,24 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   conditional UPDATE and only on a `200`), signed-in joins (platform person access tokens verified by
   `src/platform-verify/`, a verbatim copy of `cvp-platform-core` `services/platform/src/verify/` at the
   commit named in each file header: never edit it, re-copy it), ES256 join tokens (`src/sign.ts`), JWKS,
-  node reads (`/internal/shows/:id/config|version`, `NODE_SECRET`) and the phase 0 bootstrap admin API
-  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). Join code sees only `Placer` (`src/placer.ts`;
-  `StaticPlacer` on `STATIC_NODE_URL` until Task 12). Config writes validate the whole new `ShowConfig`
+  node reads (`/internal/shows/:id/config|version`) and the phase 0 bootstrap admin API
+  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). Join code sees only `Placer` (`src/placer.ts`):
+  `StaticPlacer` while `STATIC_NODE_URL` is set (local dev, e2e; the static `NODE_SECRET` then reads every
+  show), otherwise the capacity placer (`src/alloc/`, Task 12). `/api/guest`, `/api/join` and node bootstrap
+  are rate limited per IP (`JOIN_LIMIT`, 300 a minute) Config writes validate the whole new `ShowConfig`
   (connect-proto `validate` rules plus Worker-only rules in `src/validate.ts`) and land as one
-  version-guarded D1 batch that bumps `shows.version`. The committed test key signs only with
+  version-guarded D1 batch that bumps `shows.version`. Capacity manager (`src/alloc/`, spec 5): one
+  `Allocator` Durable Object per region (`alloc:<region>`) serializes every placement and node change; state
+  is in D1 (`migrations/0002_capacity.sql`), and the money and never-on-air invariants are also conditional
+  SQL (a placement only if it fits 70% of capacity counting reported sessions, one live placement per show,
+  a node row only under `max_nodes`). Shows go best-fit on running nodes, else the stopped spare, else a
+  launch (EC2 Query API signed with `aws4fetch`, launch template only; `infra/aws/`). A cron every minute
+  ticks each region: scheduled starts 5 min early, show end 15 min after the last member, idle nodes drained
+  then stopped (StopInstances only after the node answered `200 {drained: true}`), one stopped spare, extras
+  terminated after 24 h, unhealthy after 3 missed reports, DNS (`n-<id>.NODE_DOMAIN`, TTL 60) rewritten on
+  start. Nodes bootstrap with a single-use 10-minute code (user data) for a per-node secret (HMAC of
+  `NODE_SECRET_KEY`, only its SHA-256 in D1) that reads only shows placed on that node. Tests run on
+  `FakeCloud`/`FakeDns`/fake node endpoints only (`test/alloc/`). The committed test key signs only with
   `ALLOW_TEST_KEY = "1"` (`.dev.vars` and `vitest.config.ts`; `wrangler.jsonc` must say `"0"`, which
   vitest enforces); otherwise every route answers 500. Nothing is deployed without the owner's yes
 
@@ -52,9 +65,12 @@ The plan's "Shared interfaces" section is the contract between crates and servic
 `connect-proto` types (implemented here), the Connect join token, and the Node to Worker capacity
 API (`POST /internal/nodes/:id/report` every 10 s; `POST /internal/drain` answers `200 {drained: true}`
 only with zero sessions, after which the node refuses `Hello` with `ErrorCode::Draining`, else
-`409 {sessions}`; `POST /internal/undrain`). Change the plan and the code together.
+`409 {sessions}`; `POST /internal/undrain`; the node secret comes from `POST /internal/nodes/bootstrap {code}`).
+Change the plan and the code together.
 
-Further crates, `web/` (client) and `infra/` arrive with later plan tasks; see the plan's file structure.
+`infra/aws/` holds the Connect-only IAM policy (`iam-policy.json`, checked by `test/alloc/aws.test.ts`) and
+the launch template and DNS notes. Further crates, `web/` (client) and `infra/node/` arrive with later plan
+tasks; see the plan's file structure.
 
 ## Build and test
 
