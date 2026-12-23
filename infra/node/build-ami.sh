@@ -29,8 +29,10 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
 
-here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../.." && pwd)
+# Windows-style paths under Git Bash (pwd -W): with path conversion off, Windows programs (git, the
+# aws CLI) must be handed D:/... paths, never /d/....
+here=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
+repo=$(cd "$here/../.." && { pwd -W 2>/dev/null || pwd; })
 # shellcheck source=images.env
 . "$here/images.env"
 
@@ -250,7 +252,7 @@ if [[ "$MODE" == yes ]]; then
 	done
 	state=$(aws --region "$REGION" --output text ec2 describe-images --image-ids "$AMI" --query 'Images[0].State')
 	if [[ "$state" != available ]]; then
-		echo "AMI $AMI is $state, not available; the builder is removed, the image kept for inspection" >&2
+		echo "AMI $AMI is $state, not available; removing the builder, keeping the image for inspection" >&2
 		exit 1
 	fi
 fi
