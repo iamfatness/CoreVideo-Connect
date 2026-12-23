@@ -123,7 +123,7 @@ fn sequence_wraps_at_65535() {
 fn depth_never_exceeds_target_plus_2_under_bursty_arrival() {
     let mut j = JitterBuffer::new();
     let mut seq = 0u16;
-    let mut check = |j: &mut JitterBuffer| {
+    let check = |j: &mut JitterBuffer| {
         j.tick();
         assert!(
             j.depth() <= j.extra() + 2,
@@ -212,11 +212,9 @@ fn underrun_grows_one_frame_then_drains_after_500ms() {
 #[test]
 fn extra_delay_capped_at_3_frames() {
     let mut j = JitterBuffer::new();
-    let mut seq = 0u16;
     // One packet every other tick: an underrun as soon as each refill plays out.
-    for _ in 0..400 {
+    for seq in 0..400u16 {
         j.push(seq, p(seq));
-        seq += 1;
         j.tick();
         assert!(j.extra() <= MAX_EXTRA);
         j.tick();

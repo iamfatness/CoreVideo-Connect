@@ -1,1 +1,893 @@
+//! The media side: one thread per show owns every str0m `Rtc`, Opus decoder and encoder of that
+//! show's sessions and its [`Mixer`], and ticks every 10 ms on absolute deadlines.
+//!
+//! Inputs reach the thread on two crossbeam channels: [`Cmd`] from the WebSocket tasks and
+//! [`rtc::Packet`] from the UDP reader. Everything it says to a client (`Welcome`, `Talking`,
+//! `Config`, call updates, errors) goes into that session's bounded tokio mpsc, so a client sees its
+//! messages in the order the mixer made them. A session whose queue is full is dropped rather than
+//! letting the media thread wait.
+//!
+//! Per tick: every session's jitter buffer is stepped; transmitting sessions are decoded (FEC or PLC
+//! as the buffer says), the rest skip the decoder; the mixer builds every personal mix; the stereo
+//! encodes run in parallel on a rayon pool; frames go to each `Rtc`. Then liveness (3 s without audio
+//! while keyed, a dead `Rtc`, media never connected) and `Talking` (at most every 100 ms, only on
+//! change).
+
+pub mod codec;
 pub mod jitter;
+pub mod rtc;
+
+use std::collections::{HashMap, HashSet};
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use connect_mixer::{FRAME, MixError, Mixer};
+use connect_proto::{
+    CallId, CallState, ChannelId, ErrorCode, KeyAction, MemberId, ServerMsg, SessionId, ShowConfig,
+    ShowId,
+};
+use crossbeam_channel::{Receiver, Sender, select};
+use rayon::prelude::*;
+use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
+use str0m::net::{Protocol, Receive};
+use str0m::{Event, Input, Output, Rtc};
+use tokio::sync::{mpsc, oneshot};
+
+use jitter::JitterBuffer;
+use rtc::{Demux, PACKET_QUEUE, Packet};
+
+/// Tick period.
+pub const TICK: Duration = Duration::from_millis(10);
+/// A transmitting session with no audio for this long is removed (Review Focus 1).
+pub const SILENT_LIMIT: Duration = Duration::from_secs(3);
+/// A session whose media never connects is removed after this.
+pub const CONNECT_LIMIT: Duration = Duration::from_secs(20);
+/// `Talking` is sent at most this often.
+pub const TALKING_EVERY: Duration = Duration::from_millis(100);
+/// Messages queued per client before it counts as stuck and is dropped.
+pub const OUT_QUEUE: usize = 256;
+/// Wake this long before a tick, then sleep precisely to it.
+const GUARD: Duration = Duration::from_millis(2);
+/// The last part of the precise sleep is spun (spike: lateness reflects scheduling, not timer slop).
+const SPIN_US: u64 = 300;
+/// Behind by more than this (a stalled host), the schedule restarts instead of bursting ticks.
+const RESYNC: Duration = Duration::from_millis(50);
+/// Parallel encode below this many sessions costs more than it saves.
+const PAR_MIN: usize = 4;
+/// Commands handled per wake, so a flood cannot starve the tick.
+const CMD_BATCH: usize = 256;
+
+/// Node-wide counters (reports, tests).
+#[derive(Default, Debug)]
+pub struct Stats {
+    /// Ticks run, all shows.
+    pub ticks: AtomicU64,
+    /// Ticks that finished after the next deadline.
+    pub overruns: AtomicU64,
+    /// RTP packets with an empty payload (padding only), dropped before the jitter buffer.
+    pub padding_dropped: AtomicU64,
+    /// RTP audio packets handed to a jitter buffer.
+    pub audio_packets: AtomicU64,
+    /// Frames decoded (packet, FEC or PLC).
+    pub decoded: AtomicU64,
+    /// Largest jitter-buffer extra delay seen, frames.
+    pub max_jitter_extra: AtomicU64,
+    /// Datagrams the shared socket could not take (send buffer full).
+    pub send_dropped: AtomicU64,
+}
+
+/// What the media thread puts in a client's queue.
+#[derive(Debug)]
+pub enum Outbound {
+    Msg(ServerMsg),
+    /// Send this, then close the socket.
+    Close(ServerMsg),
+}
+
+pub type OutTx = mpsc::Sender<Outbound>;
+
+/// Control commands for a show's media thread.
+pub enum Cmd {
+    Add {
+        session: SessionId,
+        member: MemberId,
+        rtc: Box<Rtc>,
+        ufrag: String,
+        sdp_answer: String,
+        out: OutTx,
+        /// `Ok` once `Welcome` is queued.
+        reply: oneshot::Sender<Result<(), ErrorCode>>,
+    },
+    Remove {
+        session: SessionId,
+    },
+    Key {
+        session: SessionId,
+        channel: ChannelId,
+        action: KeyAction,
+    },
+    /// `level_db` is already checked finite and in range at the wire.
+    Listen {
+        session: SessionId,
+        channel: ChannelId,
+        on: bool,
+        level_db: f32,
+    },
+    CallStart {
+        session: SessionId,
+        to: SessionId,
+    },
+    CallAnswer {
+        session: SessionId,
+        call: CallId,
+    },
+    CallEnd {
+        session: SessionId,
+        call: CallId,
+    },
+    CallKey {
+        session: SessionId,
+        call: CallId,
+        down: bool,
+    },
+    /// A newer, validated show config.
+    ApplyConfig(Box<ShowConfig>),
+    Stop,
+}
+
+/// Process-wide timing setup (Windows: 1 ms timer resolution). Real-time thread priority is per thread.
+pub(crate) mod clock {
+    use std::time::{Duration, Instant};
+
+    #[cfg(windows)]
+    pub fn hires_process() {
+        // SAFETY: plain Win32 call with a constant argument.
+        unsafe {
+            windows_sys::Win32::Media::timeBeginPeriod(1);
+        }
+    }
+    #[cfg(not(windows))]
+    pub fn hires_process() {}
+
+    /// Windows: time-critical priority for the calling thread. Elsewhere the default scheduler
+    /// (Linux nodes run the mixer with nothing else competing).
+    #[cfg(windows)]
+    pub fn realtime_thread() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        // SAFETY: the pseudo-handle of the calling thread is always valid.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
+    }
+    #[cfg(not(windows))]
+    pub fn realtime_thread() {}
+
+    /// Sleeps until an absolute deadline, spinning the last `spin_us`.
+    pub fn sleep_until(deadline: Instant, spin_us: u64) {
+        let now = Instant::now();
+        if deadline <= now {
+            return;
+        }
+        let left = deadline - now;
+        let spin = Duration::from_micros(spin_us);
+        if left > spin {
+            std::thread::sleep(left - spin);
+        }
+        while Instant::now() < deadline {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+/// The pool every show's parallel encodes run on, at real-time priority.
+fn encode_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|i| format!("opus-enc-{i}"))
+            .start_handler(|_| clock::realtime_thread())
+            .build()
+            .expect("encode pool")
+    })
+}
+
+/// A running show's media thread.
+pub struct MediaHandle {
+    pub cmd: Sender<Cmd>,
+    pub packets: Sender<Packet>,
+    pub thread: std::thread::JoinHandle<()>,
+}
+
+/// Shared node plumbing every media thread uses.
+#[derive(Clone)]
+pub struct MediaEnv {
+    pub socket: Arc<UdpSocket>,
+    pub demux: Arc<Demux>,
+    /// The host candidate (public IP and the socket's port): the `destination` of every receive.
+    pub local: SocketAddr,
+    pub stats: Arc<Stats>,
+}
+
+/// Starts the media thread for `show` with its first config.
+pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHandle> {
+    let (cmd, cmd_rx) = crossbeam_channel::unbounded();
+    let (packets, pkt_rx) = crossbeam_channel::bounded(PACKET_QUEUE);
+    let thread = Show {
+        show: show.clone(),
+        mixer: Mixer::new(cfg),
+        sessions: Vec::new(),
+        index: HashMap::new(),
+        inputs: HashMap::new(),
+        out: HashMap::new(),
+        cmd_rx,
+        pkt_rx,
+        pkt_tx: packets.clone(),
+        env,
+        talking_dirty: false,
+        talking_sent: None,
+        dropped: Vec::new(),
+    };
+    let thread = std::thread::Builder::new()
+        .name(format!("media-{show}"))
+        .spawn(move || thread.run())?;
+    Ok(MediaHandle {
+        cmd,
+        packets,
+        thread,
+    })
+}
+
+struct Session {
+    id: SessionId,
+    rtc: Rtc,
+    mid: Option<Mid>,
+    pt: Option<Pt>,
+    connected: bool,
+    failed: bool,
+    joined: Instant,
+    next_timeout: Instant,
+    jitter: JitterBuffer,
+    dec: opus::Decoder,
+    enc: opus::Encoder,
+    packet: [u8; codec::MAX_PACKET],
+    packet_len: usize,
+    rtp_time: u64,
+    last_audio: Option<Instant>,
+    transmit_since: Option<Instant>,
+    out: OutTx,
+    /// Channels in this member's view; `Talking` is filtered to them.
+    channels: Vec<ChannelId>,
+    talking: Vec<(ChannelId, Vec<SessionId>)>,
+}
+
+struct Show {
+    show: ShowId,
+    mixer: Mixer,
+    sessions: Vec<Session>,
+    index: HashMap<SessionId, usize>,
+    /// Every session has an entry from `Add` on, so ticks never allocate for a newcomer.
+    inputs: HashMap<SessionId, [f32; FRAME]>,
+    out: HashMap<SessionId, [f32; 2 * FRAME]>,
+    cmd_rx: Receiver<Cmd>,
+    pkt_rx: Receiver<Packet>,
+    pkt_tx: Sender<Packet>,
+    env: MediaEnv,
+    talking_dirty: bool,
+    talking_sent: Option<Instant>,
+    /// Sessions whose queue overflowed or that must go; removed after the current step.
+    dropped: Vec<(SessionId, Option<ServerMsg>)>,
+}
+
+enum Flow {
+    Go,
+    Stop,
+}
+
+fn not_permitted(what: &str) -> ServerMsg {
+    ServerMsg::Error {
+        code: ErrorCode::NotPermitted,
+        message: what.into(),
+    }
+}
+
+impl Show {
+    fn run(mut self) {
+        clock::realtime_thread();
+        tracing::info!(show = %self.show, "media thread up");
+        let mut next_tick = Instant::now() + TICK;
+        'ticks: loop {
+            // Wait for input until just before the tick.
+            loop {
+                let now = Instant::now();
+                if now + GUARD >= next_tick {
+                    break;
+                }
+                let due = self.earliest_timeout();
+                if due <= now {
+                    self.timeouts(now);
+                    continue;
+                }
+                let wait = due.min(next_tick - GUARD) - now;
+                let flow = select! {
+                    recv(self.cmd_rx) -> c => match c {
+                        Ok(c) => self.command(c),
+                        Err(_) => Flow::Stop,
+                    },
+                    recv(self.pkt_rx) -> p => {
+                        if let Ok(p) = p {
+                            self.packet(p);
+                        }
+                        Flow::Go
+                    },
+                    default(wait) => Flow::Go,
+                };
+                self.reap();
+                if let Flow::Stop = flow {
+                    break 'ticks;
+                }
+            }
+            clock::sleep_until(next_tick, SPIN_US);
+            // Everything that arrived before the deadline makes this tick.
+            for _ in 0..CMD_BATCH {
+                match self.cmd_rx.try_recv() {
+                    Ok(c) => {
+                        if let Flow::Stop = self.command(c) {
+                            break 'ticks;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            while let Ok(p) = self.pkt_rx.try_recv() {
+                self.packet(p);
+            }
+            let start = Instant::now();
+            self.tick(start);
+            self.reap();
+            let end = Instant::now();
+            self.env.stats.ticks.fetch_add(1, Ordering::Relaxed);
+            next_tick += TICK;
+            if end > next_tick {
+                self.env.stats.overruns.fetch_add(1, Ordering::Relaxed);
+                if end > next_tick + RESYNC {
+                    tracing::warn!(
+                        show = %self.show,
+                        behind_ms = (end - next_tick).as_millis() as u64,
+                        "media thread fell behind; restarting the tick schedule"
+                    );
+                    next_tick = end + TICK;
+                }
+            }
+        }
+        for s in &self.sessions {
+            self.env.demux.remove(s.id);
+        }
+        tracing::info!(show = %self.show, "media thread down");
+    }
+
+    fn earliest_timeout(&self) -> Instant {
+        self.sessions
+            .iter()
+            .map(|s| s.next_timeout)
+            .min()
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(1))
+    }
+
+    fn timeouts(&mut self, now: Instant) {
+        for i in 0..self.sessions.len() {
+            if self.sessions[i].next_timeout <= now {
+                if let Err(e) = self.sessions[i].rtc.handle_input(Input::Timeout(now)) {
+                    tracing::warn!(session = self.sessions[i].id, "rtc timeout: {e}");
+                    self.sessions[i].failed = true;
+                }
+                self.drain(i, now);
+            }
+        }
+    }
+
+    fn packet(&mut self, p: Packet) {
+        let Some(&i) = self.index.get(&p.session) else {
+            return;
+        };
+        let Ok(contents) = p.data.as_slice().try_into() else {
+            return;
+        };
+        let input = Input::Receive(
+            p.at,
+            Receive {
+                proto: Protocol::Udp,
+                source: p.source,
+                destination: self.env.local,
+                contents,
+            },
+        );
+        let s = &mut self.sessions[i];
+        if !s.rtc.accepts(&input) {
+            return;
+        }
+        if let Err(e) = s.rtc.handle_input(input) {
+            tracing::debug!(session = s.id, "rtc input: {e}");
+        }
+        self.drain(i, p.at);
+    }
+
+    /// Runs `Rtc::poll_output` until it asks for a timeout.
+    fn drain(&mut self, i: usize, now: Instant) {
+        let stats = &self.env.stats;
+        let s = &mut self.sessions[i];
+        loop {
+            match s.rtc.poll_output() {
+                Ok(Output::Timeout(t)) => {
+                    s.next_timeout = t;
+                    return;
+                }
+                Ok(Output::Transmit(t)) => {
+                    if self.env.socket.send_to(&t.contents, t.destination).is_err() {
+                        stats.send_dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Ok(Output::Event(e)) => match e {
+                    Event::Connected => {
+                        s.connected = true;
+                        tracing::info!(session = s.id, "media connected");
+                    }
+                    Event::MediaAdded(m) if m.kind == MediaKind::Audio => {
+                        s.mid = Some(m.mid);
+                    }
+                    Event::MediaData(d) => {
+                        if d.data.is_empty() {
+                            // RTP padding (Chrome probes about every 5 s): not audio, never decoded.
+                            stats.padding_dropped.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        stats.audio_packets.fetch_add(1, Ordering::Relaxed);
+                        s.last_audio = Some(now);
+                        s.jitter.push(**d.seq_range.start() as u16, d.data);
+                    }
+                    Event::IceConnectionStateChange(st) => {
+                        tracing::debug!(session = s.id, "ice {st:?}");
+                    }
+                    _ => {}
+                },
+                Err(e) => {
+                    tracing::warn!(session = s.id, "rtc: {e}");
+                    s.failed = true;
+                    s.next_timeout = now + Duration::from_secs(1);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Queues `m` for `session`; a full queue drops the session.
+    fn send(&mut self, session: SessionId, m: ServerMsg) {
+        let Some(&i) = self.index.get(&session) else {
+            return;
+        };
+        if let Err(e) = self.sessions[i].out.try_send(Outbound::Msg(m)) {
+            if let mpsc::error::TrySendError::Full(_) = e {
+                tracing::warn!(session, "client queue full; dropping the session");
+            }
+            self.dropped.push((session, None));
+        }
+    }
+
+    /// Every call as (call, lower session, higher session).
+    fn calls(&self) -> Vec<(CallId, SessionId, SessionId)> {
+        let mut v = Vec::new();
+        for s in &self.sessions {
+            for (call, peer, _) in self.mixer.calls_of(s.id) {
+                if s.id < peer {
+                    v.push((call, s.id, peer));
+                }
+            }
+        }
+        v
+    }
+
+    /// Tells both sides of every call in `before` that is gone now.
+    fn calls_ended(&mut self, before: Vec<(CallId, SessionId, SessionId)>, reason: &str) {
+        let now: HashSet<CallId> = self.calls().into_iter().map(|c| c.0).collect();
+        for (call, a, b) in before {
+            if !now.contains(&call) {
+                for s in [a, b] {
+                    self.send(
+                        s,
+                        ServerMsg::CallUpdate {
+                            call,
+                            state: CallState::Ended {
+                                reason: reason.into(),
+                            },
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Takes a session out of the mixer and this thread (keys released, calls ended and both sides
+    /// told). `last` is queued before the close; `None` closes silently.
+    fn remove(&mut self, session: SessionId, last: Option<ServerMsg>, reason: &str) {
+        if !self.index.contains_key(&session) {
+            return;
+        }
+        let before = self.calls();
+        self.mixer.remove_session(session);
+        self.calls_ended(before, reason);
+        self.forget(session, last);
+    }
+
+    /// Drops a session's media state (already out of the mixer).
+    fn forget(&mut self, session: SessionId, last: Option<ServerMsg>) {
+        let Some(i) = self.index.remove(&session) else {
+            return;
+        };
+        let mut s = self.sessions.swap_remove(i);
+        if let Some(moved) = self.sessions.get(i) {
+            self.index.insert(moved.id, i);
+        }
+        self.env.demux.remove(session);
+        self.inputs.remove(&session);
+        self.out.remove(&session);
+        s.rtc.disconnect();
+        if let Some(m) = last {
+            let _ = s.out.try_send(Outbound::Close(m));
+        }
+        self.talking_dirty = true;
+    }
+
+    /// Removes what `send` or the liveness checks marked.
+    fn reap(&mut self) {
+        while let Some((s, last)) = self.dropped.pop() {
+            self.remove(s, last, "left");
+        }
+    }
+
+    fn command(&mut self, c: Cmd) -> Flow {
+        match c {
+            Cmd::Add {
+                session,
+                member,
+                rtc,
+                ufrag,
+                sdp_answer,
+                out,
+                reply,
+            } => {
+                let r = self.add(session, member, *rtc, ufrag, sdp_answer, out);
+                let ok = r.is_ok();
+                if reply.send(r).is_err() && ok {
+                    // The WebSocket task is gone already.
+                    self.remove(session, None, "left");
+                }
+            }
+            Cmd::Remove { session } => self.remove(session, None, "left"),
+            Cmd::Key {
+                session,
+                channel,
+                action,
+            } => {
+                if self.mixer.key(session, channel, action).is_err() {
+                    self.send(session, not_permitted("no talk permission on that channel"));
+                }
+                self.talking_dirty = true;
+            }
+            Cmd::Listen {
+                session,
+                channel,
+                on,
+                level_db,
+            } => {
+                if self.mixer.listen(session, channel, on, level_db).is_err() {
+                    self.send(
+                        session,
+                        not_permitted("no listen permission on that channel"),
+                    );
+                }
+            }
+            Cmd::CallStart { session, to } => match self.mixer.call_start(session, to) {
+                Ok(call) => {
+                    self.send(
+                        session,
+                        ServerMsg::CallUpdate {
+                            call,
+                            state: CallState::Ringing,
+                        },
+                    );
+                    self.send(
+                        to,
+                        ServerMsg::CallIncoming {
+                            call,
+                            from: session,
+                        },
+                    );
+                }
+                Err(_) => self.send(session, not_permitted("call refused")),
+            },
+            Cmd::CallAnswer { session, call } => match self.mixer.call_answer(session, call) {
+                Ok(()) => {
+                    let peer = self.peer(session, call);
+                    for s in [Some(session), peer].into_iter().flatten() {
+                        self.send(
+                            s,
+                            ServerMsg::CallUpdate {
+                                call,
+                                state: CallState::Active,
+                            },
+                        );
+                    }
+                }
+                Err(e) => self.send(session, call_error(e)),
+            },
+            Cmd::CallEnd { session, call } => {
+                let before = self.calls();
+                match self.mixer.call_end(session, call) {
+                    Ok(()) => self.calls_ended(before, "ended"),
+                    Err(e) => self.send(session, call_error(e)),
+                }
+            }
+            Cmd::CallKey {
+                session,
+                call,
+                down,
+            } => {
+                if let Err(e) = self.mixer.call_key(session, call, down) {
+                    self.send(session, call_error(e));
+                }
+            }
+            Cmd::ApplyConfig(cfg) => self.apply_config(&cfg),
+            Cmd::Stop => return Flow::Stop,
+        }
+        Flow::Go
+    }
+
+    fn peer(&self, session: SessionId, call: CallId) -> Option<SessionId> {
+        self.mixer
+            .calls_of(session)
+            .into_iter()
+            .find(|c| c.0 == call)
+            .map(|c| c.1)
+    }
+
+    fn add(
+        &mut self,
+        session: SessionId,
+        member: MemberId,
+        rtc: Rtc,
+        ufrag: String,
+        sdp_answer: String,
+        out: OutTx,
+    ) -> Result<(), ErrorCode> {
+        if self.index.contains_key(&session) {
+            return Err(ErrorCode::Internal);
+        }
+        let view = match self.mixer.add_session(session, &member) {
+            Ok(v) => v,
+            Err(MixError::UnknownMember) => return Err(ErrorCode::NotAMember),
+            Err(_) => return Err(ErrorCode::Internal),
+        };
+        let (dec, enc) = match (codec::decoder(), codec::encoder()) {
+            (Ok(d), Ok(e)) => (d, e),
+            _ => {
+                self.mixer.remove_session(session);
+                return Err(ErrorCode::Internal);
+            }
+        };
+        let channels = view.channels.iter().map(|c| c.channel.id).collect();
+        let welcome = ServerMsg::Welcome {
+            session,
+            member,
+            sdp_answer,
+            show: view,
+        };
+        if out.try_send(Outbound::Msg(welcome)).is_err() {
+            self.mixer.remove_session(session);
+            return Err(ErrorCode::Internal);
+        }
+        let now = Instant::now();
+        self.index.insert(session, self.sessions.len());
+        self.sessions.push(Session {
+            id: session,
+            rtc,
+            mid: None,
+            pt: None,
+            connected: false,
+            failed: false,
+            joined: now,
+            next_timeout: now,
+            jitter: JitterBuffer::new(),
+            dec,
+            enc,
+            packet: [0; codec::MAX_PACKET],
+            packet_len: 0,
+            rtp_time: 0,
+            last_audio: None,
+            transmit_since: None,
+            out,
+            channels,
+            talking: Vec::new(),
+        });
+        // Carried review item: the tick never allocates for a newcomer.
+        self.inputs.insert(session, [0.0; FRAME]);
+        self.out.insert(session, [0.0; 2 * FRAME]);
+        self.env.demux.add(ufrag, session, self.pkt_tx.clone());
+        self.talking_dirty = true;
+        let i = self.sessions.len() - 1;
+        self.drain(i, now);
+        Ok(())
+    }
+
+    fn apply_config(&mut self, cfg: &ShowConfig) {
+        let before = self.calls();
+        let removed = self.mixer.apply_config(cfg);
+        // Calls of removed members ended inside apply_config: tell both sides (the removed side
+        // still has its queue here).
+        self.calls_ended(before, "removed from the show");
+        for s in removed {
+            self.forget(
+                s,
+                Some(ServerMsg::Error {
+                    code: ErrorCode::NotAMember,
+                    message: "removed from the show".into(),
+                }),
+            );
+        }
+        let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
+        for id in ids {
+            if let Some(view) = self.mixer.view(id) {
+                let i = self.index[&id];
+                self.sessions[i].channels = view.channels.iter().map(|c| c.channel.id).collect();
+                self.send(id, ServerMsg::Config { show: view });
+            }
+        }
+        self.talking_dirty = true;
+        tracing::info!(show = %self.show, version = cfg.version, "config applied");
+    }
+
+    fn tick(&mut self, now: Instant) {
+        let stats = self.env.stats.clone();
+        // 1. Jitter buffers and decode.
+        for s in &mut self.sessions {
+            let play = s.jitter.tick();
+            stats
+                .max_jitter_extra
+                .fetch_max(s.jitter.extra() as u64, Ordering::Relaxed);
+            let transmitting = self.mixer.is_transmitting(s.id);
+            match (transmitting, s.transmit_since) {
+                (true, None) => s.transmit_since = Some(now),
+                (false, Some(_)) => s.transmit_since = None,
+                _ => {}
+            }
+            let Some(pcm) = self.inputs.get_mut(&s.id) else {
+                continue;
+            };
+            if transmitting {
+                if codec::decode(&mut s.dec, &play, pcm) != codec::Decoded::Silence {
+                    stats.decoded.fetch_add(1, Ordering::Relaxed);
+                }
+            } else {
+                // Not keyed: the mixer ignores this input; skip the decoder, keep the buffer flowing.
+                pcm.fill(0.0);
+            }
+        }
+
+        // 2. Every personal mix.
+        self.mixer.mix(&self.inputs, &mut self.out);
+
+        // 3. Encode, in parallel when it pays.
+        let out = &self.out;
+        let encode = |s: &mut Session| {
+            s.packet_len = match (s.connected, out.get(&s.id)) {
+                (true, Some(pcm)) => codec::encode(&mut s.enc, pcm, &mut s.packet),
+                _ => 0,
+            };
+        };
+        if self.sessions.len() >= PAR_MIN {
+            encode_pool().install(|| self.sessions.par_iter_mut().for_each(encode));
+        } else {
+            self.sessions.iter_mut().for_each(encode);
+        }
+
+        // 4. Send.
+        for i in 0..self.sessions.len() {
+            let s = &mut self.sessions[i];
+            if s.packet_len == 0 {
+                continue;
+            }
+            let Some(mid) = s.mid else { continue };
+            if s.pt.is_none() {
+                s.pt = s.rtc.writer(mid).and_then(|w| {
+                    w.payload_params()
+                        .find(|p| p.spec().codec == str0m::format::Codec::Opus)
+                        .map(|p| p.pt())
+                });
+            }
+            let (Some(pt), Some(w)) = (s.pt, s.rtc.writer(mid)) else {
+                continue;
+            };
+            let t = MediaTime::new(s.rtp_time, Frequency::FORTY_EIGHT_KHZ);
+            if let Err(e) = w.write(pt, now, t, &s.packet[..s.packet_len]) {
+                tracing::debug!(session = s.id, "write: {e}");
+            }
+            s.rtp_time += FRAME as u64;
+            self.drain(i, now);
+        }
+
+        // 5. Liveness.
+        for s in &self.sessions {
+            let reason = if s.failed || !s.rtc.is_alive() {
+                Some("media connection closed")
+            } else if !s.connected && now.duration_since(s.joined) > CONNECT_LIMIT {
+                Some("media did not connect")
+            } else if let Some(since) = s.transmit_since {
+                let heard = s.last_audio.map_or(since, |a| a.max(since));
+                (now.duration_since(heard) > SILENT_LIMIT).then_some("no audio for 3 s while keyed")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                tracing::info!(session = s.id, reason, "removing session");
+                self.dropped.push((
+                    s.id,
+                    Some(ServerMsg::Error {
+                        code: ErrorCode::Internal,
+                        message: reason.into(),
+                    }),
+                ));
+            }
+        }
+        if !self.dropped.is_empty() {
+            self.reap();
+        }
+
+        // 6. Talking.
+        if self.talking_dirty
+            && self
+                .talking_sent
+                .is_none_or(|t| now.duration_since(t) >= TALKING_EVERY)
+        {
+            self.talking_dirty = false;
+            self.talking_sent = Some(now);
+            let all = self.mixer.talking();
+            let mut sends = Vec::new();
+            for s in &mut self.sessions {
+                let mine: Vec<(ChannelId, Vec<SessionId>)> = all
+                    .iter()
+                    .filter(|(c, _)| s.channels.contains(c))
+                    .cloned()
+                    .collect();
+                if mine != s.talking {
+                    s.talking = mine.clone();
+                    sends.push((s.id, mine));
+                }
+            }
+            for (id, channels) in sends {
+                self.send(id, ServerMsg::Talking { channels });
+            }
+        }
+    }
+}
+
+fn call_error(e: MixError) -> ServerMsg {
+    match e {
+        MixError::NoSuchCall => not_permitted("no such call"),
+        _ => not_permitted("not permitted on that call"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_until_is_not_early() {
+        let d = Instant::now() + Duration::from_millis(3);
+        clock::sleep_until(d, SPIN_US);
+        assert!(Instant::now() >= d);
+    }
+}

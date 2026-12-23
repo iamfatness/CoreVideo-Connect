@@ -22,6 +22,7 @@ async-trait = "0.1.89"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 cpu-time = "1.0.0"
 crossbeam-channel = "0.5.15"
+futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }
 opus.workspace = true
 rayon = "1.12.0"
 reqwest.workspace = true
@@ -42,6 +43,5 @@ windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Thr
 # The in-process tests sign join tokens with the committed fixture key, so they need it trusted.
 connect-auth = { workspace = true, features = ["insecure-test-key"] }
 base64.workspace = true
-futures-util = "0.3.31"
 p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
 tokio-tungstenite = "0.28.0"
