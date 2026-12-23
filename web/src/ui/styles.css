@@ -45,7 +45,7 @@ button { cursor: pointer; }
 
 /* Shell. The dock (top bar with the live bar, alert bars, call rows) is sticky: an open mic, an alert
    or a ringing call never scrolls out of view. */
-.dock { position: sticky; top: 0; z-index: 10; background: var(--ground); }
+.dock { position: sticky; top: 0; z-index: 10; background: var(--ground); max-height: 50vh; max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; }
 .top { position: relative; display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .mark { width: 28px; height: 28px; flex: none; color: var(--ink); }
@@ -103,7 +103,12 @@ kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; 
 .call .acts .stop { margin-left: 16px; }
 /* The call's talk key is a full talk key (same height as a channel's), green like the call. */
 .call .calltalk { --ch: var(--ok); position: relative; width: 240px; min-height: 96px; }
-.call .calltalk kbd { position: absolute; top: 8px; right: 8px; }
+.call .calltalk kbd { position: absolute; top: 8px; right: 8px; min-width: 26px; height: 26px; font: 700 20px/1 Barlow, sans-serif; color: var(--ink); }
+/* A ring the browser will not play (no gesture yet): the call row pulses instead (colour only). */
+@keyframes ringpulse { 0%, 100% { background: color-mix(in oklch, var(--ok) 14%, var(--surface)); } 50% { background: color-mix(in oklch, var(--ok) 42%, var(--surface)); } }
+.app[data-ring-audible="no"] .call.ringing { border-width: 3px; }
+@media (prefers-reduced-motion: no-preference) { .app[data-ring-audible="no"] .call.ringing { animation: ringpulse 1s ease-in-out infinite; } }
+@media (prefers-reduced-motion: reduce) { .app[data-ring-audible="no"] .call.ringing { background: color-mix(in oklch, var(--ok) 36%, var(--surface)); } }
 
 /* Channel tiles */
 .grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 16px 20px 96px; }
@@ -179,13 +184,15 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
   .alertbar { padding: 10px 14px; flex-wrap: wrap; }
   .row { padding: 10px 14px; }
   .row h2 { display: none; }
-  .call { flex-wrap: wrap; }
-  .call .acts { margin-left: 0; width: 100%; }
-  .call .acts .btn { flex: 1; height: 48px; }
-  .call .acts { flex-wrap: wrap; }
-  .call .calltalk { width: 100%; min-height: 72px; }
-  .call .calltalk kbd { display: none; }
-  .call .acts .stop { margin-left: 24px; }
+  /* Compact call row on phones: one line, 48 px keys, so the sticky dock stays small. */
+  .call { flex-wrap: wrap; gap: 8px; padding: 6px 6px 6px 10px; }
+  .call .who { font-size: 16px; }
+  .call .acts { margin-left: auto; gap: 6px; }
+  .call .acts .btn { height: 48px; padding: 0 12px; }
+  .call .acts .stop { margin-left: 0; }
+  .call .acts .stop .label { display: none; }
+  .call .calltalk { width: auto; min-width: 96px; min-height: 48px; font-size: 18px; }
+  .call .calltalk small, .call .calltalk kbd { display: none; }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 88px; }
   .tile { min-height: 0; padding: 10px; grid-template-rows: auto 22px auto auto; gap: 6px; }
   .tile .who { font-size: 16px; }
@@ -199,4 +206,12 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 @container app (min-width: 721px) and (max-width: 1100px) {
   .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .keys { display: none; }
+}
+/* Short screens (a phone in landscape): the same compact call row and a slimmer row padding. */
+@media (max-height: 520px) {
+  .row { min-height: 0; padding-block: 6px; }
+  .call { gap: 8px; padding: 4px 6px 4px 10px; }
+  .call .acts .btn { height: 48px; }
+  .call .calltalk { width: auto; min-width: 120px; min-height: 48px; font-size: 18px; }
+  .call .calltalk small, .call .calltalk kbd { display: none; }
 }

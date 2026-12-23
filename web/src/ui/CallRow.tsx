@@ -132,9 +132,9 @@ export function CallRows({ calls, roster, me, canCall, micOk, dispatch }: Props)
                     <kbd aria-hidden="true">`</kbd>
                   </button>
                 )}
-                <button className="btn stop" type="button" onClick={() => dispatch({ type: "call_end", call: c.call })}>
+                <button className="btn stop" type="button" aria-label="Hang up" onClick={() => dispatch({ type: "call_end", call: c.call })}>
                   <Hang />
-                  Hang up
+                  <span className="label">Hang up</span>
                 </button>
               </div>
             </div>

@@ -6,7 +6,7 @@ import type { PanelStore } from "../state/store";
 import { CallRows } from "../ui/CallRow";
 import { Leave, Link, LinkOff, Mark, Mic, MicOff } from "../ui/icons";
 import { stripForCode } from "../ui/keys";
-import { Ringer } from "../ui/ring";
+import { Ringer, ringLabel } from "../ui/ring";
 import { Tile } from "../ui/Tile";
 
 /** The control link as the operator sees it. */
@@ -127,19 +127,51 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
   const ringer = useRef<Ringer | null>(null);
   useEffect(() => () => ringer.current?.close(), []);
   const caller = ringingFrom(s, now);
+  const ringing = caller !== null;
+  const sinkRef = useRef(sinkId);
+  sinkRef.current = sinkId;
+  const [ringAudible, setRingAudible] = useState(true);
   useEffect(() => {
-    if (caller === null) {
+    if (!ringing) {
       ringer.current?.stop();
+      setRingAudible(true);
       return;
     }
     ringer.current ??= new Ringer();
-    ringer.current.start(sinkId);
-    const base = document.title;
-    document.title = `Call · ${caller} · ${base}`;
+    let alive = true;
+    void ringer.current.start(sinkRef.current).then((audible) => alive && setRingAudible(audible));
     return () => {
+      alive = false;
+    };
+  }, [ringing]);
+  // Re-checked every tick while ringing: a gesture can unlock audio mid-ring.
+  useEffect(() => {
+    if (ringing && ringer.current) setRingAudible(ringer.current.audible);
+  }, [now, ringing]);
+  // The output device can change mid-ring.
+  useEffect(() => {
+    if (ringer.current?.ringing) void ringer.current.setSink(sinkId);
+  }, [sinkId]);
+  // Tab title while ringing; when the ring cannot be heard it flips, so the tab itself pulses.
+  const silentRing = ringing && !ringAudible;
+  useEffect(() => {
+    if (!ringing) return;
+    const base = document.title;
+    const label = ringLabel(caller ?? "");
+    const full = `${label} · ${base}`;
+    document.title = full;
+    let flip = false;
+    const id = silentRing
+      ? setInterval(() => {
+          flip = !flip;
+          document.title = flip ? label : full;
+        }, 800)
+      : undefined;
+    return () => {
+      clearInterval(id);
       document.title = base;
     };
-  }, [caller, sinkId]);
+  }, [ringing, caller, silentRing]);
 
   const name = (sess: number) => s.roster.find((r) => r.session === sess)?.name ?? "";
   const keyed = s.channels.filter((c) => s.talk[c.channel.id]).map((c) => c.channel.name);
@@ -154,7 +186,8 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
       data-live={liveLabel ? "on" : "off"}
       data-link={up ? "up" : "down"}
       data-mic={micStream ? "ok" : "none"}
-      data-ring={caller === null ? "off" : "on"}
+      data-ring={ringing ? "on" : "off"}
+      data-ring-audible={silentRing ? "no" : "yes"}
     >
       <audio ref={audioRef} autoPlay />
       {/* The dock never scrolls away: mic state, alerts and calls stay in view (esp. on a phone). */}

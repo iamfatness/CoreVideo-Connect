@@ -82,3 +82,29 @@ test("incoming call rings and flags the title; the call key is full size on Back
   await b.getByRole("button", { name: "Hang up" }).click();
   for (const p of [a, b]) await p.context().close();
 });
+
+test("a ring the browser will not play falls back to a pulsing call row and flipping title", async ({ browser }) => {
+  // Every media play() is refused in B's page (as before any gesture): the ring cannot be heard.
+  const b = await join(browser, "b");
+  await b.evaluate(() => {
+    HTMLMediaElement.prototype.play = () => Promise.reject(new DOMException("no gesture", "NotAllowedError"));
+  });
+  const a = await join(browser, "a");
+  const title = await b.title();
+  await a.getByRole("button", { name: "Call Sam Ortiz" }).click();
+  await expect(b.locator(".app")).toHaveAttribute("data-ring", "on");
+  await expect(b.locator(".app")).toHaveAttribute("data-ring-audible", "no");
+  const row = b.locator(".call.ringing");
+  expect(await row.evaluate((el) => getComputedStyle(el).animationName)).toBe("ringpulse");
+  // The title flips between the short and the full label.
+  const seen = new Set<string>();
+  for (let i = 0; i < 12 && seen.size < 2; i++) {
+    seen.add(await b.title());
+    await b.waitForTimeout(200);
+  }
+  expect([...seen].sort()).toEqual(["Call · Kim Hale", `Call · Kim Hale · ${title}`].sort());
+  await b.getByRole("button", { name: "Decline" }).click();
+  await expect(b.locator(".app")).toHaveAttribute("data-ring", "off");
+  await expect(b).toHaveTitle(title);
+  for (const p of [a, b]) await p.context().close();
+});

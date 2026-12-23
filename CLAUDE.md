@@ -81,8 +81,10 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   Keyboard: 1-9 strips 1-9, 0 / - / = strips 10-12, Shift latches, a tap under 260 ms latches; Esc (and
   the live bar's Off) drops every talk and call key (`release_all`); Backquote talks on the active private
   call. The dock (top bar + live bar, alert bars, call rows) is sticky; an incoming call rings
-  (`src/ui/ring.ts`, WebAudio on the panel's output device) and flags the tab title for up to 30 s
-  (`ringingFrom`).
+  (`src/ui/ring.ts`, WebAudio on the panel's output device, unlocked on the page's first gesture) and
+  flags the tab title for up to 30 s (`ringingFrom`); a ring the browser will not play falls back to a
+  pulsing call row and flipping title (`data-ring-audible="no"`). The dock is capped at half the screen;
+  the call row is compact (48 px keys) on phones and short screens.
   `src/testhooks.ts` (chirp mic, remote-mix recorder) is built only by `vite build --mode e2e` into
   `target/e2e-web/dist`, never into `web/dist`. No explanatory UI copy (owner rule)
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the

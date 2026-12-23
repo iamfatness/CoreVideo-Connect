@@ -25,7 +25,9 @@ assigned channel is visible at once, with no group paging.
 Desktop (wider than 1100 px):
 
 The **dock** (items 1-2, plus the call rows while a call exists) is sticky: it never scrolls out of
-view, so an open mic, an alert or a ringing call is always on screen, on a phone too.
+view, so an open mic, an alert or a ringing call is always on screen, on a phone too. It is capped at
+half the screen height (it scrolls inside itself past that); on phones and short (landscape) screens
+the call row is one compact line with 48 px keys (Hang up shows its icon only).
 
 1. **Top bar** (surface, 1 px bottom rule): brand mark and show name; the member's name; keyboard
    legend (`1`-`9` Talk, `⇧` Latch, `Esc` Off); mic chip (mic name and a live level meter, or "Listen only" in
@@ -117,7 +119,7 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 | Panel idle | Top bar, crew row, grid | "Talk", "Crew" |
 | Talkers active | Tiles glow, talker names on the strip | names |
 | My key on | Live bar over the top bar; my talk key filled | "Mic on", channel names, "Talking" / "Latched", "Off" |
-| Incoming call | Call row in the dock, tinted green, phone icon rings; a two-tone ring every 2 s on the panel's output device; the tab title reads `Call · <name> · …`; both stop on answer, decline, end or after 30 s | caller name, "Answer", "Decline" |
+| Incoming call | Call row in the dock, tinted green, phone icon rings; a two-tone ring every 2 s on the panel's output device; the tab title reads `Call · <name> · …` (`Call · …` when the name is unknown); both stop on answer, decline, end or after 30 s. If the browser will not play the ring (no gesture on the page yet), the call row pulses green and the title flips between `Call · <name>` and the full title | caller name, "Answer", "Decline" |
 | Calling | Call row | name, "Calling", "Hang up" |
 | In call | Call row with a clock and a full-size talk key (`` ` ``) | name, `m:ss`, "Talk" / "Talking" / "Latched", "Hang up" |
 | Listen only (no mic or permission denied) | Mic chip in the alert colour; alert bar; talk keys dashed and disabled with a crossed mic | "Listen only", "Mic blocked" / "No mic", "Allow mic" |
@@ -171,8 +173,14 @@ These change Direction A on purpose; each answers a way a live operator gets hur
   ringing call went unseen.
 - **Off in the live bar, and `Esc`.** One move to be sure you are off air; the mockup needed one
   unlatch per key. Pro panels have the same kill.
-- **Incoming call rings** (WebAudio two-tone, on the chosen output) **and flags the tab title**. The
-  mockup's only cue was a small rotating icon, which an operator watching a camera never sees.
+- **Incoming call rings** (WebAudio two-tone, on the chosen output, set before playback and moved if
+  the output changes mid-ring) **and flags the tab title**. The mockup's only cue was a small rotating
+  icon, which an operator watching a camera never sees. Browsers hold audio until the page has had a
+  gesture, so the ring's audio unlocks on the first pointer or key press (the Join click counts);
+  after a reload or an automatic rejoin with no gesture yet, the call row pulses and the title flips
+  instead (colour only, no motion under reduced-motion).
+- **Compact call row on phones and short screens, dock capped at half the screen.** A full 72 px
+  call key plus the top bar took a third of a portrait phone and most of a landscape one.
 - **Full-size call talk key with a hotkey** (`` ` ``). The mockup's call key was a small button
   with no key; during a private call it is the key pressed most.
 - **Quiet at rest, bright on activity.** Listening (the normal state) is a tint, not a solid block;
