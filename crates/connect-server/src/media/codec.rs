@@ -64,11 +64,9 @@ pub fn decode(dec: &mut opus::Decoder, play: &Play, pcm: &mut [f32; FRAME]) -> D
     match r {
         Ok(n) if n == FRAME => kind,
         Ok(n) => {
-            // A packet of another duration (the answer asks for 10 ms; a sender may ignore it):
-            // keep the first 10 ms, never more than the buffer.
-            if n < FRAME {
-                pcm[n..].fill(0.0);
-            }
+            // A shorter packet (2.5 or 5 ms): pad with silence. A longer one (the answer asks for
+            // 10 ms; a sender may ignore it) does not fit the buffer and fails below as silence.
+            pcm[n.min(FRAME)..].fill(0.0);
             kind
         }
         Err(_) => {

@@ -73,15 +73,21 @@ async fn unknown_member_rejected() {
 #[tokio::test(flavor = "multi_thread")]
 async fn _101st_session_gets_show_full() {
     let s = server().await;
+    // Each joined socket keeps reading (answering the server's pings) on its own task: a slow
+    // runner can take longer to join 100 than the server's 15 s idle limit.
+    // Joined in parallel batches: well inside the 20 s media-connect limit even on slow runners.
     let mut joined = Vec::new();
-    for _ in 0..100 {
-        joined.push(join(s.ws(), CAROL).await);
+    for _ in 0..10 {
+        let batch: Vec<_> = (0..10).map(|_| tokio::spawn(join(s.ws(), CAROL))).collect();
+        for j in batch {
+            joined.push(j.await.unwrap().ws.keep_reading());
+        }
     }
     let mut ws = Ws::connect(s.ws()).await;
     ws.send(&hello(token(CAROL), offer_sdp())).await;
     expect_error_then_close(&mut ws, ErrorCode::ShowFull).await;
     // A leaver frees a place.
-    joined.pop().unwrap().ws.close().await;
+    joined.pop().unwrap().abort();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let mut ws = Ws::connect(s.ws()).await;

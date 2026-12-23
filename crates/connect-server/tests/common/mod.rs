@@ -292,6 +292,11 @@ impl Ws {
         }
     }
 
+    /// Reads (and so answers pings) until the task is aborted, which drops the socket.
+    pub fn keep_reading(mut self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move { while let Some(Ok(_)) = self.s.next().await {} })
+    }
+
     pub async fn close(mut self) {
         let _ = self.s.close(None).await;
     }
