@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ConnectSession } from "../net/session";
 import { meter } from "../net/media";
-import { canTalk, stripChannel } from "../state/panel";
+import { activeCall, canTalk, ringingFrom, stripChannel } from "../state/panel";
 import type { PanelStore } from "../state/store";
 import { CallRows } from "../ui/CallRow";
 import { Leave, Link, LinkOff, Mark, Mic, MicOff } from "../ui/icons";
 import { stripForCode } from "../ui/keys";
+import { Ringer } from "../ui/ring";
 import { Tile } from "../ui/Tile";
 
 /** The control link as the operator sees it. */
@@ -27,6 +28,9 @@ type Props = {
   onAllowMic: () => void;
 };
 
+/** Hold to talk on the active private call (the key left of 1; tap under 260 ms latches). */
+const CALL_KEY_CODE = "Backquote";
+
 const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.matches("input:not([type=range]):not([type=button]), select, textarea"));
 
@@ -37,10 +41,24 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
   const [rtt, setRtt] = useState<number | null>(null);
   const micStream = "stream" in mic ? mic.stream : null;
 
-  // Keyboard talk keys on the whole page.
+  // Keyboard: talk keys on the whole page; Esc is Off; Backquote talks on the active call.
   useEffect(() => {
+    let callHeld: number | null = null;
     const down = (e: KeyboardEvent) => {
+      if (e.code === "Escape") {
+        // Off works from anywhere, even mid-typing: the way out of every open mic.
+        store.dispatch({ type: "release_all" });
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+      if (e.code === CALL_KEY_CODE) {
+        e.preventDefault();
+        const call = activeCall(store.get());
+        if (e.repeat || call === null) return;
+        callHeld = call;
+        store.dispatch({ type: "call_press", call, at: performance.now() });
+        return;
+      }
       const n = stripForCode(e.code);
       if (n === null) return;
       const ch = stripChannel(store.get(), n);
@@ -50,6 +68,11 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
       store.dispatch(e.shiftKey ? { type: "latch", channel: ch } : { type: "press", channel: ch, at: performance.now() });
     };
     const up = (e: KeyboardEvent) => {
+      if (e.code === CALL_KEY_CODE && callHeld !== null) {
+        store.dispatch({ type: "call_release", call: callHeld, at: performance.now() });
+        callHeld = null;
+        return;
+      }
       const n = stripForCode(e.code);
       const ch = n === null ? null : stripChannel(store.get(), n);
       if (ch !== null) store.dispatch({ type: "release", channel: ch, at: performance.now() });
@@ -91,6 +114,33 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
     return () => clearInterval(id);
   }, [session]);
 
+  // Incoming call: ring (on the panel's output device) and flag the tab title until it is answered,
+  // declined, ended or RING_TIMEOUT_MS passes.
+  const [now, setNow] = useState(() => Date.now());
+  const incoming = s.calls.some((c) => c.dir === "in" && c.state === "ringing");
+  useEffect(() => {
+    if (!incoming) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [incoming]);
+  const ringer = useRef<Ringer | null>(null);
+  useEffect(() => () => ringer.current?.close(), []);
+  const caller = ringingFrom(s, now);
+  useEffect(() => {
+    if (caller === null) {
+      ringer.current?.stop();
+      return;
+    }
+    ringer.current ??= new Ringer();
+    ringer.current.start(sinkId);
+    const base = document.title;
+    document.title = `Call · ${caller} · ${base}`;
+    return () => {
+      document.title = base;
+    };
+  }, [caller, sinkId]);
+
   const name = (sess: number) => s.roster.find((r) => r.session === sess)?.name ?? "";
   const keyed = s.channels.filter((c) => s.talk[c.channel.id]).map((c) => c.channel.name);
   const callKeyed = s.calls.filter((c) => c.key).map((c) => name(c.peer));
@@ -98,99 +148,113 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
   const up = s.link === "up" && link.kind === "up";
 
   return (
-    <div ref={appRef} className="app" data-live={liveLabel ? "on" : "off"} data-link={up ? "up" : "down"} data-mic={micStream ? "ok" : "none"}>
+    <div
+      ref={appRef}
+      className="app"
+      data-live={liveLabel ? "on" : "off"}
+      data-link={up ? "up" : "down"}
+      data-mic={micStream ? "ok" : "none"}
+      data-ring={caller === null ? "off" : "on"}
+    >
       <audio ref={audioRef} autoPlay />
-      <header className="top">
-        <div className="brand">
-          <Mark />
-          <h1 className="show">{s.showName}</h1>
-        </div>
-        <span className="me">
-          <b>{myName}</b>
-        </span>
-        <span className="spacer" />
-        <span className="keys" aria-hidden="true">
-          <kbd>1</kbd>–<kbd>9</kbd> Talk <kbd>⇧</kbd> Latch
-        </span>
-        {micStream ? (
-          <span className="chip" data-testid="mic-chip">
+      {/* The dock never scrolls away: mic state, alerts and calls stay in view (esp. on a phone). */}
+      <div className="dock">
+        <header className="top">
+          <div className="brand">
+            <Mark />
+            <h1 className="show">{s.showName}</h1>
+          </div>
+          <span className="me">
+            <b>{myName}</b>
+          </span>
+          <span className="spacer" />
+          <span className="keys" aria-hidden="true">
+            <kbd>1</kbd>–<kbd>9</kbd> Talk <kbd>⇧</kbd> Latch <kbd>Esc</kbd> Off
+          </span>
+          {micStream ? (
+            <span className="chip" data-testid="mic-chip">
+              <Mic />
+              <b>{"label" in mic ? mic.label : ""}</b>
+              <span className="meter" aria-hidden="true">
+                <i />
+              </span>
+            </span>
+          ) : (
+            <span className="chip status-bad" data-testid="mic-chip">
+              <MicOff />
+              <b className="status-bad">Listen only</b>
+            </span>
+          )}
+          {up ? (
+            <span className="chip">
+              <span className="status-ok">
+                <Link />
+              </span>
+              <b>{rtt === null ? "—" : `${Math.round(rtt)} ms`}</b>
+            </span>
+          ) : (
+            <span className="chip">
+              <span className="status-bad">
+                <LinkOff />
+              </span>
+              <b>Offline</b>
+            </span>
+          )}
+          <button className="leave" type="button" aria-label="Leave" onClick={onLeave}>
+            <Leave />
+            <span>Leave</span>
+          </button>
+          <div className="livebar" role="status" aria-hidden={liveLabel ? undefined : "true"}>
             <Mic />
-            <b>{"label" in mic ? mic.label : ""}</b>
+            <span>Mic on</span>
+            <span data-live-label>{liveLabel}</span>
             <span className="meter" aria-hidden="true">
               <i />
             </span>
-          </span>
-        ) : (
-          <span className="chip status-bad" data-testid="mic-chip">
+            <button className="off" type="button" aria-keyshortcuts="Escape" onClick={() => store.dispatch({ type: "release_all" })}>
+              Off
+            </button>
+          </div>
+        </header>
+        {link.kind === "reconnecting" && (
+          <div className="alertbar bad" role="alert">
+            <LinkOff />
+            <span>Reconnecting · attempt {link.attempt}</span>
+            <button className="btn" type="button" onClick={onRetry}>
+              Retry now
+            </button>
+          </div>
+        )}
+        {link.kind === "media" && (
+          <div className="alertbar bad" role="alert">
+            <LinkOff />
+            <span>Audio did not connect</span>
+            <button className="btn" type="button" onClick={onRetry}>
+              Retry
+            </button>
+          </div>
+        )}
+        {link.kind === "stopped" && (
+          <div className="alertbar bad" role="alert">
+            <LinkOff />
+            <span>{link.status}</span>
+            <button className="btn" type="button" onClick={onRetry}>
+              Retry
+            </button>
+          </div>
+        )}
+        {!micStream && (
+          <div className="alertbar bad" role="alert">
             <MicOff />
-            <b className="status-bad">Listen only</b>
-          </span>
+            <span>{"why" in mic && mic.why === "absent" ? "No mic" : "Mic blocked"}</span>
+            <button className="btn" type="button" onClick={onAllowMic}>
+              Allow mic
+            </button>
+          </div>
         )}
-        {up ? (
-          <span className="chip">
-            <span className="status-ok">
-              <Link />
-            </span>
-            <b>{rtt === null ? "—" : `${Math.round(rtt)} ms`}</b>
-          </span>
-        ) : (
-          <span className="chip">
-            <span className="status-bad">
-              <LinkOff />
-            </span>
-            <b>Offline</b>
-          </span>
-        )}
-        <button className="leave" type="button" aria-label="Leave" onClick={onLeave}>
-          <Leave />
-          <span>Leave</span>
-        </button>
-        <div className="livebar" role="status" aria-hidden={liveLabel ? undefined : "true"}>
-          <Mic />
-          <span>Mic on</span>
-          <span data-live-label>{liveLabel}</span>
-          <span className="meter" aria-hidden="true">
-            <i />
-          </span>
-        </div>
-      </header>
-      {link.kind === "reconnecting" && (
-        <div className="alertbar bad" role="alert">
-          <LinkOff />
-          <span>Reconnecting · attempt {link.attempt}</span>
-          <button className="btn" type="button" onClick={onRetry}>
-            Retry now
-          </button>
-        </div>
-      )}
-      {link.kind === "media" && (
-        <div className="alertbar bad" role="alert">
-          <LinkOff />
-          <span>Audio did not connect</span>
-          <button className="btn" type="button" onClick={onRetry}>
-            Retry
-          </button>
-        </div>
-      )}
-      {link.kind === "stopped" && (
-        <div className="alertbar bad" role="alert">
-          <LinkOff />
-          <span>{link.status}</span>
-          <button className="btn" type="button" onClick={onRetry}>
-            Retry
-          </button>
-        </div>
-      )}
-      {!micStream && (
-        <div className="alertbar bad" role="alert">
-          <MicOff />
-          <span>{"why" in mic && mic.why === "absent" ? "No mic" : "Mic blocked"}</span>
-          <button className="btn" type="button" onClick={onAllowMic}>
-            Allow mic
-          </button>
-        </div>
-      )}
-      <CallRows calls={s.calls} roster={s.roster} me={s.session} canCall={up} micOk={up && s.mic === "ok"} dispatch={store.dispatch} />
+        {s.calls.length > 0 && <CallRows calls={s.calls} roster={s.roster} me={s.session} canCall={up} micOk={up && s.mic === "ok"} dispatch={store.dispatch} />}
+      </div>
+      {s.calls.length === 0 && <CallRows calls={s.calls} roster={s.roster} me={s.session} canCall={up} micOk={up && s.mic === "ok"} dispatch={store.dispatch} />}
       <main className="grid">
         {s.channels.map((c, i) => {
           const id = c.channel.id;

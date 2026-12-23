@@ -1,0 +1,84 @@
+// Comms fixes (comms-ui-critique.md, phase 0): Off / Esc drop every open key; the dock (top bar with
+// the live bar, alert and call rows) never scrolls away; an incoming call rings and flags the tab
+// title; the call's talk key is a full-size key with the Backquote hotkey.
+import { expect, test } from "@playwright/test";
+import { join, latch } from "./helpers";
+
+test("Off and Esc drop every latched key at once", async ({ browser }) => {
+  const a = await join(browser, "a");
+  const talk = (name: string) => a.getByRole("button", { name: `Talk ${name}` });
+  await latch(a, 1);
+  await latch(a, 2);
+  await expect(a.locator(".app")).toHaveAttribute("data-live", "on");
+  await a.keyboard.press("Escape");
+  await expect(talk("Production")).toHaveAttribute("aria-pressed", "false");
+  await expect(talk("Director")).toHaveAttribute("aria-pressed", "false");
+  await expect(a.locator(".app")).toHaveAttribute("data-live", "off");
+
+  await latch(a, 1);
+  await latch(a, 3);
+  const off = a.getByRole("button", { name: "Off" });
+  await expect(off).toBeVisible();
+  const box = await off.boundingBox();
+  expect(box!.height).toBeGreaterThanOrEqual(44);
+  await off.click();
+  await expect(talk("Production")).toHaveAttribute("aria-pressed", "false");
+  await expect(talk("Cameras")).toHaveAttribute("aria-pressed", "false");
+  await expect(a.locator(".app")).toHaveAttribute("data-live", "off");
+  await a.context().close();
+});
+
+test("the dock stays in view on a phone scrolled to the last strip", async ({ browser }) => {
+  const b = await join(browser, "b", "chirp", { viewport: { width: 390, height: 844 } });
+  await latch(b, 1);
+  await expect(b.locator(".app")).toHaveAttribute("data-live", "on");
+  await b.locator('[data-strip="12"]').scrollIntoViewIfNeeded();
+  await b.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  expect(await b.evaluate(() => window.scrollY)).toBeGreaterThan(500);
+  const dock = await b.locator(".dock").boundingBox();
+  expect(Math.round(dock!.y)).toBe(0);
+  await expect(b.locator(".livebar")).toBeInViewport();
+  await expect(b.getByRole("button", { name: "Off" })).toBeInViewport();
+  await b.getByRole("button", { name: "Off" }).click();
+  await expect(b.locator(".app")).toHaveAttribute("data-live", "off");
+  await b.context().close();
+});
+
+test("incoming call rings and flags the title; the call key is full size on Backquote", async ({ browser }) => {
+  const b = await join(browser, "b");
+  const a = await join(browser, "a");
+  const title = await b.title();
+  await a.getByRole("button", { name: "Call Sam Ortiz" }).click();
+  await expect(b.locator(".app")).toHaveAttribute("data-ring", "on");
+  await expect(b).toHaveTitle(`Call · Kim Hale · ${title}`);
+  // The caller does not ring.
+  await expect(a.locator(".app")).toHaveAttribute("data-ring", "off");
+  // The ringing row is in the dock.
+  await expect(b.locator(".dock").getByRole("button", { name: "Answer" })).toBeVisible();
+
+  await b.getByRole("button", { name: "Answer" }).click();
+  await expect(b.locator(".app")).toHaveAttribute("data-ring", "off");
+  await expect(b).toHaveTitle(title);
+
+  const callTalk = b.getByRole("button", { name: "Talk to Kim Hale" });
+  await expect(callTalk).toBeVisible();
+  // A full talk key: at least the 96 px talk-key height (tile keys stretch to fill their tile).
+  const key = await callTalk.boundingBox();
+  expect(key!.height).toBeGreaterThanOrEqual(96);
+  expect(key!.width).toBeGreaterThanOrEqual(200);
+
+  // Hold Backquote: talks while held (longer than the 260 ms tap).
+  await b.keyboard.down("Backquote");
+  await expect(callTalk).toHaveAttribute("aria-pressed", "true");
+  await expect(b.locator(".app")).toHaveAttribute("data-live", "on");
+  await b.waitForTimeout(400);
+  await b.keyboard.up("Backquote");
+  await expect(callTalk).toHaveAttribute("aria-pressed", "false");
+  // A tap latches; Esc drops it.
+  await b.keyboard.press("Backquote");
+  await expect(callTalk).toHaveAttribute("aria-pressed", "true");
+  await b.keyboard.press("Escape");
+  await expect(callTalk).toHaveAttribute("aria-pressed", "false");
+  await b.getByRole("button", { name: "Hang up" }).click();
+  for (const p of [a, b]) await p.context().close();
+});

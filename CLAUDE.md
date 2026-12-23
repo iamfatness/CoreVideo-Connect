@@ -78,7 +78,11 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   2 s pings, WebRTC peer with the munged offer from `src/net/sdp.ts`); `src/state/panel.ts` pure reducer,
   `outbound(prev, next)` derives every message sent and `txEnabled` is Gate 1 (mic track on only while a
   talk key is down/latched or a call key is down); listen levels are clamped finite to -60..=6.
-  Keyboard: 1-9 strips 1-9, 0 / - / = strips 10-12, Shift latches, a tap under 260 ms latches.
+  Keyboard: 1-9 strips 1-9, 0 / - / = strips 10-12, Shift latches, a tap under 260 ms latches; Esc (and
+  the live bar's Off) drops every talk and call key (`release_all`); Backquote talks on the active private
+  call. The dock (top bar + live bar, alert bars, call rows) is sticky; an incoming call rings
+  (`src/ui/ring.ts`, WebAudio on the panel's output device) and flags the tab title for up to 30 s
+  (`ringingFrom`).
   `src/testhooks.ts` (chirp mic, remote-mix recorder) is built only by `vite build --mode e2e` into
   `target/e2e-web/dist`, never into `web/dist`. No explanatory UI copy (owner rule)
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
@@ -87,7 +91,8 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   the admin CLI; scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
   90% of bursts; C on 2 only: zero detections and nothing above -60 dBFS RMS while A talks, then a
   positive control: A talks on 2 and C hears it), `rejoin` (one-use link: the connection drops, the panel reconnects
-  through the rejoin credential and hears again), `no_mic` (listen-only, keys
+  through the rejoin credential and hears again), `comms` (Off and Esc, sticky dock on a phone, ring + title,
+  full-size call key on Backquote), `no_mic` (listen-only, keys
   disabled, still hears), `latency` (30 bursts A to B, p50/p95 to `test-results/latency.json`, reported not
   gated), `a11y` (axe on join, Starting, Show full and the panel idle, talking, in a call, connection lost and audio
   did not connect, light and dark: no serious or critical violations; screenshots in

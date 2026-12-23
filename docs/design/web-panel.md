@@ -24,36 +24,45 @@ assigned channel is visible at once, with no group paging.
 
 Desktop (wider than 1100 px):
 
+The **dock** (items 1-2, plus the call rows while a call exists) is sticky: it never scrolls out of
+view, so an open mic, an alert or a ringing call is always on screen, on a phone too.
+
 1. **Top bar** (surface, 1 px bottom rule): brand mark and show name; the member's name; keyboard
-   legend (`1`-`9` Talk, `⇧` Latch); mic chip (mic name and a live level meter, or "Listen only" in
+   legend (`1`-`9` Talk, `⇧` Latch, `Esc` Off); mic chip (mic name and a live level meter, or "Listen only" in
    the alert colour); link chip (control round trip in ms, or "Offline"); Leave.
    While any key is on, a full-width **live bar** covers the top bar: inverse colours, mic icon,
-   "Mic on", the keyed channel names joined with " + ", and the mic meter.
+   "Mic on", the keyed channel names joined with " + ", the mic meter and an **Off** button (44 px)
+   that drops every talk key and call key at once (also `Esc`).
 2. **Alert bars** (only when needed, under the top bar, tinted with the alert colour): one line of
    status and one action.
 3. **Crew row**: label "Crew", then one pill per other person on the show (green dot, name); a pill
-   calls that person. While a call exists the row shows the call instead (see States).
+   calls that person. It scrolls with the grid. While a call exists, call rows take its place inside
+   the dock (see States); the in-call talk key is a full talk key (96 px, 72 px on a phone), green,
+   with the `` ` `` key cap.
 4. **Channel grid**: 6 columns of tiles (2 rows for 12 channels), 12 px gaps.
 
 Tile, top to bottom:
 
 - header: strip number badge in the channel colour, channel name, key cap (`1`-`9`, `0`, `-`, `=`);
 - talker line: the names of the others talking on the channel;
-- the talk key (outlined in the channel colour, "TALK"; filled in the channel colour while on, with
-  "Talking" or "Latched" under it), or, on a listen-only assign, a "LISTEN" plate;
-- listen row: headphone toggle (filled in the channel colour while listening, crossed out when off)
-  and the level slider (-60 to +6 dB, filled to the level in the channel colour).
+- the talk key (a muted channel-colour outline at rest, "TALK"; filled in the channel colour while
+  on, with "Talking" or "Latched" under it); a listen-only assign has no talk key, its listen row
+  sits at the foot of the tile;
+- listen row: headphone toggle (a channel-colour tint and icon while listening, crossed out when
+  off) and the level slider (-60 to +6 dB, filled to the level in a muted channel colour).
 
-While anyone talks on a channel its tile **glows**: the background mixes in the channel colour
-(34% light, 42% dark) and the border takes the channel colour. A channel that is not being
-listened to dims its name and talker line and glows at only 8%.
+Activity is the brightest thing on the panel. Solid channel colour is kept for the strip badge, your
+own live key and talkers: while anyone talks on a channel its tile **glows** (the background mixes
+in the channel colour, 42% light, 55% dark) and gets a 3 px channel-colour border. Everything that
+is merely "on" at rest (listening, levels, idle talk keys) is tinted, not filled. A channel that is
+not being listened to dims its name and talker line and glows at only 8%.
 
 Mid widths (721-1100 px): 4 columns, keyboard legend hidden.
 
 Phone (720 px and below, container query; 390 px reference with no horizontal scroll): the top bar
 wraps (brand on its own line, then mic chip, link chip, Leave as an icon); member name and keyboard
 legend hidden; tiles in 2 columns with 72 px talk keys; key caps hidden; the call row's buttons
-fill the width (48 px tall).
+fill the width (48 px tall; the call talk key 72 px, full width).
 
 ## Colour, type, shape
 
@@ -85,6 +94,10 @@ fill the width (48 px tall).
 - On the focused talk key, Space or Enter toggles the latch.
 - Window blur or a hidden tab releases momentary keys; latches stay.
 - Keys are ignored while typing in a text field.
+- `Esc`: **Off**, every talk key (held or latched) and every call key off at once; works anywhere,
+  even in a text field.
+- `` ` `` (Backquote, left of `1`): talk on the active private call; hold talks, a tap under 260 ms
+  latches, as on the strips. Not a channel key, so it never collides with strips 1-12.
 
 Pointer and touch: press and hold talks, a tap under 260 ms latches, a press on a latched key
 unlatches. Talk keys suppress text selection, the context menu and scrolling while pressed.
@@ -101,12 +114,12 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 | At capacity (Worker 503, node `show_full`) | Big state and retry (no retry loop) | "Show full", "Try again" |
 | Link problems | Big state | "Link not valid", "Link used up", "No link", "Not on this show" |
 | Join errors the person can retry | Status line on the join card | "Name not accepted", "No connection", "Server error", "Server unavailable", "Join refused" |
-| Panel idle | Top bar, crew row, grid | "Talk", "Listen", "Crew" |
+| Panel idle | Top bar, crew row, grid | "Talk", "Crew" |
 | Talkers active | Tiles glow, talker names on the strip | names |
-| My key on | Live bar over the top bar; my talk key filled | "Mic on", channel names, "Talking" / "Latched" |
-| Incoming call | Call row replaces the crew row, tinted green, phone icon rings | caller name, "Answer", "Decline" |
+| My key on | Live bar over the top bar; my talk key filled | "Mic on", channel names, "Talking" / "Latched", "Off" |
+| Incoming call | Call row in the dock, tinted green, phone icon rings; a two-tone ring every 2 s on the panel's output device; the tab title reads `Call · <name> · …`; both stop on answer, decline, end or after 30 s | caller name, "Answer", "Decline" |
 | Calling | Call row | name, "Calling", "Hang up" |
-| In call | Call row with a clock and a hold-to-talk key | name, `m:ss`, "Talk" / "Latched", "Hang up" |
+| In call | Call row with a clock and a full-size talk key (`` ` ``) | name, `m:ss`, "Talk" / "Talking" / "Latched", "Hang up" |
 | Listen only (no mic or permission denied) | Mic chip in the alert colour; alert bar; talk keys dashed and disabled with a crossed mic | "Listen only", "Mic blocked" / "No mic", "Allow mic" |
 | Connection lost | Alert bar; panel desaturated; link chip "Offline"; every key released | "Reconnecting · attempt N", "Retry now" |
 | Media never connected (node's 20 s limit) | Alert bar, no automatic retry | "Audio did not connect", "Retry" |
@@ -148,3 +161,22 @@ neither is a refused link.
   below AA contrast (axe).
 - The in-call row has a hold-to-talk key (the node carries call audio only while the call key is
   down).
+
+### Comms fixes after the first critique (2026-12-23, `comms-ui-critique.md` phase 0 items)
+
+These change Direction A on purpose; each answers a way a live operator gets hurt:
+
+- **Sticky dock** (top bar and live bar, alert bars, call rows). The mockup's header scrolled away;
+  on a phone the 12 strips are about 3.5 screens, so a latched key became a hidden open mic and a
+  ringing call went unseen.
+- **Off in the live bar, and `Esc`.** One move to be sure you are off air; the mockup needed one
+  unlatch per key. Pro panels have the same kill.
+- **Incoming call rings** (WebAudio two-tone, on the chosen output) **and flags the tab title**. The
+  mockup's only cue was a small rotating icon, which an operator watching a camera never sees.
+- **Full-size call talk key with a hotkey** (`` ` ``). The mockup's call key was a small button
+  with no key; during a private call it is the key pressed most.
+- **Quiet at rest, bright on activity.** Listening (the normal state) is a tint, not a solid block;
+  idle talk-key outlines and level fills are muted; the talker glow is stronger (42% / 55%, 3 px
+  border). In the mockup 36 always-on saturated controls out-shone the glow.
+- **No "LISTEN" plate.** A 96 px dead box on listen-only assigns read as a disabled button; the
+  listen row stays.

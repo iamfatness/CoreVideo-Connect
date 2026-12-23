@@ -12,6 +12,8 @@ export const TAP_LATCH_MS = 260;
 /** Listen level range the node accepts (connect-proto MIN_LEVEL_DB..=MAX_LEVEL_DB). */
 export const MIN_LEVEL_DB = -60;
 export const MAX_LEVEL_DB = 6;
+/** An incoming call rings (tone, tab title) for at most this long. */
+export const RING_TIMEOUT_MS = 30_000;
 
 /** A talk key that is on: held (since `since`, ms) or latched. */
 export type Talk = { mode: "momentary"; since: number } | { mode: "latched" };
@@ -56,6 +58,8 @@ export type PanelEvent =
   | { type: "release"; channel: number; at: number }
   | { type: "latch"; channel: number }
   | { type: "release_momentary" }
+  /** "Off" / Esc: every talk key (held or latched) and every call key off at once. */
+  | { type: "release_all" }
   | { type: "listen"; channel: number; on: boolean }
   | { type: "level"; channel: number; level_db: number }
   | { type: "call_start"; to: number }
@@ -221,6 +225,10 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
       const calls = s.calls.map((c) => (c.key?.mode === "momentary" ? { ...c, key: null } : c));
       return { ...s, talk, calls };
     }
+    case "release_all": {
+      if (Object.keys(s.talk).length === 0 && !s.calls.some((c) => c.key)) return s;
+      return { ...s, talk: {}, calls: s.calls.map((c) => (c.key ? { ...c, key: null } : c)) };
+    }
     case "listen": {
       const cur = s.listen[e.channel];
       if (!cur || cur.on === e.on) return s;
@@ -256,6 +264,21 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
         calls: s.calls.map((c) => (c.call === e.call && c.key ? { ...c, key: releaseKey(c.key, e.at) } : c)),
       };
   }
+}
+
+/** The call the call hotkey talks on: the first active call, or null. */
+export function activeCall(s: PanelState): number | null {
+  return s.calls.find((c) => c.state === "active")?.call ?? null;
+}
+
+/**
+ * Who is ringing this member (`now` in the clock of `server` events' `at`): the caller's name while an
+ * incoming call rings, is not yet answered here, and is younger than RING_TIMEOUT_MS. Otherwise null.
+ */
+export function ringingFrom(s: PanelState, now: number): string | null {
+  const c = s.calls.find((x) => x.dir === "in" && x.state === "ringing" && !x.answering && now - x.since < RING_TIMEOUT_MS);
+  if (!c) return null;
+  return s.roster.find((r) => r.session === c.peer)?.name ?? "";
 }
 
 const keyOn = (t: Talk | null | undefined) => t !== null && t !== undefined;
