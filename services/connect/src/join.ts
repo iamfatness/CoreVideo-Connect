@@ -5,7 +5,7 @@ import { findJoinTarget } from "./db";
 import { bearer, fail, HttpError, isObjectWith, json, readJson } from "./http";
 import { normalizeProfileName } from "./names";
 import { isNodeUrl, PlacerConfigError, type Placement, type Placer } from "./placer";
-import { TokenError, verifyAccessToken, type AccessClaims } from "./platform-verify";
+import { PERSON_PRODUCTS, TokenError, verifyAccessToken, type AccessClaims } from "./platform-verify";
 import { mintJoinToken, SHOW_ID } from "./sign";
 import { iceServers, type IceServer } from "./turn";
 import type { Ctx } from "./index";
@@ -67,8 +67,12 @@ export async function signedInJoin(req: Request, c: Ctx): Promise<Response> {
   return personJoin(c, claims, body.show);
 }
 
-/** Platform product a person needs to join a Connect show (seat counting: phase 6). */
-export const CONNECT_PRODUCT = "connect";
+/**
+ * Platform product a person needs to join a Connect show (seat counting: phase 6). Typed against
+ * the vendored verifier's PERSON_PRODUCTS, so a re-copy that lost `connect` fails to compile
+ * (a token carrying it would not verify at all).
+ */
+export const CONNECT_PRODUCT: (typeof PERSON_PRODUCTS)[number] = "connect";
 
 /**
  * The join for verified person `claims` to `show`. One answer (403) for a token without the

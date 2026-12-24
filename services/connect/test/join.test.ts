@@ -27,9 +27,8 @@ import { verifyJoinToken } from "./joinVerifier";
 
 const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
 
-// Verified platform claims for a person. Until the vendored verifier knows the `connect` product
-// (plan Task 8 Step 6 re-copy), a signed token carrying it does not verify, so the join logic past
-// verification is driven directly with the claims the verifier will hand it.
+// Verified platform claims for a person: drives the join logic past verification directly (the
+// HTTP path with a signed token is covered by signed_in_join_with_connect_product_200).
 const claims = (o: { person: string; org: string; shows?: string[] | "*"; product?: string[] }): AccessClaims =>
   ({ iss: "https://manage.corevideo.io", sub: o.person, org: o.org, kind: "person", product: o.product ?? ["pro", "connect"], roles: ["crew"], shows: o.shows ?? "*", iat: T0, exp: T0 + 3600, jti: "jti" }) as AccessClaims;
 const join = async (deps: TestDeps, c: AccessClaims, show: string) => personJoin(await ctxFor(deps), c, show);
@@ -47,6 +46,22 @@ describe("signed-in join", () => {
     expect(body.ice).toEqual([]);
     const r = await verifyJoinToken(body.token, (await connectJwks(deps)) as never, CONNECT_ISS, T0);
     expect(r).toMatchObject({ ok: true, claims: { sub: s.crew, show: s.show, org: s.org, name: "Director" } });
+  });
+
+  it("signed_in_join_with_connect_product_200", async () => {
+    // A signed platform person token carrying `connect` verifies with the vendored verifier
+    // (PERSON_PRODUCTS includes it since the platform's Connect change) and joins over HTTP.
+    const k = await platformKey();
+    const deps = testDeps({ platform: k.jwks });
+    const s = await seedShow(deps);
+    for (const product of [["connect"], ["pro", "edge", "volt", "connect"]]) {
+      const token = await personToken(k, { person: s.person, org: s.org, shows: [s.show], now: T0, product });
+      const res = await post(deps, "/api/join", { show: s.show }, bearer(token));
+      expect(res.status, JSON.stringify(product)).toBe(200);
+      const body = (await res.json()) as { token: string };
+      const r = await verifyJoinToken(body.token, (await connectJwks(deps)) as never, CONNECT_ISS, T0);
+      expect(r).toMatchObject({ ok: true, claims: { sub: s.crew, show: s.show, org: s.org } });
+    }
   });
 
   it("signed_in_join_with_shows_star_ok", async () => {
@@ -67,7 +82,7 @@ describe("signed-in join", () => {
       expect(res.status, JSON.stringify(product)).toBe(403);
       expect(await res.json()).toEqual({ error: "forbidden" });
     }
-    // The same check past verification (the positive HTTP path itself lands with the Task 8 re-copy).
+    // The same check past verification.
     expect((await join(deps, claims({ person: s.person, org: s.org, product: ["pro"] }), s.show)).status).toBe(403);
     expect((await join(deps, claims({ person: s.person, org: s.org, product: ["connect"] }), s.show)).status).toBe(200);
   });

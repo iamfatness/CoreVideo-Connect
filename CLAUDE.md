@@ -261,8 +261,8 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `test/stubs/tally.js`, which serves the fixture and names the path it was asked in `x-stub-path`;
   `tests/fixtures/tally-watch-all.json` is a verbatim copy of cvp-platform-core
   `services/tally/test-fixtures/tally-watch-all.json` (re-copy, never edit)). Signed-in joins also
-  need `connect` in the token's products (403 otherwise; the vendored verifier learns `connect` in the
-  plan Task 8 re-copy, so until then no person token joins), and refuse an archived show or a person
+  need `connect` in the token's products (403 otherwise; `CONNECT_PRODUCT` is typed against the vendored
+  `PERSON_PRODUCTS`, which lists `connect` since the platform's Connect change), and refuse an archived show or a person
   who left the crew. **No admin key and no admin HTTP route** (owner 2026-12-23): Manage administers
   Connect only through the `ConnectAdmin` entrypoint (`src/rpc.ts`, a `WorkerEntrypoint` with no
   `fetch`, reached over a service binding; contract `src/adminApi.ts`, self-contained, copied verbatim
