@@ -168,7 +168,21 @@ talk channel and sends Opus every 10 ms) and reads the node's tick and overrun c
 Each step also prints the node's Opus encodes per tick (one per distinct mix: in the load shape,
 one per talker plus one shared by every listener). `--limit-pct <p>` changes the overrun limit a
 step may reach and `--require <n>` exits 1 unless a step of at least `n` clients passed (the CI
-`node capacity smoke` job).
+`node capacity smoke` job). `--distinct-mixes` makes every client listen at its own level, so no
+two mixes match: one encode per client, the worst case.
+
+**Capacity depends on mix diversity.** The node encodes once per distinct mix (listeners with the
+same listen set, levels and pans share one encoder; talkers, IFB talent, feed publishers and
+ducked listeners mix alone), and encoding is most of a tick. Measured 2026-12-24 in a Docker
+container limited to 2 CPUs (desktop i7-14700K; a c7i.large encodes 2-3x slower, so expect less):
+
+| Show shape | Members at <= 0.1% overruns |
+|---|---|
+| Load shape: one channel, 1 in 10 talking, listeners share one mix (11 encodes per 100 members) | a full 100-member show; 400 per node as 4 shows (500: CPU saturated) |
+| Every mix distinct (`--distinct-mixes`, one encode per member) | 140 per node (100 in one show) |
+
+CI gates on a 2-CPU-pinned runner at 1% overruns: 100 members in the load shape and 60 with
+distinct mixes. Re-measure on a c7i.large before changing `servers settings --capacity`.
 
 Against a cloud node (plan Task 11 step 3; run from a second instance in the same region):
 

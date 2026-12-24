@@ -211,7 +211,7 @@ one per core (a media thread blocks while its encodes run); Windows time-critica
 and the local node `cargo run -p connect-server --example load-node` (trusts the test key; examples
 build with dev-dependencies). `connect-load run` prints encodes per tick (from `/internal/stats`
 `encodes`; `phase_ns` times each tick phase); `--limit-pct` and `--require <n>` make it a pass/fail
-gate. `cargo run --release -p connect-server --example encbench` times one downlink encode.
+gate; `--distinct-mixes` gives every client its own mix (worst case: capacity depends on mix diversity, numbers in `infra/node/README.md`). `cargo run --release -p connect-server --example encbench` times one downlink encode.
 
 ## Build and test
 
@@ -259,7 +259,7 @@ unit tests and build, then the Playwright browser e2e; latency printed and uploa
 screenshots as the `e2e-browser` artifact), and the `node image` job (ubuntu: builds `infra/node/Dockerfile`, never
 pushed, and runs `infra/node/test/boot-test.sh`), and the `node capacity smoke` job (ubuntu: release
 `load-node` pinned to 2 CPUs, `connect-load --step 100 --max 100 --limit-pct 1 --require 100`; the code
-before shared encoders failed it). ubuntu, windows, worker and web gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
+before shared encoders failed it; then 60 clients with `--distinct-mixes --require 60`). ubuntu, windows, worker and web gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 

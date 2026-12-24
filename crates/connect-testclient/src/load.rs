@@ -347,10 +347,13 @@ fn local_ip_towards(ip: IpAddr) -> Result<IpAddr> {
 
 impl LoadClient {
     /// Joins at `ws` with `token`; a talker latches its first talk channel once media is up.
+    /// `listen_db` sets the listen level on [`LOAD_CHANNEL`] (a level no other client uses gives
+    /// this client a mix of its own: the worst case for the node's shared encoders).
     pub async fn join(
         ws: &Url,
         token: &str,
         talker: bool,
+        listen_db: Option<f32>,
         tls: &Arc<rustls::ClientConfig>,
     ) -> Result<LoadClient> {
         str0m::crypto::from_feature_flags().install_process_default();
@@ -458,6 +461,16 @@ impl LoadClient {
             sink.send(Message::Text(serde_json::to_string(&key)?.into()))
                 .await
                 .context("send Key")?;
+        }
+        if let Some(level_db) = listen_db {
+            let listen = ClientMsg::Listen {
+                channel: LOAD_CHANNEL,
+                on: true,
+                level_db,
+            };
+            sink.send(Message::Text(serde_json::to_string(&listen)?.into()))
+                .await
+                .context("send Listen")?;
         }
         Ok(LoadClient {
             shared,
@@ -630,6 +643,14 @@ pub struct Plan {
     pub window: Duration,
     /// Overrun ratio a step may reach and pass ([`OVERRUN_LIMIT`] for the capacity verdict).
     pub limit: f64,
+    /// Every client listens at its own level ([`distinct_level`]): one mix, so one encode, per
+    /// client. Off: the load shape's listeners all share one mix.
+    pub distinct: bool,
+}
+
+/// Client `k`'s listen level when every client gets its own mix: 0.0, -0.1, ... -59.9 dB.
+pub fn distinct_level(k: usize) -> f32 {
+    -((k % 600) as f32) / 10.0
 }
 
 /// Steps the client count by `plan.step` until overruns pass `plan.limit` over a window,
@@ -659,7 +680,8 @@ pub async fn measure(
             {
                 bail!("client {k} was placed on {ws}, not on the node being measured ({stats})");
             }
-            let c = LoadClient::join(&ws, &token, is_talker(k), &tls)
+            let level = plan.distinct.then(|| distinct_level(k));
+            let c = LoadClient::join(&ws, &token, is_talker(k), level, &tls)
                 .await
                 .with_context(|| format!("client {k}"))?;
             clients.push(c);

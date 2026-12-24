@@ -10,6 +10,8 @@
 //! step options: --step 20  --max 1000  --settle-s 10  --window-s 120
 //!               --limit-pct 0.1  (overruns a step may reach; the capacity verdict is 0.1)
 //!               --require <n>    (exit 1 unless a step of at least n clients passed: CI smoke)
+//!               --distinct-mixes (every client listens at its own level: one encode per client,
+//!                                 the worst case; default: listeners share one mix)
 //! ```
 //!
 //! Secrets come from the environment only: `CONNECT_LOAD_NODE_SECRET` (the node secret, for the
@@ -227,6 +229,7 @@ async fn run(mut a: Args) -> Result<()> {
             Some(v) => v.parse::<f64>().context("--limit-pct: not a number")? / 100.0,
             None => OVERRUN_LIMIT,
         },
+        distinct: a.flag("--distinct-mixes"),
     };
     let require = a
         .opt("--require")?
