@@ -291,7 +291,8 @@ impl Mixer {
             return Err(MixError::NotPermitted);
         }
         if down {
-            self.sessions[slot].killed = false;
+            // The one unkill path: a call key down counts as a press.
+            self.sessions[slot].unkill(KeyAction::Down);
         }
         Ok(())
     }

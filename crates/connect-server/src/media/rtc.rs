@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use connect_proto::SessionId;
 use crossbeam_channel::{Sender, TrySendError};
 use str0m::change::SdpOffer;
+use str0m::media::Mid;
 use str0m::{Candidate, Rtc};
 use tokio_util::sync::CancellationToken;
 
@@ -28,10 +29,92 @@ pub struct Packet {
 /// Packets queued per show before the UDP reader starts dropping (about 1 s of audio at 100 sessions).
 pub const PACKET_QUEUE: usize = 16_384;
 
-/// Builds a session's `Rtc` from the client's offer. Returns it, its answer (with `a=ptime:10`) and
-/// its local ICE ufrag.
-pub fn accept_offer(offer: &str, candidate: SocketAddr) -> Result<(Rtc, String, String)> {
-    let offer = SdpOffer::from_sdp_string(offer).context("SDP offer does not parse")?;
+/// A session's `Rtc` built from the client's offer.
+pub struct Accepted {
+    pub rtc: Rtc,
+    /// The answer, with `a=ptime:10`.
+    pub answer: String,
+    /// The local ICE ufrag.
+    pub ufrag: String,
+    /// The first audio m-line (by SDP order): the mic uplink and the mix downlink.
+    pub voice: Mid,
+    /// The second audio m-line, when offered: the feed uplink, answered `recvonly`.
+    pub feed: Option<Mid>,
+}
+
+/// Most audio m-lines in an offer: voice, then the feed uplink.
+pub const MAX_AUDIO_MLINES: usize = 2;
+
+/// Checks the offer's audio m-lines and makes the feed line (the second) send-only from the
+/// client, so the answer receives on it and never sends. Returns the offer to accept and the
+/// audio mids in SDP order. Refused: no audio m-line, more than [`MAX_AUDIO_MLINES`], one
+/// without `a=mid`, or a feed line the client will not send on (`recvonly` or `inactive`).
+pub fn prepare_offer(sdp: &str) -> Result<(String, Vec<String>)> {
+    let lines: Vec<&str> = sdp
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    // (index of the m= line, its section's end) per audio section.
+    let mut audio: Vec<(usize, usize)> = Vec::new();
+    let mut open: Option<usize> = None;
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("m=") {
+            if let Some(start) = open.take() {
+                audio.push((start, i));
+            }
+            if l.starts_with("m=audio ") {
+                open = Some(i);
+            }
+        }
+    }
+    if let Some(start) = open {
+        audio.push((start, lines.len()));
+    }
+    if audio.is_empty() {
+        bail!("offer has no audio m-line");
+    }
+    if audio.len() > MAX_AUDIO_MLINES {
+        bail!(
+            "offer has {} audio m-lines (at most {MAX_AUDIO_MLINES})",
+            audio.len()
+        );
+    }
+    let mut mids = Vec::with_capacity(audio.len());
+    for &(start, end) in &audio {
+        let mid = lines[start..end]
+            .iter()
+            .find_map(|l| l.strip_prefix("a=mid:"))
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .context("audio m-line without a=mid")?;
+        mids.push(mid.to_owned());
+    }
+    let mut out: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+    if let Some(&(start, end)) = audio.get(1) {
+        let dir = (start..end).find(|&i| {
+            matches!(
+                lines[i],
+                "a=sendrecv" | "a=sendonly" | "a=recvonly" | "a=inactive"
+            )
+        });
+        match dir.map(|i| (i, lines[i])) {
+            Some((_, "a=sendonly")) => {}
+            Some((i, "a=sendrecv")) => out[i] = "a=sendonly".into(),
+            None => out.insert(start + 1, "a=sendonly".into()),
+            Some((_, d)) => bail!("feed m-line must send ({d})"),
+        }
+    }
+    let mut s = out.join("\r\n");
+    s.push_str("\r\n");
+    Ok((s, mids))
+}
+
+/// Builds a session's `Rtc` from the client's offer: one audio m-line (voice) or two (voice, then
+/// the feed uplink, answered `recvonly`).
+pub fn accept_offer(offer: &str, candidate: SocketAddr) -> Result<Accepted> {
+    let (offer, mids) = prepare_offer(offer)?;
+    let offer = SdpOffer::from_sdp_string(&offer).context("SDP offer does not parse")?;
     let mut rtc = Rtc::builder()
         // A server with a public host candidate answers checks; it never starts them.
         .set_ice_lite(true)
@@ -55,7 +138,15 @@ pub fn accept_offer(offer: &str, candidate: SocketAddr) -> Result<(Rtc, String, 
         bail!("offer has no Opus audio");
     }
     let ufrag = rtc.direct_api().local_ice_credentials().ufrag;
-    Ok((rtc, answer, ufrag))
+    let voice = Mid::from(mids[0].as_str());
+    let feed = mids.get(1).map(|m| Mid::from(m.as_str()));
+    Ok(Accepted {
+        rtc,
+        answer,
+        ufrag,
+        voice,
+        feed,
+    })
 }
 
 /// Adds `a=ptime:10` after every Opus rtpmap (spike: without it Chrome sends 20 ms packets).
@@ -405,6 +496,64 @@ mod tests {
         let mut bad = stun("a:b");
         bad[3] = 0xff; // length past the end
         assert_eq!(stun_local_ufrag(&bad), None);
+    }
+
+    fn sdp(sections: &[&str]) -> String {
+        let mut s = String::from("v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n");
+        for (i, body) in sections.iter().enumerate() {
+            s.push_str(&format!("{body}\r\na=mid:{i}\r\n"));
+        }
+        s
+    }
+
+    const AUDIO: &str = "m=audio 9 UDP/TLS/RTP/SAVPF 111";
+
+    #[test]
+    fn prepare_offer_counts_audio_lines_and_makes_the_feed_send_only() {
+        // One line: voice only, untouched.
+        let (out, mids) = prepare_offer(&sdp(&[&format!("{AUDIO}\r\na=sendrecv")])).unwrap();
+        assert_eq!(mids, vec!["0"]);
+        assert!(out.contains("a=sendrecv"));
+        // Two: the feed line becomes sendonly (so it is answered recvonly), whatever it said.
+        for dir in ["a=sendrecv", "a=sendonly"] {
+            let (out, mids) = prepare_offer(&sdp(&[
+                &format!("{AUDIO}\r\na=sendrecv"),
+                &format!("{AUDIO}\r\n{dir}"),
+            ]))
+            .unwrap();
+            assert_eq!(mids, vec!["0", "1"]);
+            let feed = &out[out.rfind("m=audio").unwrap()..];
+            assert!(
+                feed.contains("a=sendonly") && !feed.contains("a=sendrecv"),
+                "{out}"
+            );
+            assert!(out[..out.rfind("m=audio").unwrap()].contains("a=sendrecv"));
+        }
+        // No direction attribute (sendrecv by default): sendonly added.
+        let (out, _) = prepare_offer(&sdp(&[&format!("{AUDIO}\r\na=sendrecv"), AUDIO])).unwrap();
+        assert!(out[out.rfind("m=audio").unwrap()..].contains("a=sendonly"));
+        // Other m-lines are not audio and do not count.
+        let (_, mids) = prepare_offer(&sdp(&[
+            "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+            &format!("{AUDIO}\r\na=sendrecv"),
+        ]))
+        .unwrap();
+        assert_eq!(mids, vec!["1"]);
+    }
+
+    #[test]
+    fn prepare_offer_refusals() {
+        assert!(prepare_offer(&sdp(&["m=video 9 UDP/TLS/RTP/SAVPF 96"])).is_err());
+        let three = [AUDIO, AUDIO, AUDIO];
+        assert!(prepare_offer(&sdp(&three)).is_err());
+        for dir in ["a=recvonly", "a=inactive"] {
+            assert!(
+                prepare_offer(&sdp(&[AUDIO, &format!("{AUDIO}\r\n{dir}")])).is_err(),
+                "{dir}"
+            );
+        }
+        let no_mid = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n";
+        assert!(prepare_offer(no_mid).is_err());
     }
 
     #[test]

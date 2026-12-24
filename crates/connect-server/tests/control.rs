@@ -12,8 +12,11 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::post;
 use common::*;
-use connect_proto::{CallState, ClientMsg, ErrorCode, KeyAction, PROTOCOL_VERSION, ServerMsg};
+use connect_proto::{
+    CallState, ClientMsg, ErrorCode, KeyAction, PROTOCOL_VERSION, Reply, ServerMsg,
+};
 use connect_server::StaticShowSource;
+use str0m::media::Direction;
 use tokio::sync::mpsc;
 
 fn error_code(m: &ServerMsg) -> Option<ErrorCode> {
@@ -839,4 +842,595 @@ async fn healthz_ok() {
         .unwrap();
     assert_eq!(res.status().as_u16(), 200);
     assert_eq!(res.text().await.unwrap(), "ok");
+}
+
+// --- protocol v2: feeds, IFB, pro keys (phase 1 Task 3) ---
+
+fn is_error(m: &ServerMsg, code: ErrorCode) -> bool {
+    error_code(m) == Some(code)
+}
+
+/// The next `Error` within 2 s (other messages skipped).
+async fn next_error(ws: &mut Ws) -> ErrorCode {
+    let m = ws
+        .until(Duration::from_secs(2), |m| {
+            matches!(m, ServerMsg::Error { .. })
+        })
+        .await;
+    error_code(&m).unwrap()
+}
+
+/// Whether any message within `t` matches `pred`.
+async fn sees(ws: &mut Ws, t: Duration, pred: impl Fn(&ServerMsg) -> bool) -> bool {
+    drain_for(ws, t).await.iter().any(pred)
+}
+
+fn feed_live(m: &ServerMsg, want: &[u16]) -> bool {
+    matches!(m, ServerMsg::FeedState { live } if live.as_slice() == want)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hello_v1_gets_bad_version() {
+    let s = pro_server().await;
+    let mut ws = Ws::connect(s.ws()).await;
+    ws.send(&ClientMsg::Hello {
+        v: 1,
+        token: token(ALICE),
+        sdp_offer: offer_sdp(),
+    })
+    .await;
+    expect_error_then_close(&mut ws, ErrorCode::BadVersion).await;
+}
+
+/// The audio m-sections of an SDP, in order.
+fn audio_sections(sdp: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for line in sdp.split("\r\n") {
+        if line.starts_with("m=") {
+            v.push(String::new());
+        }
+        if let Some(cur) = v.last_mut() {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    v.retain(|s| s.starts_with("m=audio"));
+    v
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_with_two_audio_mlines_accepted() {
+    let s = pro_server().await;
+    // As the web panel offers it (feed sendonly) and as a careless client might (feed sendrecv):
+    // either way the feed m-line is answered recvonly, and media connects.
+    for dir in [Direction::SendOnly, Direction::SendRecv] {
+        let o = offerer_with(&[dir]);
+        let sdp = o.sdp.clone();
+        let mut p = join_with(s.ws(), PUB, sdp).await;
+        let sections = audio_sections(&p.sdp_answer);
+        assert_eq!(sections.len(), 2, "{}", p.sdp_answer);
+        assert!(sections[0].contains("a=sendrecv"), "{}", sections[0]);
+        assert!(sections[1].contains("a=recvonly"), "{}", sections[1]);
+        assert!(sections[1].contains("a=ptime:10"), "{}", sections[1]);
+        let peer = MediaPeer::start(o, &p.sdp_answer);
+        assert!(peer.wait_connected(Duration::from_secs(5)));
+        assert!(p.show.feeds.iter().any(|f| f.id == 1 && f.publish));
+        p.ws.send(&ClientMsg::FeedPublish { feed: 1, on: true })
+            .await;
+        p.ws.until(RECV_TIMEOUT, |m| feed_live(m, &[1])).await;
+        p.ws.close().await;
+        drop(peer);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_with_three_audio_mlines_refused() {
+    let s = pro_server().await;
+    let o = offerer_with(&[Direction::SendOnly, Direction::SendOnly]);
+    let mut ws = Ws::connect(s.ws()).await;
+    ws.send(&hello(token(PUB), o.sdp.clone())).await;
+    expect_error_then_close(&mut ws, ErrorCode::Internal).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_with_receive_only_feed_mline_refused() {
+    let s = pro_server().await;
+    let o = offerer_with(&[Direction::RecvOnly]);
+    let mut ws = Ws::connect(s.ws()).await;
+    ws.send(&hello(token(PUB), o.sdp.clone())).await;
+    expect_error_then_close(&mut ws, ErrorCode::Internal).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feed_publish_by_non_publisher_not_permitted() {
+    let s = pro_server().await;
+    let mut b = join_with(s.ws(), BOB, offerer_with_feed().sdp).await;
+    b.ws.send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    assert_eq!(next_error(&mut b.ws).await, ErrorCode::NotPermitted);
+    // A feed the show does not have.
+    let mut p = join_with(s.ws(), PUB, offerer_with_feed().sdp).await;
+    p.ws.send(&ClientMsg::FeedPublish { feed: 9, on: true })
+        .await;
+    assert_eq!(next_error(&mut p.ws).await, ErrorCode::NotPermitted);
+    // The publisher without a feed m-line has nothing to publish.
+    let mut p1 = join(s.ws(), PUB).await;
+    p1.ws
+        .send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    assert_eq!(next_error(&mut p1.ws).await, ErrorCode::NotPermitted);
+    // Refusals never cost the session.
+    assert!(still_up(&mut b.ws).await);
+    assert!(still_up(&mut p.ws).await);
+    assert!(still_up(&mut p1.ws).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feed_publish_busy_while_another_session_holds_it() {
+    let s = pro_server().await;
+    let mut p1 = join_with(s.ws(), PUB, offerer_with_feed().sdp).await;
+    let mut p2 = join_with(s.ws(), PUB, offerer_with_feed().sdp).await;
+    p1.ws
+        .send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    p1.ws.until(RECV_TIMEOUT, |m| feed_live(m, &[1])).await;
+    p2.ws
+        .send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    assert_eq!(next_error(&mut p2.ws).await, ErrorCode::Busy);
+    assert!(still_up(&mut p2.ws).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feed_state_on_publish_and_stop() {
+    let s = pro_server().await;
+    let mut b = join(s.ws(), BOB).await;
+    let mut c = join(s.ws(), CAROL).await;
+    let mut t = join(s.ws(), TALENT).await;
+    let mut p = join_with(s.ws(), PUB, offerer_with_feed().sdp).await;
+    p.ws.send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    for ws in [&mut b.ws, &mut t.ws, &mut p.ws] {
+        ws.until(RECV_TIMEOUT, |m| feed_live(m, &[1])).await;
+    }
+    p.ws.send(&ClientMsg::FeedPublish { feed: 1, on: false })
+        .await;
+    for ws in [&mut b.ws, &mut t.ws, &mut p.ws] {
+        ws.until(RECV_TIMEOUT, |m| feed_live(m, &[])).await;
+    }
+    // Carol has no access to feed 1: she is never told about it.
+    assert!(
+        !sees(&mut c.ws, Duration::from_millis(300), |m| matches!(
+            m,
+            ServerMsg::FeedState { .. }
+        ))
+        .await
+    );
+    // Leaving releases the feed (Review Focus 2: a closed tab).
+    p.ws.send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    b.ws.until(RECV_TIMEOUT, |m| feed_live(m, &[1])).await;
+    drop(p);
+    let t0 = Instant::now();
+    b.ws.until(Duration::from_secs(1), |m| feed_live(m, &[]))
+        .await;
+    assert!(t0.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feed_listen_takes_assign_values_and_checks_permission() {
+    let s = pro_server().await;
+    let mut b = join(s.ws(), BOB).await;
+    // Level and pan left out: the assign's values. Accepted, no error.
+    b.ws.send_raw(r#"{"type":"feed_listen","feed":1,"on":true}"#)
+        .await;
+    b.ws.send(&ClientMsg::FeedListen {
+        feed: 1,
+        on: true,
+        level_db: Some(-6.0),
+        pan: Some(0.5),
+    })
+    .await;
+    b.ws.send(&ClientMsg::FeedListen {
+        feed: 1,
+        on: false,
+        level_db: None,
+        pan: None,
+    })
+    .await;
+    assert!(
+        !sees(&mut b.ws, Duration::from_millis(300), |m| matches!(
+            m,
+            ServerMsg::Error { .. }
+        ))
+        .await
+    );
+    // Carol has no feed assign.
+    let mut c = join(s.ws(), CAROL).await;
+    c.ws.send(&ClientMsg::FeedListen {
+        feed: 1,
+        on: true,
+        level_db: None,
+        pan: None,
+    })
+    .await;
+    assert_eq!(next_error(&mut c.ws).await, ErrorCode::NotPermitted);
+    // A level that is not a finite number is refused at the wire.
+    b.ws.send_raw(r#"{"type":"feed_listen","feed":1,"on":true,"level_db":1e40}"#)
+        .await;
+    assert_eq!(next_error(&mut b.ws).await, ErrorCode::NotPermitted);
+    assert!(still_up(&mut b.ws).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feed_stall_3s_turns_feed_off_session_stays() {
+    let s = pro_server().await;
+    let o = offerer_with_feed();
+    let sdp = o.sdp.clone();
+    let mut p = join_with(s.ws(), PUB, sdp).await;
+    let peer = MediaPeer::start(o, &p.sdp_answer);
+    assert!(peer.wait_connected(Duration::from_secs(5)));
+    let mut b = join(s.ws(), BOB).await;
+    p.ws.send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    b.ws.until(RECV_TIMEOUT, |m| feed_live(m, &[1])).await;
+    // A second of program audio, then the uplink stalls (the voice m-line stays up).
+    for f in opus_frames(100) {
+        peer.send_feed_rtp(f);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let stalled = Instant::now();
+    b.ws.until(Duration::from_secs(5), |m| feed_live(m, &[]))
+        .await;
+    let took = stalled.elapsed();
+    assert!(
+        took >= Duration::from_millis(2_500) && took <= Duration::from_millis(3_600),
+        "feed turned off after {took:?}"
+    );
+    // The feed audio reached the node, and the publisher's session stays.
+    assert!(s.started.stats.audio_packets.load(Ordering::Relaxed) >= 90);
+    assert!(still_up(&mut p.ws).await);
+    assert!(!p.ws.closed_within(Duration::from_millis(300)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn call_signal_reaches_listen_permitted_only() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let mut c = join(s.ws(), CAROL).await;
+    let mut t = join(s.ws(), TALENT).await;
+    let mut p = join(s.ws(), PUB).await;
+    let alice = a.session;
+    a.ws.send(&ClientMsg::CallSignal { channel: 1 }).await;
+    for ws in [&mut b.ws, &mut t.ws, &mut p.ws] {
+        let m = ws
+            .until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::CallSignal { .. }))
+            .await;
+        assert_eq!(
+            m,
+            ServerMsg::CallSignal {
+                channel: 1,
+                from: alice
+            }
+        );
+    }
+    let is_signal = |m: &ServerMsg| matches!(m, ServerMsg::CallSignal { .. });
+    assert!(!sees(&mut c.ws, Duration::from_millis(300), is_signal).await);
+    assert!(!sees(&mut a.ws, Duration::from_millis(100), is_signal).await);
+    // Only a member that may talk on the channel signals it.
+    c.ws.send(&ClientMsg::CallSignal { channel: 3 }).await;
+    assert_eq!(next_error(&mut c.ws).await, ErrorCode::NotPermitted);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn call_signal_rate_limited_3s() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut a2 = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    a.ws.send(&ClientMsg::CallSignal { channel: 1 }).await;
+    b.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::CallSignal { .. }))
+        .await;
+    let t0 = Instant::now();
+    a.ws.send(&ClientMsg::CallSignal { channel: 2 }).await;
+    assert_eq!(next_error(&mut a.ws).await, ErrorCode::RateLimited);
+    // Per member: the same member on another device is limited too.
+    a2.ws.send(&ClientMsg::CallSignal { channel: 1 }).await;
+    assert_eq!(next_error(&mut a2.ws).await, ErrorCode::RateLimited);
+    // Another member is not limited by Alice.
+    b.ws.send(&ClientMsg::CallSignal { channel: 1 }).await;
+    a.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::CallSignal { .. }))
+        .await;
+    assert!(
+        !sees(&mut b.ws, Duration::from_millis(200), |m| is_error(
+            m,
+            ErrorCode::RateLimited
+        ))
+        .await
+    );
+    // Three seconds after the first, Alice may signal again.
+    tokio::time::sleep_until((t0 + Duration::from_millis(3_100)).into()).await;
+    a.ws.send(&ClientMsg::CallSignal { channel: 1 }).await;
+    let m =
+        b.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::CallSignal { .. }))
+            .await;
+    assert_eq!(
+        m,
+        ServerMsg::CallSignal {
+            channel: 1,
+            from: a.session
+        }
+    );
+    assert!(still_up(&mut a.ws).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mic_kill_broadcast_and_target_keys_released() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let mut c = join(s.ws(), CAROL).await;
+    let bob = b.session;
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    a.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![bob]))
+        .await;
+    // A non-controller may not kill.
+    c.ws.send(&ClientMsg::MicKill { session: a.session }).await;
+    assert_eq!(next_error(&mut c.ws).await, ErrorCode::NotPermitted);
+
+    a.ws.send(&ClientMsg::MicKill { session: bob }).await;
+    let killed = ServerMsg::MicKilled {
+        session: bob,
+        by: a.session,
+    };
+    for ws in [&mut a.ws, &mut b.ws, &mut c.ws] {
+        let m = ws
+            .until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::MicKilled { .. }))
+            .await;
+        assert_eq!(m, killed);
+    }
+    a.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![]))
+        .await;
+    // A press already in flight when the kill landed does not undo it.
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Down,
+    })
+    .await;
+    assert!(
+        !sees(&mut a.ws, Duration::from_millis(300), |m| talking_on(m, 1)
+            .is_some_and(|t| !t.is_empty()))
+        .await
+    );
+    // Past 500 ms a new press clears the kill.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Down,
+    })
+    .await;
+    a.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![bob]))
+        .await;
+    assert!(still_up(&mut b.ws).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn killed_session_not_in_talking() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let bob = b.session;
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    a.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![bob]))
+        .await;
+    a.ws.send(&ClientMsg::MicKill { session: bob }).await;
+    a.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![]))
+        .await;
+    // Up and Unlatch never clear a kill: the killed session stays out of Talking.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Unlatch,
+    })
+    .await;
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Up,
+    })
+    .await;
+    assert!(
+        !sees(&mut a.ws, Duration::from_millis(700), |m| talking_on(m, 1)
+            .is_some_and(|t| t.contains(&bob)))
+        .await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn killed_session_is_not_transmitting_so_liveness_never_removes_it() {
+    let s = pro_server().await;
+    let o = offerer();
+    let sdp = o.sdp.clone();
+    let mut b = join_with(s.ws(), BOB, sdp).await;
+    let peer = MediaPeer::start(o, &b.sdp_answer);
+    assert!(peer.wait_connected(Duration::from_secs(5)));
+    let mut a = join(s.ws(), ALICE).await;
+    let bob = b.session;
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    a.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![bob]))
+        .await;
+    a.ws.send(&ClientMsg::MicKill { session: bob }).await;
+    b.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::MicKilled { .. }))
+        .await;
+    // No RTP from Bob for 5 s: killed is not keyed, so the keyed-silence rule never fires.
+    assert!(!b.ws.closed_within(Duration::from_secs(5)).await);
+    assert!(still_up(&mut b.ws).await);
+    assert!(still_up(&mut a.ws).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_talk_keys_every_talk_channel_with_permission() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let alice = a.session;
+    b.ws.send(&ClientMsg::AllTalk {
+        action: KeyAction::Down,
+    })
+    .await;
+    assert_eq!(next_error(&mut b.ws).await, ErrorCode::NotPermitted);
+    a.ws.send(&ClientMsg::AllTalk {
+        action: KeyAction::Down,
+    })
+    .await;
+    b.ws.until(RECV_TIMEOUT, |m| {
+        talking_on(m, 1) == Some(vec![alice]) && talking_on(m, 2) == Some(vec![alice])
+    })
+    .await;
+    a.ws.send(&ClientMsg::AllTalk {
+        action: KeyAction::Up,
+    })
+    .await;
+    b.ws.until(RECV_TIMEOUT, |m| {
+        talking_on(m, 1) == Some(vec![]) && talking_on(m, 2) == Some(vec![])
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ifb_key_permission_and_talking_filtered_to_parties() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let mut t = join(s.ws(), TALENT).await;
+    let alice = a.session;
+    b.ws.send(&ClientMsg::IfbKey {
+        ifb: 1,
+        action: KeyAction::Down,
+    })
+    .await;
+    assert_eq!(next_error(&mut b.ws).await, ErrorCode::NotPermitted);
+    a.ws.send(&ClientMsg::IfbKey {
+        ifb: 1,
+        action: KeyAction::Down,
+    })
+    .await;
+    // The keyer and the talent see it; Bob is not party to IFB 1.
+    for ws in [&mut a.ws, &mut t.ws] {
+        ws.until(RECV_TIMEOUT, |m| ifb_talking(m, 1) == Some(vec![alice]))
+            .await;
+    }
+    assert!(
+        !sees(&mut b.ws, Duration::from_millis(300), |m| matches!(
+            m,
+            ServerMsg::Talking { ifbs, .. } if !ifbs.is_empty()
+        ))
+        .await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ws_close_releases_ifb_key_and_duck() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut t = join(s.ws(), TALENT).await;
+    let alice = a.session;
+    a.ws.send(&ClientMsg::IfbKey {
+        ifb: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    t.ws.until(RECV_TIMEOUT, |m| ifb_talking(m, 1) == Some(vec![alice]))
+        .await;
+    drop(a);
+    let t0 = Instant::now();
+    t.ws.until(
+        Duration::from_millis(500),
+        |m| matches!(m, ServerMsg::Talking { ifbs, .. } if ifbs.is_empty()),
+    )
+    .await;
+    assert!(t0.elapsed() <= Duration::from_millis(500));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reply_target_sent_on_change() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let alice = a.session;
+    a.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    let m =
+        b.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::ReplyTarget { .. }))
+            .await;
+    assert_eq!(
+        m,
+        ServerMsg::ReplyTarget {
+            target: Some(Reply::Channel {
+                channel: 1,
+                from: alice
+            })
+        }
+    );
+    // Unchanged: not sent again.
+    assert!(
+        !sees(&mut b.ws, Duration::from_millis(400), |m| matches!(
+            m,
+            ServerMsg::ReplyTarget { .. }
+        ))
+        .await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reply_target_naming_departed_session_never_fails() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let alice = a.session;
+    a.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    b.ws.until(RECV_TIMEOUT, |m| {
+        matches!(
+            m,
+            ServerMsg::ReplyTarget { target: Some(Reply::Channel { from, .. }) } if *from == alice
+        )
+    })
+    .await;
+    a.ws.close().await;
+    // The talker leaves the roster. The reply target still names it (the panel shows no name
+    // for a session not in the roster) and answering on its channel works: nothing fails.
+    b.ws.until(RECV_TIMEOUT, |m| {
+        matches!(m, ServerMsg::Roster { sessions } if sessions.iter().all(|r| r.session != alice))
+    })
+    .await;
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Down,
+    })
+    .await;
+    let bob = b.session;
+    let mut t = join(s.ws(), TALENT).await;
+    t.ws.until(RECV_TIMEOUT, |m| talking_on(m, 1) == Some(vec![bob]))
+        .await;
+    assert!(still_up(&mut b.ws).await);
 }
