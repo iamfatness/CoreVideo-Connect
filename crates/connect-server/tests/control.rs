@@ -1457,3 +1457,116 @@ async fn killed_member_feed_keeps_publishing() {
     );
     assert!(still_up(&mut p.ws).await);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn press_inside_kill_guard_gets_mic_killed_again() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let (alice, bob) = (a.session, b.session);
+    a.ws.send(&ClientMsg::MicKill { session: bob }).await;
+    a.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::MicKilled { .. }))
+        .await;
+    let killed = ServerMsg::MicKilled {
+        session: bob,
+        by: alice,
+    };
+    assert_eq!(
+        b.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::MicKilled { .. }))
+            .await,
+        killed
+    );
+    // A press inside the 500 ms guard is dropped, never silently: the panel is told again.
+    b.ws.send(&ClientMsg::Key {
+        channel: 1,
+        action: KeyAction::Latch,
+    })
+    .await;
+    assert_eq!(
+        b.ws.until(Duration::from_millis(400), |m| matches!(
+            m,
+            ServerMsg::MicKilled { .. }
+        ))
+        .await,
+        killed
+    );
+    // Only the pressing session is told again, and the press stays dropped.
+    assert!(
+        !sees(&mut a.ws, Duration::from_millis(300), |m| {
+            matches!(m, ServerMsg::MicKilled { .. })
+                || talking_on(m, 1).is_some_and(|t| t.contains(&bob))
+        })
+        .await
+    );
+    assert!(still_up(&mut b.ws).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feed_rtp_from_a_session_not_publishing_is_never_buffered() {
+    let s = pro_server().await;
+    let mut b = join(s.ws(), BOB).await;
+    let mut peers = Vec::new();
+    // Bob may not publish; Pub may but does not. Both have a feed m-line and send on it.
+    for who in [BOB, PUB] {
+        let o = offerer_with_feed();
+        let sdp = o.sdp.clone();
+        let j = join_with(s.ws(), who, sdp).await;
+        let peer = MediaPeer::start(o, &j.sdp_answer);
+        assert!(peer.wait_connected(Duration::from_secs(5)));
+        peers.push((j, peer));
+    }
+    let stats = s.started.stats.clone();
+    for f in opus_frames(50) {
+        for (_, peer) in &peers {
+            peer.send_feed_rtp(f.clone());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        stats.audio_packets.load(Ordering::Relaxed),
+        0,
+        "no feed packet reached a jitter buffer"
+    );
+    assert_eq!(stats.decoded.load(Ordering::Relaxed), 0);
+    assert!(
+        !sees(&mut b.ws, Duration::from_millis(300), |m| matches!(
+            m,
+            ServerMsg::FeedState { .. }
+        ))
+        .await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_rtp_never_keeps_a_feed_alive() {
+    let s = pro_server().await;
+    let o = offerer_with_feed();
+    let sdp = o.sdp.clone();
+    let mut p = join_with(s.ws(), PUB, sdp).await;
+    let peer = MediaPeer::start(o, &p.sdp_answer);
+    assert!(peer.wait_connected(Duration::from_secs(5)));
+    let mut b = join(s.ws(), BOB).await;
+    p.ws.send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    b.ws.until(RECV_TIMEOUT, |m| feed_live(m, &[1])).await;
+    let published = Instant::now();
+    // Voice packets the whole time, never a feed packet: the feed stalls at 3 s all the same.
+    let sender = tokio::spawn(async move {
+        for f in opus_frames(450) {
+            peer.send_rtp(f);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        peer
+    });
+    b.ws.until(Duration::from_secs(5), |m| feed_live(m, &[]))
+        .await;
+    let took = published.elapsed();
+    assert!(
+        took >= Duration::from_millis(2_500) && took <= Duration::from_millis(3_600),
+        "feed turned off after {took:?}"
+    );
+    assert!(s.started.stats.audio_packets.load(Ordering::Relaxed) >= 200);
+    assert!(still_up(&mut p.ws).await);
+    drop(sender.await.unwrap());
+}

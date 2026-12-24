@@ -96,7 +96,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (`Busy` for a feed another session publishes) and the session stays. `CallSignal`: one per 3 s
   per member (another device of the same member included; more: `RateLimited`), sent to the
   mixer's recipients. `MicKill`: `MicKilled` to every session, and the target's Downs and Latches
-  (call key down too) are dropped for 500 ms (`KILL_GUARD`) so a press in flight cannot undo it; a
+  (call key down too) are dropped for 500 ms (`KILL_GUARD`) so a press in flight cannot undo it, each drop answered with `MicKilled` again so its panel re-clears; a
   killed session is never transmitting, so the keyed-silence rule never removes it, and its feed
   keeps publishing. Status messages are filtered per member: `Talking` channels to its view, `ifbs`
   to IFBs it may key or is the talent of; `FeedState` (feeds with a publisher) to feeds in its view;

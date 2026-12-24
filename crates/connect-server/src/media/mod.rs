@@ -395,6 +395,8 @@ struct Session {
     reply_sent: Option<Instant>,
     /// When a mic kill last landed on it ([`KILL_GUARD`]).
     killed_at: Option<Instant>,
+    /// The controller session of that last kill (named again when a guarded press is dropped).
+    killed_by: SessionId,
 }
 
 impl Session {
@@ -1017,16 +1019,24 @@ impl Show {
 
     /// A Down or Latch from a session a mic kill landed on within [`KILL_GUARD`]: dropped (R28),
     /// so a press already in flight when the kill landed cannot undo it. Up and Unlatch pass.
-    fn press_guarded(&self, session: SessionId, action: KeyAction) -> bool {
-        let guarded = matches!(action, KeyAction::Down | KeyAction::Latch)
-            && self
-                .index
-                .get(&session)
-                .is_some_and(|&i| self.sessions[i].kill_guarded(Instant::now()));
-        if guarded {
-            tracing::debug!(session, "press dropped inside the mic-kill guard");
+    /// The dropped press is never silent: the session is sent `MicKilled` again, so its panel
+    /// clears the key it just showed pressed.
+    fn press_guarded(&mut self, session: SessionId, action: KeyAction) -> bool {
+        if !matches!(action, KeyAction::Down | KeyAction::Latch) {
+            return false;
         }
-        guarded
+        let Some(by) = self
+            .index
+            .get(&session)
+            .map(|&i| &self.sessions[i])
+            .filter(|s| s.kill_guarded(Instant::now()))
+            .map(|s| s.killed_by)
+        else {
+            return false;
+        };
+        tracing::debug!(session, "press dropped inside the mic-kill guard");
+        self.send(session, ServerMsg::MicKilled { session, by });
+        true
     }
 
     fn feed_publish(&mut self, session: SessionId, feed: FeedId, on: bool) {
@@ -1098,6 +1108,7 @@ impl Show {
         }
         if let Some(&i) = self.index.get(&target) {
             self.sessions[i].killed_at = Some(Instant::now());
+            self.sessions[i].killed_by = session;
         }
         self.talking_dirty = true;
         let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
@@ -1179,6 +1190,7 @@ impl Show {
             reply: None,
             reply_sent: None,
             killed_at: None,
+            killed_by: 0,
         };
         s.set_view(&view, &self.ifb_talents);
         let welcome = ServerMsg::Welcome {
@@ -1224,6 +1236,8 @@ impl Show {
             );
         }
         self.ifb_talents = ifb_talents(cfg);
+        self.signals
+            .retain(|m, _| cfg.members.iter().any(|c| &c.id == m));
         let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
         for id in ids {
             if let Some(view) = self.mixer.view(id) {
