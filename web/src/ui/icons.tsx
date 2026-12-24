@@ -74,3 +74,28 @@ export const Alert = () => (
     <path d="M12 10v5M12 18h0" />
   </Svg>
 );
+export const Reply = () => (
+  <Svg>
+    <path d="M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1" />
+  </Svg>
+);
+/** All-talk: one source out to every channel. */
+export const Broadcast = () => (
+  <Svg>
+    <circle cx="12" cy="12" r="2" />
+    <path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8" />
+  </Svg>
+);
+/** Program feed: a screen with a signal. */
+export const Program = () => (
+  <Svg>
+    <rect x="3" y="5" width="18" height="12" rx="2" />
+    <path d="M8 21h8M12 17v4" />
+  </Svg>
+);
+/** Call signal: a flash. */
+export const Flash = () => (
+  <Svg>
+    <path d="M13 3L5 14h6l-1 7 8-11h-6z" />
+  </Svg>
+);

@@ -1,5 +1,6 @@
 // One connection to a mixer node: the WSS control socket (protocol in crates/connect-server
-// src/control.rs) and one WebRTC peer carrying Opus both ways. The node is ICE-lite with a public
+// src/control.rs) and one WebRTC peer carrying Opus both ways: the voice transceiver (mic up, the
+// personal mix down) and the feed transceiver (`sendonly`, program audio up while publishing). The node is ICE-lite with a public
 // host candidate, so the offer goes out without waiting for gathering.
 
 import type { ClientMsg } from "../protocol/ClientMsg";
@@ -33,6 +34,9 @@ export type SessionEnd =
   | { kind: "error"; code: ErrorCode; message: string; media: boolean }
   | { kind: "closed" }
   | { kind: "media_failed" };
+
+/** Errors the node sends while the session stays (a refused key, a feed held elsewhere, a rate limit). */
+const NON_FATAL: ReadonlySet<ErrorCode> = new Set(["not_permitted", "busy", "rate_limited"]);
 
 /** Mic capture constraints (spec: speech processing on, mono). */
 export const MIC_CONSTRAINTS: MediaTrackConstraints = {
@@ -76,6 +80,8 @@ export class ConnectSession {
     private readonly ws: WebSocket,
     private readonly pc: RTCPeerConnection,
     readonly sender: RTCRtpSender,
+    /** The feed uplink (second audio m-line); carries a track only while publishing. */
+    readonly feedSender: RTCRtpSender,
     readonly welcome: Extract<ServerMsg, { type: "welcome" }>,
   ) {}
 
@@ -89,6 +95,13 @@ export class ConnectSession {
     // Gate 1: no audio leaves until a key is pressed.
     if (track) track.enabled = false;
     const tr = pc.addTransceiver(track ?? "audio", { direction: "sendrecv", streams: [] });
+    // The feed m-line is offered by every panel (the node answers it recvonly) so publishing never
+    // renegotiates; it carries nothing until `setFeedTrack`, and its encoding stays inactive until
+    // then. Cause, found by elimination, of the voice damage a second audio sender did (bursts weak or smeared, 9-11
+    // of 15 heard): Chrome's transport-cc send-side bandwidth probing, which the offer now leaves out
+    // (see sdp.ts for the evidence and the likely mechanism); publishing and talking at once is
+    // proven by tests/e2e-browser/feeds.spec.ts.
+    const feedTr = pc.addTransceiver("audio", { direction: "sendonly", streams: [], sendEncodings: [{ active: false }] });
     const remote = new MediaStream();
     pc.addEventListener("track", (e) => {
       if (!remote.getTracks().includes(e.track)) remote.addTrack(e.track);
@@ -102,7 +115,7 @@ export class ConnectSession {
       ws = socket;
       const { welcome, early } = await handshake(socket, { type: "hello", v: PROTOCOL_VERSION, token, sdp_offer: sdp });
       await pc.setRemoteDescription({ type: "answer", sdp: welcome.sdp_answer });
-      const s = new ConnectSession(remote, socket, pc, tr.sender, welcome);
+      const s = new ConnectSession(remote, socket, pc, tr.sender, feedTr.sender, welcome);
       s.attach(early);
       return s;
     } catch (e) {
@@ -130,7 +143,7 @@ export class ConnectSession {
     const closed = () => {
       const e = this.lastError;
       this.finish(
-        e && e.code !== "not_permitted"
+        e && !NON_FATAL.has(e.code)
           ? { kind: "error", code: e.code, message: e.message, media: e.message === MEDIA_DID_NOT_CONNECT }
           : { kind: "closed" },
       );
@@ -177,6 +190,23 @@ export class ConnectSession {
   async setMic(track: MediaStreamTrack | null): Promise<void> {
     if (track) track.enabled = false;
     await this.sender.replaceTrack(track);
+  }
+
+  /** Puts program audio on the feed uplink (or takes it off) without renegotiating. Never gated: a
+   *  feed is not a talk key. */
+  async setFeedTrack(track: MediaStreamTrack | null): Promise<void> {
+    if (track) track.enabled = true;
+    const p = this.feedSender.getParameters();
+    const active = track !== null;
+    if (p.encodings.length > 0 && p.encodings.some((e) => e.active !== active)) {
+      for (const e of p.encodings) e.active = active;
+      // Off: the encoding stops first. On: the track is there before the encoding starts.
+      if (!active) await this.feedSender.setParameters(p);
+      await this.feedSender.replaceTrack(track);
+      if (active) await this.feedSender.setParameters(p);
+      return;
+    }
+    await this.feedSender.replaceTrack(track);
   }
 
   /** Gate 1: the only place the mic track is switched on or off. */

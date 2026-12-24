@@ -1,7 +1,7 @@
 import { memo, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import type { ChannelView } from "../protocol/ChannelView";
 import { MAX_LEVEL_DB, MIN_LEVEL_DB, type PanelEvent, type Talk } from "../state/panel";
-import { Ear, EarOff, MicOff } from "./icons";
+import { Ear, EarOff, Flash, MicOff } from "./icons";
 import { keyLabel } from "./keys";
 
 export type TileProps = {
@@ -15,12 +15,22 @@ export type TileProps = {
   /** Anyone (this member included) talking on it. */
   active: boolean;
   micMissing: boolean;
+  /** Who called this strip with a call signal not yet acknowledged ("" when unknown), or null. */
+  signalFrom: string | null;
+  /** The signal is in its first 3 s (flashing); after that it holds steady until acknowledged. */
+  signalFlashing: boolean;
+  /** The node refused this panel's last call signal on this strip (rate limited). */
+  signalRefused: boolean;
+  /** This panel sent a call signal on the strip within the last 3 s (the Call key is held off). */
+  signalSent: boolean;
+  /** The Call key may be pressed (the member may talk here, the link is up, not within 3 s of the last). */
+  canSignal: boolean;
   dispatch: (e: PanelEvent) => void;
 };
 
 const fmtDb = (db: number) => `${db > 0 ? "+" : db < 0 ? "−" : ""}${Math.abs(Math.round(db))} dB`;
 
-function TileView({ strip, view, talk, canTalk, listen, talkers, active, micMissing, dispatch }: TileProps) {
+function TileView({ strip, view, talk, canTalk, listen, talkers, active, micMissing, signalFrom, signalFlashing, signalRefused, signalSent, canSignal, dispatch }: TileProps) {
   const ch = view.channel.id;
   const name = view.channel.name;
   const key = keyLabel(strip);
@@ -53,6 +63,8 @@ function TileView({ strip, view, talk, canTalk, listen, talkers, active, micMiss
       data-active={active ? "on" : "off"}
       data-listening={listen?.on ? "on" : "off"}
       data-talk={view.talk ? "yes" : "no"}
+      data-signal={signalFrom === null ? "off" : signalFlashing ? "flash" : "on"}
+      onClick={signalFrom !== null ? () => dispatch({ type: "signal_ack", channel: ch }) : undefined}
       style={{ "--c": view.channel.color } as CSSProperties}
       aria-label={`${strip} ${name}`}
     >
@@ -63,9 +75,25 @@ function TileView({ strip, view, talk, canTalk, listen, talkers, active, micMiss
         <h2>{name}</h2>
         {key && <kbd aria-hidden="true">{key}</kbd>}
       </header>
-      <p className="who" aria-live="polite">
-        {talkers}
-      </p>
+      <div className="whorow">
+        <p className="who" aria-live="polite">
+          {talkers || (signalFrom !== null ? (signalFrom ? `Call · ${signalFrom}` : "Call") : "")}
+        </p>
+        {view.talk && (
+          <button
+            className="sig"
+            type="button"
+            aria-label={`Call ${name}`}
+            aria-pressed={signalSent && !signalRefused ? "true" : "false"}
+            data-refused={signalRefused ? "on" : "off"}
+            aria-disabled={canSignal ? undefined : "true"}
+            onClick={() => canSignal && dispatch({ type: "call_signal", channel: ch, at: performance.now() })}
+          >
+            <Flash />
+            <span>Call</span>
+          </button>
+        )}
+      </div>
       {view.talk ? (
         <button
           className="talk"

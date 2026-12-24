@@ -1,7 +1,7 @@
 import { useEffect, useState, type PointerEvent } from "react";
 import type { RosterEntry } from "../protocol/RosterEntry";
 import type { Call, PanelEvent } from "../state/panel";
-import { Hang, Phone } from "./icons";
+import { Hang, MicOff, Phone } from "./icons";
 
 const mmss = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -23,13 +23,22 @@ type Props = {
   me: number;
   canCall: boolean;
   micOk: boolean;
+  /** Render the crew row (always in the page, calls or not, so a controller's Mic off keys never
+   *  go away); otherwise the call rows. */
+  crew?: boolean;
+  /** This member may kill other mics: each crew pill gets a Mic off key. */
+  controller?: boolean;
+  /** Sessions transmitting now (their pill is lit). */
+  keyed?: Set<number>;
+  /** Sessions killed in the last few seconds (the controller's confirmation). */
+  killed?: Set<number>;
   dispatch: (e: PanelEvent) => void;
 };
 
-/** Calls while there are any (one row each), otherwise the crew to call. */
-export function CallRows({ calls, roster, me, canCall, micOk, dispatch }: Props) {
+/** The crew row (`crew`), or one row per call. */
+export function CallRows({ calls, roster, me, canCall, micOk, crew: crewRow = false, controller = false, keyed, killed, dispatch }: Props) {
   const name = (s: number) => roster.find((r) => r.session === s)?.name ?? "";
-  if (calls.length === 0) {
+  if (crewRow) {
     const crew = roster.filter((r) => r.session !== me);
     return (
       <section className="row" aria-label="Crew">
@@ -39,7 +48,7 @@ export function CallRows({ calls, roster, me, canCall, micOk, dispatch }: Props)
         ) : (
           <ul className="crew">
             {crew.map((p) => (
-              <li key={p.session}>
+              <li key={p.session} className={controller ? "pp" : undefined} data-keyed={keyed?.has(p.session) ? "on" : "off"} data-killed={killed?.has(p.session) ? "on" : "off"}>
                 <button
                   className="person"
                   type="button"
@@ -50,6 +59,12 @@ export function CallRows({ calls, roster, me, canCall, micOk, dispatch }: Props)
                   <span className="dot" aria-hidden="true" />
                   {p.name}
                 </button>
+                {controller && (
+                  <button className="kill" type="button" aria-label={`Mic off ${p.name}`} aria-disabled={canCall ? undefined : "true"} onClick={() => canCall && dispatch({ type: "mic_kill", session: p.session })}>
+                    <MicOff />
+                    <span>Mic off</span>
+                  </button>
+                )}
               </li>
             ))}
           </ul>

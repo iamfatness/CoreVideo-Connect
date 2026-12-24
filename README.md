@@ -48,8 +48,8 @@ The web client (`web/`, React + Vite) is built with `npm run build -w web` into 
 serves (`npm run dev -w services/connect`, seed a show through the dev harness as `CLAUDE.md` describes, then
 open the guest link it returns, `http://localhost:8787/j#<code>`). Show settings live on the show in
 manage.corevideo.io, which reaches Connect over a service binding; Connect has no admin HTTP API.
-`npm test -w web` runs its unit tests; the browser end-to-end tests (Playwright Chromium: isolation, listen-only,
-latency, accessibility) run with `npx playwright test` in `tests/e2e-browser` and start their own Worker and
+`npm test -w web` runs its unit tests; the browser end-to-end tests (Playwright Chromium: isolation, program
+feeds, IFB, tally, pro keys, comms, rejoin, listen-only, latency, accessibility) run with `npx playwright test` in `tests/e2e-browser` and start their own Worker and
 node. The panel design is in [docs/design/web-panel.md](docs/design/web-panel.md).
 
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in

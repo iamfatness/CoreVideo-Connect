@@ -462,12 +462,15 @@ async fn node_subscribes_to_tally_only_with_a_bound_pin() {
             "no relay connection while no member has a PIN"
         )
     });
-    // A PIN is bound: the node subscribes within a poll.
+    // A PIN is bound: the node subscribes within a poll. The newly bound member may first be told
+    // NoSignal (the relay's first message not in yet; never a stale colour), then Program.
     shows.set(pins(2, Some(1685), None));
-    assert_eq!(
-        next_tally(&mut alice.ws, CONFIG_POLL + Duration::from_secs(2)).await,
-        Some(TallyState::Program)
-    );
+    tally_until(
+        &mut alice.ws,
+        CONFIG_POLL + Duration::from_secs(2),
+        Some(TallyState::Program),
+    )
+    .await;
     relay.with(|r| assert_eq!((r.opened, r.open), (1, 1)));
     // The last PIN is removed: the connection closes.
     shows.set(pins(3, None, None));

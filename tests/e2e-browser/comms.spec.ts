@@ -17,7 +17,7 @@ test("Off and Esc drop every latched key at once", async ({ browser }) => {
 
   await latch(a, 1);
   await latch(a, 3);
-  const off = a.getByRole("button", { name: "Off" });
+  const off = a.getByRole("button", { name: "Off", exact: true });
   await expect(off).toBeVisible();
   const box = await off.boundingBox();
   expect(box!.height).toBeGreaterThanOrEqual(44);
@@ -38,8 +38,8 @@ test("the dock stays in view on a phone scrolled to the last strip", async ({ br
   const dock = await b.locator(".dock").boundingBox();
   expect(Math.round(dock!.y)).toBe(0);
   await expect(b.locator(".livebar")).toBeInViewport();
-  await expect(b.getByRole("button", { name: "Off" })).toBeInViewport();
-  await b.getByRole("button", { name: "Off" }).click();
+  await expect(b.getByRole("button", { name: "Off", exact: true })).toBeInViewport();
+  await b.getByRole("button", { name: "Off", exact: true }).click();
   await expect(b.locator(".app")).toHaveAttribute("data-live", "off");
   await b.context().close();
 });
@@ -53,8 +53,8 @@ test("incoming call rings and flags the title; the call key is full size on Back
   await expect(b).toHaveTitle(`Call · Kim Hale · ${title}`);
   // The caller does not ring.
   await expect(a.locator(".app")).toHaveAttribute("data-ring", "off");
-  // The ringing row is in the dock.
-  await expect(b.locator(".dock").getByRole("button", { name: "Answer" })).toBeVisible();
+  // The ringing row lies over the foot of the page (fixed, always in view).
+  await expect(b.locator(".callbar").getByRole("button", { name: "Answer" })).toBeVisible();
 
   await b.getByRole("button", { name: "Answer" }).click();
   await expect(b.locator(".app")).toHaveAttribute("data-ring", "off");
@@ -82,6 +82,65 @@ test("incoming call rings and flags the title; the call key is full size on Back
   await b.getByRole("button", { name: "Hang up" }).click();
   for (const p of [a, b]) await p.context().close();
 });
+
+// Owner rule: talk keys never move. Starting, ringing, answering and ending a call leaves every
+// strip and every pro key exactly where it was (desktop and phone).
+for (const [label, viewport] of [
+  ["desktop", { width: 1440, height: 900 }],
+  ["phone", { width: 390, height: 844 }],
+] as const) {
+  test(`a call moves no strip and no key (${label})`, async ({ browser }) => {
+    const a = await join(browser, "a", "chirp", { viewport });
+    const b = await join(browser, "b");
+    const boxes = async () =>
+      a.evaluate(() =>
+        Array.from(document.querySelectorAll(".tile, .keysrow .pkey")).map((e) => {
+          const r = e.getBoundingClientRect();
+          return [e.getAttribute("data-strip") ?? e.getAttribute("data-testid"), Math.round(r.x), Math.round(r.y + window.scrollY), Math.round(r.width), Math.round(r.height)].join(",");
+        }),
+      );
+    const before = await boxes();
+    expect(before.length).toBeGreaterThan(3);
+    await b.getByRole("button", { name: "Call Kim Hale" }).click();
+    await expect(a.getByRole("button", { name: "Answer" })).toBeVisible();
+    expect(await boxes(), "ringing").toEqual(before);
+    await a.getByRole("button", { name: "Answer" }).click();
+    await expect(a.getByRole("button", { name: "Talk to Sam Ortiz" })).toBeVisible();
+    expect(await boxes(), "in call").toEqual(before);
+    await a.getByRole("button", { name: "Hang up" }).click();
+    await expect(a.getByRole("button", { name: "Hang up" })).toHaveCount(0);
+    expect(await boxes(), "after").toEqual(before);
+    for (const p of [a, b]) await p.context().close();
+  });
+}
+
+// The call bar grows with a second call (an active call and another ringing); scrolled to the end,
+// the last strip is still wholly above it (desktop, phone portrait and landscape).
+for (const [label, viewport] of [
+  ["desktop", { width: 1440, height: 900 }],
+  ["phone", { width: 390, height: 844 }],
+  ["phone-landscape", { width: 844, height: 390 }],
+] as const) {
+  test(`two calls: the last strip scrolls clear of the call bar (${label})`, async ({ browser }) => {
+    const b = await join(browser, "b", "chirp", { viewport });
+    const a = await join(browser, "a");
+    const c = await join(browser, "c");
+    await a.getByRole("button", { name: "Call Sam Ortiz" }).click();
+    await b.getByRole("button", { name: "Answer" }).click();
+    await expect(b.getByRole("button", { name: "Talk to Kim Hale" })).toBeVisible();
+    await c.getByRole("button", { name: "Call Sam Ortiz" }).click();
+    await expect(b.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(b.locator(".callbar .row")).toHaveCount(2);
+    await b.waitForTimeout(300);
+    await b.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await b.waitForTimeout(200);
+    const tile = (await b.locator(".tile").last().boundingBox())!;
+    const bar = (await b.locator(".callbar").boundingBox())!;
+    expect(bar.height).toBeLessThanOrEqual(viewport.height * 0.4 + 1);
+    expect(tile.y + tile.height).toBeLessThanOrEqual(bar.y);
+    for (const p of [a, b, c]) await p.context().close();
+  });
+}
 
 test("a ring the browser will not play falls back to a pulsing call row and flipping title", async ({ browser }) => {
   // Every media play() is refused in B's page (as before any gesture): the ring cannot be heard.

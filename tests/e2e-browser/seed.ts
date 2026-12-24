@@ -8,9 +8,11 @@
 //    harness (tests/dev-harness: loopback HTTP -> the ConnectAdmin entrypoint, found through a
 //    wrangler dev registry private to this run).
 // 3. Starts the node against that Worker (show config and JWKS from it).
-// 4. Seeds a 12-channel show, four guest members and a pool of one-use guest links per member
-//    through the harness, the way Manage does over its service binding (every fresh browser context
-//    spends one link; reconnects inside a page rejoin without spending, which `rejoin.spec.ts` proves).
+// 4. Seeds a 12-channel show, five guest members, a program feed, an IFB, the Producer and Talent
+//    roles, a tally PIN and a pool of one-use guest links per member through the harness, the way
+//    Manage does over its service binding (every fresh browser context spends one link; reconnects
+//    inside a page rejoin without spending, which `rejoin.spec.ts` proves). The Worker's tally relay
+//    reads the harness's fake CVP tally (TALLY_DEV_URL), which `tally.spec.ts` publishes to.
 //
 // Everything lives under target/e2e-browser/ (gitignored). The returned teardown stops both
 // processes. Tests read target/e2e-browser/seed.json and CONNECT_E2E_ORIGIN.
@@ -37,13 +39,31 @@ export function withCargoPath(env: NodeJS.ProcessEnv = process.env): NodeJS.Proc
 export type Seed = {
   origin: string;
   show: string;
-  members: Record<"a" | "b" | "c" | "d", { id: string; name: string; codes: string[] }>;
+  /** The dev harness (loopback): `POST <harness>/tally/<slug>/publish` drives tally. */
+  harness: string;
+  slug: string;
+  members: Record<"a" | "b" | "c" | "d" | "t", { id: string; name: string; codes: string[] }>;
 };
+
+/** The feed D publishes, the IFB A keys into T's ear, and T's tally PIN. */
+export const FEED_ID = 1;
+export const IFB_ID = 1;
+/** Six more IFBs (2-7) to talents with long names who never join: a producer with seven IFB keys,
+ *  so the phone dock's compact keys are shown and checked with real-length names. */
+export const MORE_IFB_TALENTS = [
+  "Alexandra Whitfield-Okafor",
+  "Maximilian Oyelaran",
+  "Priyanka Venkataraman",
+  "Bartholomew Achterberg",
+  "Siobhan Ní Fhlannagáin",
+  "Christopher Delacroix-Ward",
+] as const;
+export const TALLY_PIN = 1685;
 
 const SHOW = "s_e2eshow000000000";
 const ORG = "o_e2eorg0000000000";
 /** One-use links per member: one per fresh browser context the specs open. */
-const LINKS_PER_MEMBER = 16;
+const LINKS_PER_MEMBER = 32;
 const NODE_SECRET = "e2e-node-secret-not-a-secret-0123456789";
 
 /** Direction A's show: 12 channels. */
@@ -67,20 +87,31 @@ type RpcResult<T> = { ok: true; value: T } | { ok: false; status: number; error:
 type AdminShow = { members: { member: string; name: string; kind: string }[] };
 const a = (channel: number, talk: boolean, listen: boolean): Assign => ({ channel, talk, listen, level_db: 0, pan: 0 });
 
-// A: the talker. B: listens on 1 (the mockup's Camera 3 panel). C: listens on 2 only, never 1.
-// D: joins without a mic, talk and listen on 1. Guests with no role template: their overrides are
-// their whole grant.
-const MEMBERS = {
-  a: { name: "Kim Hale", assigns: [a(1, true, true), a(2, true, true), a(3, true, true)] },
-  b: {
-    name: "Sam Ortiz",
-    assigns: [
-      ...[1, 2, 3, 4, 5, 6, 9, 11].map((c) => a(c, true, true)),
-      ...[7, 8, 10, 12].map((c) => a(c, false, true)),
-    ],
-  },
-  c: { name: "Ray Moss", assigns: [a(2, false, true)] },
-  d: { name: "Lee Chen", assigns: [a(1, true, true), a(2, false, true)] },
+type FeedAssign = { feed: number; level_db: number; pan: number };
+type Grant = { name: string; role: "producer" | "talent" | null; assigns: Assign[]; feeds: FeedAssign[]; ifbs: number[]; controller: boolean | null; all_talk: boolean | null; tally_pin: number | null };
+const g = (name: string, assigns: Assign[], more: Partial<Grant> = {}): Grant => ({ name, role: null, assigns, feeds: [], ifbs: [], controller: null, all_talk: null, tally_pin: null, ...more });
+
+// A: the talker, and the Producer: keys the IFB into T's ear, all-talk, controller (mic kill).
+// B: listens on 1 (the mockup's Camera 3 panel) and hears the program feed. C: listens on 2 only,
+// never 1, never the feed or the IFB. D: joins without a mic, talk and listen on 1; publishes the
+// program feed. T: the talent: hears the feed and the IFB only (listen on Talent, where nobody in the
+// specs talks), bound to tally PIN 1685. The Producer and Talent templates are emptied first, so
+// every grant is the member's own overrides and the isolation specs' expectations hold.
+const MEMBERS: Record<"a" | "b" | "c" | "d" | "t", Grant> = {
+  a: g("Kim Hale", [a(1, true, true), a(2, true, true), a(3, true, true)], {
+    role: "producer",
+    ifbs: [IFB_ID, ...MORE_IFB_TALENTS.map((_, i) => i + 2)],
+    controller: true,
+    all_talk: true,
+  }),
+  b: g(
+    "Sam Ortiz",
+    [...[1, 2, 3, 4, 5, 6, 9, 11].map((c) => a(c, true, true)), ...[7, 8, 10, 12].map((c) => a(c, false, true))],
+    { feeds: [{ feed: FEED_ID, level_db: 0, pan: 0 }] },
+  ),
+  c: g("Ray Moss", [a(2, false, true)]),
+  d: g("Lee Chen", [a(1, true, true), a(2, false, true)]),
+  t: g("Eva Lind", [a(10, false, true)], { role: "talent", feeds: [{ feed: FEED_ID, level_db: 0, pan: 0 }], tally_pin: TALLY_PIN }),
 };
 
 /** The org admin the harness calls as (what Manage passes for a signed-in admin). */
@@ -155,6 +186,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const workerPort = await freePort();
   const nodePort = await freePort();
   const origin = `http://127.0.0.1:${workerPort}`;
+  // The harness port is fixed before the Worker starts: the Worker's TALLY_DEV_URL names it.
+  const harnessPort = await freePort();
   const envFile = join(SCRATCH, "worker.env");
   const signingKey = readFileSync(join(ROOT, "tests", "fixtures", "connect-test-key.jwk.json"), "utf8").replace(/\s+/g, "");
   writeFileSync(
@@ -169,6 +202,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       "AWS_ACCESS_KEY_ID=AKIDE2ENOTAREALKEY000",
       "AWS_SECRET_ACCESS_KEY=e2e-aws-secret-not-a-secret-0123456789",
       "CF_DNS_TOKEN=e2e-dns-token-not-a-secret-0123456789",
+      `TALLY_DEV_URL=http://127.0.0.1:${harnessPort}/tally`,
       "",
     ].join("\n"),
   );
@@ -195,7 +229,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     env,
   );
   let harness: ChildProcess | undefined;
-  let harnessPort = 0;
   let node: ChildProcess | undefined;
   const teardown = async () => {
     stop(node);
@@ -236,10 +269,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     };
     // The harness starts once Connect is up, on its own inspector port (two wrangler sessions
     // booting at once both claimed the default inspector port on CI); a start that still exits
-    // early is retried on fresh ports. It is up once it answers at all,
+    // early is retried on a fresh inspector port (same HTTP port: the Worker's TALLY_DEV_URL names
+    // it). It is up once it answers at all,
     // and bound once Connect has registered: retry the first call until it reaches ConnectAdmin.
     for (let attempt = 1; ; attempt++) {
-      harnessPort = await freePort();
       harness = start(
         "harness",
         "npx",
@@ -268,12 +301,30 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     }
     await rpc("enableShow", { region: "us-east-1", guest_slots: 10, starts_at: null, ends_at: null, ifb_duck_db: -12 });
     await rpc("putChannels", CHANNELS.map(([id, name, color]) => ({ id, name, color })));
+    for (const id of ["producer", "talent"]) await rpc("putRole", { id, assigns: [], feeds: [], ifbs: [], controller: false, all_talk: false });
     const members = {} as Seed["members"];
     const expires_at = Math.floor(Date.now() / 1000) + 7200;
-    for (const [k, m] of Object.entries(MEMBERS) as [keyof typeof MEMBERS, (typeof MEMBERS)["a"]][]) {
+    const ids = {} as Record<keyof typeof MEMBERS, string>;
+    for (const [k, m] of Object.entries(MEMBERS) as [keyof typeof MEMBERS, Grant][]) {
       const show = await rpc<AdminShow>("addGuest", { name: m.name, role: null });
-      const id = show.members.find((x) => x.kind === "guest_link" && x.name === m.name)!.member;
-      await rpc("putMember", { member: id, role: null, overrides: { assigns: m.assigns, feeds: [], ifbs: [], controller: null, all_talk: null }, tally_pin: null });
+      ids[k] = show.members.find((x) => x.kind === "guest_link" && x.name === m.name)!.member;
+    }
+    // The feed (published by D) and the IFB (into T's ear) name members, so they come after them.
+    await rpc("putFeeds", [{ id: FEED_ID, name: "Program", color: "#3aa5e8", publisher: ids.d }]);
+    const more: string[] = [];
+    for (const name of MORE_IFB_TALENTS) {
+      const show = await rpc<AdminShow>("addGuest", { name, role: null });
+      more.push(show.members.find((x) => x.kind === "guest_link" && x.name === name)!.member);
+    }
+    await rpc("putIfbs", [{ id: IFB_ID, name: "Host IFB", talent: ids.t }, ...more.map((talent, i) => ({ id: i + 2, name: `Guest ${i + 1} IFB`, talent }))]);
+    for (const [k, m] of Object.entries(MEMBERS) as [keyof typeof MEMBERS, Grant][]) {
+      const id = ids[k];
+      await rpc("putMember", {
+        member: id,
+        role: m.role,
+        overrides: { assigns: m.assigns, feeds: m.feeds, ifbs: m.ifbs.map((ifb) => ({ ifb, allow: true })), controller: m.controller, all_talk: m.all_talk },
+        tally_pin: m.tally_pin,
+      });
       const codes: string[] = [];
       while (codes.length < LINKS_PER_MEMBER) {
         const l = await rpc<{ id: string; url: string }>("createLink", { member: id, expires_at, max_uses: 1 });
@@ -281,7 +332,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       }
       members[k] = { id, name: m.name, codes };
     }
-    const seed: Seed = { origin, show: SHOW, members };
+    const seed: Seed = { origin, show: SHOW, harness: `http://127.0.0.1:${harnessPort}`, slug: PLATFORM_SHOW.slug, members };
     writeFileSync(SEED_FILE, JSON.stringify(seed, null, 2));
     process.env.CONNECT_E2E_ORIGIN = origin;
   } catch (e) {
