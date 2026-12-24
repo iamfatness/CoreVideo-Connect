@@ -650,6 +650,61 @@ async fn feed_isolation_through_codec() {
     check("P feed 1 after a mic kill", &all, &[B, T], &heard, BURSTS);
 }
 
+/// Every burst detected (no 10% allowance) by each of `hear`.
+fn check_all(what: &str, listeners: &[&TestClient], hear: &[&str], heard: &[Heard], bursts: usize) {
+    check(what, listeners, hear, heard, bursts);
+    for (l, h) in listeners.iter().zip(heard) {
+        if hear.contains(&l.member()) {
+            assert_eq!(
+                h.detected(),
+                bursts,
+                "{what}: {} must hear every burst",
+                l.member()
+            );
+        }
+    }
+}
+
+/// A client that negotiates transport-cc (Chrome) sends padding-only RTP on its audio SSRCs when
+/// it probes bandwidth, as the bitrate steps up at a talk onset: each padding packet takes the
+/// next sequence number and repeats the previous RTP time. The node must treat those numbers as
+/// no audio, never as lost frames: a voice or feed that probes is heard on every burst (the
+/// browser e2e heard 9 of 15 before the node fix).
+#[tokio::test(flavor = "multi_thread")]
+async fn padding_probes_never_cost_a_burst() {
+    let _serial = SERIAL.lock().await;
+    let (_node, mut clients) = pro_clients().await;
+    const BURSTS: usize = 15;
+    const PADDING: usize = 3;
+    let p = clients.iter_mut().find(|c| c.member() == P).unwrap();
+    publish(p).await;
+    for c in &clients {
+        c.set_onset_padding(PADDING);
+    }
+    let all: Vec<&TestClient> = clients.iter().collect();
+
+    // Feed first, right after publishing (a feed silent for 3 s is no longer live): P's program
+    // feed, B and T assigned.
+    let from = Instant::now();
+    let emits = feed_talk(by(&clients, P), BURSTS).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let to = Instant::now();
+    let heard: Vec<Heard> = all.iter().map(|l| listen(l, from, to, &emits)).collect();
+    check_all("P feed 1 with padding", &all, &[B, T], &heard, BURSTS);
+
+    // Voice: A on ch1 (B and C listen).
+    let a = by(&clients, A);
+    let from = Instant::now();
+    key(a, 1, KeyAction::Down).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let emits = talk(a, BURSTS, Duration::ZERO).await;
+    key(a, 1, KeyAction::Up).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let to = Instant::now();
+    let heard: Vec<Heard> = all.iter().map(|l| listen(l, from, to, &emits)).collect();
+    check_all("A@ch1 with padding", &all, &[B, C], &heard, BURSTS);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ifb_isolation_through_codec() {
     let _serial = SERIAL.lock().await;

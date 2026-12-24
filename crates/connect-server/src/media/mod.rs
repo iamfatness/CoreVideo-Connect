@@ -703,17 +703,22 @@ impl Show {
                     }
                     Event::MediaData(d) => {
                         if d.data.is_empty() {
-                            // RTP padding (Chrome probes about every 5 s): not audio, never decoded.
+                            // RTP padding (Chrome probes with it when transport-cc is negotiated,
+                            // interleaved with the frames at a talk onset): not audio, never
+                            // decoded. Its sequence number is skipped by the jitter buffer, which
+                            // sees the RTP time run on without a gap.
                             stats.padding_dropped.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
                         let seq = **d.seq_range.start() as u16;
+                        // 48 kHz RTP time; the low 32 bits are the wire value.
+                        let time = d.time.numer() as u32;
                         if let Some(f) = s.feed.as_mut().filter(|f| f.mid == d.mid) {
                             // The feed uplink: buffered only while the session publishes.
                             if let Some(input) = f.input.as_mut() {
                                 stats.audio_packets.fetch_add(1, Ordering::Relaxed);
                                 input.last_audio = Some(now);
-                                input.jitter.push(seq, d.data);
+                                input.jitter.push(seq, time, d.data);
                             }
                             continue;
                         }
@@ -722,7 +727,7 @@ impl Show {
                         }
                         stats.audio_packets.fetch_add(1, Ordering::Relaxed);
                         s.last_audio = Some(now);
-                        s.jitter.push(seq, d.data);
+                        s.jitter.push(seq, time, d.data);
                     }
                     Event::IceConnectionStateChange(st) => {
                         tracing::debug!(session = s.id, "ice {st:?}");

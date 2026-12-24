@@ -223,7 +223,8 @@ capacity manager.
   spike showed a fixed 10 ms floor costs 10 ms and doesn't remove underruns). Client side 20-60 ms;
   low-latency mode pins both to the minimum.
 - **Browser packet size:** the server's SDP answer carries `a=ptime:10`; Chrome sends 20 ms packets
-  without it. Empty (padding-only) RTP packets are dropped before decode.
+  without it. Empty (padding-only) RTP packets are dropped before decode; the sequence numbers they
+  take are skipped by the jitter buffer (the RTP time runs on without a gap), never concealed.
 - **Echo, noise, gain:** browsers use their built-in processing. iPhone and Mac use Apple voice
   processing I/O. Windows uses WebRTC APM (AEC3, noise suppression, AGC) via the
   `webrtc-audio-processing` crate (call: replaces ZComms speexdsp, which measured 40.6 dB ERLE but is
