@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 
 use connect_proto::{
-    Channel, ChannelId, ChannelView, DEFAULT_DUCK_DB, Feed, FeedView, Ifb, IfbView, MAX_CHANNEL_ID,
-    MAX_DUCK_DB, MAX_LEVEL_DB, MIN_CHANNEL_ID, MIN_DUCK_DB, MIN_LEVEL_DB, MemberId, MemberKind,
-    SessionId, ShowConfig, ShowView,
+    Channel, ChannelId, ChannelView, DEFAULT_DUCK_DB, Feed, FeedView, Ifb, IfbView, KeyAction,
+    MAX_CHANNEL_ID, MAX_DUCK_DB, MAX_LEVEL_DB, MIN_CHANNEL_ID, MIN_DUCK_DB, MIN_LEVEL_DB, MemberId,
+    MemberKind, Reply, SessionId, ShowConfig, ShowView,
 };
 
 use crate::feeds::{FEEDS, FeedMask, feed_bit};
@@ -314,6 +314,15 @@ pub(crate) struct Session {
     /// Linear gain applied to every feed this session hears: 1.0, or the show's IFB duck while an
     /// IFB to this session's member is keyed. Ramped across one tick on every change.
     pub duck: f32,
+    /// All-talk key down / latched (talks on every channel in the member's `talk` while it has
+    /// `all_talk`).
+    pub all_down: bool,
+    pub all_latched: bool,
+    /// Held muted by a remote mic kill: no key counts until the session presses Down or Latch on a
+    /// key, or puts a call key down.
+    pub killed: bool,
+    /// Who the reply key answers (updated by `Mixer::mix`).
+    pub reply: Option<Reply>,
     pub limiter: Limiter,
 }
 
@@ -335,6 +344,10 @@ impl Session {
             feed_gain: [1.0; FEEDS],
             feed_pan: [0.0; FEEDS],
             duck: 1.0,
+            all_down: false,
+            all_latched: false,
+            killed: false,
+            reply: None,
             limiter: Limiter::new(),
         };
         s.start_listening(t, t.listen);
@@ -365,13 +378,34 @@ impl Session {
         }
     }
 
-    /// Channels this session is talking on right now, as permitted by its member's assigns.
+    /// Channels this session is talking on right now, as permitted by its member's assigns: its
+    /// channel keys, plus every talk channel while all-talk is keyed and the member has it. None
+    /// while killed.
     pub fn talk_mask(&self, t: &MemberTable) -> Mask {
-        (self.down | self.latched) & t.talk
+        if self.killed {
+            return 0;
+        }
+        let all = if t.all_talk && (self.all_down || self.all_latched) {
+            Mask::MAX
+        } else {
+            0
+        };
+        (self.down | self.latched | all) & t.talk
     }
 
-    /// IFBs this session is keying right now, as permitted by its member's `ifb_talk`.
+    /// IFBs this session is keying right now, as permitted by its member's `ifb_talk`. None while
+    /// killed.
     pub fn ifb_mask(&self, t: &MemberTable) -> IfbMask {
+        if self.killed {
+            return 0;
+        }
         (self.ifb_down | self.ifb_latched) & t.ifb_talk
+    }
+
+    /// A permitted Down or Latch on any key clears a mic kill.
+    pub fn unkill(&mut self, a: KeyAction) {
+        if matches!(a, KeyAction::Down | KeyAction::Latch) {
+            self.killed = false;
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use connect_proto::SessionId;
+use connect_proto::{CallId, Reply, SessionId};
 
 use crate::calls::MAX_CALLS;
 use crate::feeds::{FEEDS, FeedMask};
@@ -17,13 +17,15 @@ const MAX_INPUT: f32 = 4.0;
 #[derive(Clone, Copy)]
 pub(crate) struct Talker {
     slot: usize,
+    id: SessionId,
     person: Option<usize>,
     /// Channels it talks on (keyed and permitted).
     channels: Mask,
     /// IFBs it keys (keyed and permitted).
     ifbs: IfbMask,
-    /// Session slots its call voice reaches (active call, own call key down).
+    /// Session slots its call voice reaches (active call, own call key down), and those calls.
     partners: [usize; MAX_CALLS],
+    calls: [CallId; MAX_CALLS],
     n_partners: usize,
     /// Index into `Scratch::frames`.
     frame: usize,
@@ -86,6 +88,29 @@ fn sanitize(frame: &mut [f32; FRAME], input: &[f32; FRAME]) {
     }
 }
 
+/// Whether reply candidate `(gain, r)` beats the current best: louder; at equal gain a channel
+/// before a call; then the lower channel (or call) id; then the lower talker session.
+fn better_reply(gain: f32, r: &Reply, best: &Option<(f32, Reply)>) -> bool {
+    let Some((best_gain, best)) = best else {
+        return true;
+    };
+    if gain != *best_gain {
+        return gain > *best_gain;
+    }
+    match (r, best) {
+        (Reply::Channel { .. }, Reply::Call { .. }) => true,
+        (Reply::Call { .. }, Reply::Channel { .. }) => false,
+        (
+            Reply::Channel { channel, from },
+            Reply::Channel {
+                channel: c,
+                from: f,
+            },
+        ) => (channel, from) < (c, f),
+        (Reply::Call { call, from }, Reply::Call { call: c, from: f }) => (call, from) < (c, f),
+    }
+}
+
 /// Adds `x` into the interleaved stereo `out` at `gain` and `pan`.
 fn add_panned(out: &mut [f32; 2 * FRAME], x: &[f32; FRAME], gain: f32, pan: f32) {
     let left = gain * (1.0 - pan).min(1.0);
@@ -116,6 +141,14 @@ impl Mixer {
     /// its previous value to this tick's target (the show's duck while a session that is not the
     /// listener's self keys an IFB to its member, else 1.0) across the tick's samples, reaching the
     /// target on the last one.
+    ///
+    /// Reply target: for each listener, the candidates this tick are every channel route from a
+    /// talker on a channel the listener's member may talk on (at the listener's gain for it) and
+    /// every active call carrying a talker's voice to the listener (0 dB). The best becomes the
+    /// listener's reply target: the loudest; at equal gain a channel beats a call (a call wins only
+    /// when strictly louder); then the lower channel (or call) id; then the lower talker session.
+    /// With no candidate the target stays. IFB routes and listen-only channels are never targets.
+    /// A killed session's voice is never mixed.
     pub fn mix(
         &mut self,
         voice: &HashMap<SessionId, [f32; FRAME]>,
@@ -142,14 +175,19 @@ impl Mixer {
             let Some(input) = voice.get(&s.id) else {
                 continue;
             };
+            if s.killed {
+                continue;
+            }
             let channels = s.talk_mask(t);
             let mut partners = [0usize; MAX_CALLS];
+            let mut calls = [0 as CallId; MAX_CALLS];
             let mut n_partners = 0;
             for c in self.calls.list.iter().filter(|c| c.carries_from(s.id)) {
                 if let Some(&p) = index.get(&c.peer(s.id))
                     && n_partners < MAX_CALLS
                 {
                     partners[n_partners] = p;
+                    calls[n_partners] = c.id;
                     n_partners += 1;
                 }
             }
@@ -163,10 +201,12 @@ impl Mixer {
             sanitize(&mut scratch.frames[frame], input);
             scratch.talkers.push(Talker {
                 slot,
+                id: s.id,
                 person: s.person,
                 channels,
                 ifbs,
                 partners,
+                calls,
                 n_partners,
                 frame,
             });
@@ -206,6 +246,7 @@ impl Mixer {
             let member = &self.show.members[l.member];
             let listen = l.listen & member.listen;
             let mut silent = true;
+            let mut reply: Option<(f32, Reply)> = None;
             for t in &scratch.talkers {
                 // Never self: the same session, or another device of the same person.
                 if t.slot == slot || (l.person.is_some() && l.person == t.person) {
@@ -224,8 +265,28 @@ impl Mixer {
                         pan = member.pan[i];
                         routed = true;
                     }
+                    // Reply: only channels the listener's member may talk on.
+                    if member.talk & (1u128 << i) != 0 {
+                        let r = Reply::Channel {
+                            channel: i as u16 + 1,
+                            from: t.id,
+                        };
+                        if better_reply(l.gain[i], &r, &reply) {
+                            reply = Some((l.gain[i], r));
+                        }
+                    }
                 }
-                let call = t.partners[..t.n_partners].contains(&slot);
+                let in_call = t.partners[..t.n_partners].iter().position(|&p| p == slot);
+                if let Some(k) = in_call {
+                    let r = Reply::Call {
+                        call: t.calls[k],
+                        from: t.id,
+                    };
+                    if better_reply(1.0, &r, &reply) {
+                        reply = Some((1.0, r));
+                    }
+                }
+                let call = in_call.is_some();
                 let ifb = t.ifbs & member.talent_of != 0;
                 if (call || ifb) && (!routed || 1.0 > gain) {
                     gain = 1.0;
@@ -237,6 +298,9 @@ impl Mixer {
                 }
                 silent = false;
                 add_panned(buf, &scratch.frames[t.frame], gain, pan);
+            }
+            if let Some((_, r)) = reply {
+                l.reply = Some(r);
             }
 
             // Feeds, after voice: summed, then ducked on a one-tick ramp. The duck follows the

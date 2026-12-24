@@ -10,10 +10,16 @@
 //! listener hears a feed while its member has a feed assign for it and it listens, at its own level
 //! and pan, ducked by the show's `ifb_duck_db` while any IFB to its member is keyed; never its own
 //! feed. Feeds are summed after voice. Each output is limited to -1 dBFS.
+//!
+//! Pro keys (spec 7, `keys.rs`): all-talk keys every channel the member may talk on; a controller's
+//! remote mic kill drops another session's keys and holds it muted (never disconnected) until it
+//! keys again; a call signal reaches every member with listen on the channel; each listener's reply
+//! target follows the loudest talkable route (or call) that reached it.
 
 mod calls;
 mod feeds;
 mod ifb;
+mod keys;
 mod limiter;
 mod mix;
 mod state;
@@ -21,7 +27,8 @@ mod state;
 use std::collections::HashMap;
 
 use connect_proto::{
-    CallId, CallState, ChannelId, IfbId, KeyAction, MemberId, SessionId, ShowConfig, ShowView,
+    CallId, CallState, ChannelId, IfbId, KeyAction, MemberId, Reply, SessionId, ShowConfig,
+    ShowView,
 };
 
 pub use calls::MAX_CALLS;
@@ -119,6 +126,15 @@ impl Mixer {
             s.start_listening(new, follow);
             s.ifb_down &= new.ifb_talk;
             s.ifb_latched &= new.ifb_talk;
+            if !new.all_talk {
+                s.all_down = false;
+                s.all_latched = false;
+            }
+            if let Some(Reply::Channel { channel, .. }) = s.reply
+                && bit(channel).is_none_or(|b| new.talk & b == 0)
+            {
+                s.reply = None;
+            }
             s.feed_listen &= new.feeds;
             s.feed_overridden &= new.feeds;
             let follow = (s.feed_listen & !s.feed_overridden) | (new.feeds & !old.feeds);
@@ -162,6 +178,7 @@ impl Mixer {
         }
         self.calls.end_all(s);
         self.publishers.release(s);
+        self.prune_call_replies();
     }
 
     pub fn view(&self, s: SessionId) -> Option<ShowView> {
@@ -187,6 +204,7 @@ impl Mixer {
             KeyAction::Latch => session.latched |= b,
             KeyAction::Unlatch => session.latched &= !b,
         }
+        session.unkill(a);
         Ok(())
     }
 
@@ -253,12 +271,14 @@ impl Mixer {
             return Err(MixError::NotPermitted);
         }
         self.calls.end(c);
+        self.prune_call_replies();
         Ok(())
     }
 
-    /// Each side's call key gates its own voice into the call. Voice flows only once answered.
+    /// Each side's call key gates its own voice into the call. Voice flows only once answered. A
+    /// call key down clears a mic kill.
     pub fn call_key(&mut self, s: SessionId, c: CallId, down: bool) -> Result<(), MixError> {
-        self.slot(s)?;
+        let slot = self.slot(s)?;
         let call = self.calls.get_mut(c).ok_or(MixError::NoSuchCall)?;
         if call.from == s {
             call.from_key = down;
@@ -266,6 +286,9 @@ impl Mixer {
             call.to_key = down;
         } else {
             return Err(MixError::NotPermitted);
+        }
+        if down {
+            self.sessions[slot].killed = false;
         }
         Ok(())
     }
@@ -280,13 +303,16 @@ impl Mixer {
             .collect()
     }
 
-    /// Whether `s`'s input can reach anyone: a permitted talk or IFB key down or latched, or an
-    /// active call with its call key down.
+    /// Whether `s`'s input can reach anyone: a permitted talk, all-talk or IFB key down or latched,
+    /// or an active call with its call key down. Never while killed.
     pub fn is_transmitting(&self, s: SessionId) -> bool {
         let Some(&slot) = self.index.get(&s) else {
             return false;
         };
         let session = &self.sessions[slot];
+        if session.killed {
+            return false;
+        }
         let t = &self.show.members[session.member];
         session.talk_mask(t) != 0
             || session.ifb_mask(t) != 0

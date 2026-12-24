@@ -278,8 +278,8 @@ fn command(session: SessionId, m: ClientMsg) -> Result<Cmd, Box<ServerMsg>> {
             down,
         },
         ClientMsg::Ping { .. } => unreachable!("answered on the socket"),
-        // Protocol v2 messages the node does not act on yet (phase 1 Task 3 wires feeds and IFB,
-        // Task 2 the pro keys): refused, the session stays.
+        // Protocol v2 messages the node does not act on yet (phase 1 Task 3 wires feeds, IFB and
+        // the pro keys the mixer already has): refused, the session stays.
         ClientMsg::FeedListen { .. }
         | ClientMsg::FeedPublish { .. }
         | ClientMsg::IfbKey { .. }

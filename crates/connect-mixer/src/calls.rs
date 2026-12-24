@@ -59,6 +59,10 @@ impl Calls {
         self.list.iter().any(|c| c.has(a) && c.has(b))
     }
 
+    pub fn contains(&self, id: CallId) -> bool {
+        self.list.iter().any(|c| c.id == id)
+    }
+
     pub fn get_mut(&mut self, id: CallId) -> Option<&mut Call> {
         self.list.iter_mut().find(|c| c.id == id)
     }

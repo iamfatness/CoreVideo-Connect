@@ -1,9 +1,12 @@
-//! Isolation proof: for random shows, sessions, keys, listens, calls, feeds, IFBs and config changes,
-//! every listener hears a lone talker (and a lone feed publisher) exactly when the spec's rules say
-//! so, at the loudest route's gain (for a feed: its listen level times the settled IFB duck).
+//! Isolation proof: for random shows, sessions, keys, listens, calls, feeds, IFBs, all-talk keys,
+//! remote mic kills and config changes, every listener hears a lone talker (and a lone feed
+//! publisher) exactly when the spec's rules say so, at the loudest route's gain (for a feed: its
+//! listen level times the settled IFB duck); a killed session never transmits; call signals reach
+//! exactly the members with listen on the channel; and every session's reply target follows the
+//! reply rule after every tick.
 //!
 //! The model below is a plain transcription of the rules in the phase 0 Task 4 brief and the phase 1
-//! Task 1 brief (spec sections 6-7). It never calls mixer internals; the mixer is only driven
+//! Task 1 and Task 2 briefs (spec sections 6-7). It never calls mixer internals; the mixer is only driven
 //! through its public API and compared.
 
 mod common;
@@ -14,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::*;
 use connect_mixer::{FRAME, MixError, Mixer};
 use connect_proto::{
-    Assign, CallId, ChannelId, FeedAssign, FeedId, IfbId, KeyAction, MemberConfig, SessionId,
-    ShowConfig,
+    Assign, CallId, ChannelId, FeedAssign, FeedId, IfbId, KeyAction, MemberConfig, Reply,
+    SessionId, ShowConfig,
 };
 use proptest::prelude::*;
 
@@ -45,6 +48,22 @@ static COVER_FEED_SWITCH: AtomicUsize = AtomicUsize::new(0);
 static COVER_DUCK_SELF_ONLY: AtomicUsize = AtomicUsize::new(0);
 static COVER_PUBLISH_REVOKED: AtomicUsize = AtomicUsize::new(0);
 static COVER_IFB_KEY_REVOKED: AtomicUsize = AtomicUsize::new(0);
+// Cases in which each pro-key path was reached.
+static COVER_ALL_TALK_ROUTE: AtomicUsize = AtomicUsize::new(0);
+static COVER_ALL_TALK_REVOKED: AtomicUsize = AtomicUsize::new(0);
+static COVER_KILL_SILENCED: AtomicUsize = AtomicUsize::new(0);
+static COVER_KILLED_AT_END: AtomicUsize = AtomicUsize::new(0);
+static COVER_KILL_RESUMED: AtomicUsize = AtomicUsize::new(0);
+static COVER_KILL_REFUSED: AtomicUsize = AtomicUsize::new(0);
+static COVER_CALL_SIGNAL: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_CHANNEL: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_CALL: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_CALL_OVER_CHANNEL: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_CHANNEL_TIE: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_LISTEN_ONLY: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_PERSISTED: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_CALL_ENDED: AtomicUsize = AtomicUsize::new(0);
+static COVER_REPLY_TALK_REVOKED: AtomicUsize = AtomicUsize::new(0);
 
 // ---------------------------------------------------------------- scenario generation
 
@@ -65,6 +84,8 @@ struct Grants {
     feeds: Vec<Option<(f32, f32)>>,
     /// One slot per show IFB (by index): may key it.
     ifb_talk: Vec<bool>,
+    controller: bool,
+    all_talk: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +157,23 @@ enum Op {
         f: usize,
         on: bool,
     },
+    AllTalk {
+        s: usize,
+        a: u8,
+    },
+    MicKill {
+        by: usize,
+        target: usize,
+    },
+    CallSignal {
+        s: usize,
+        ch: usize,
+    },
+    /// One tick with voice from the live sessions picked by `talkers` (bit `i % 32` = the `i`-th
+    /// live session), then every reply target is checked.
+    Tick {
+        talkers: u32,
+    },
     /// Alternate between the first and second config.
     Config,
 }
@@ -204,11 +242,15 @@ fn grants() -> impl Strategy<Value = Grants> {
             FEED_SLOTS,
         ),
         proptest::collection::vec(proptest::bool::weighted(0.5), IFB_SLOTS),
+        proptest::bool::weighted(0.35),
+        proptest::bool::weighted(0.35),
     )
-        .prop_map(|(assigns, feeds, ifb_talk)| Grants {
+        .prop_map(|(assigns, feeds, ifb_talk, controller, all_talk)| Grants {
             assigns,
             feeds,
             ifb_talk,
+            controller,
+            all_talk,
         })
 }
 
@@ -250,6 +292,10 @@ fn op() -> impl Strategy<Value = Op> {
         1 => i.clone().prop_map(|s| Op::Remove { s }),
         1 => i.clone().prop_map(|s| Op::Rejoin { s }),
         1 => Just(Op::Config),
+        3 => (i.clone(), 0u8..4).prop_map(|(s, a)| Op::AllTalk { s, a }),
+        2 => (i.clone(), i.clone()).prop_map(|(by, target)| Op::MicKill { by, target }),
+        1 => (i.clone(), i.clone()).prop_map(|(s, ch)| Op::CallSignal { s, ch }),
+        3 => any::<u32>().prop_map(|talkers| Op::Tick { talkers }),
     ]
 }
 
@@ -350,6 +396,8 @@ fn build_config(sc: &Scenario, second: bool) -> ShowConfig {
                 })
             })
             .collect();
+        mc.controller = grants.controller;
+        mc.all_talk = grants.all_talk;
         mc.ifb_talk = ifbs
             .iter()
             .filter(|&&(slot, _, _)| grants.ifb_talk[slot])
@@ -389,6 +437,13 @@ struct SessionModel {
     feed_listen: BTreeMap<FeedId, (f32, f32)>,
     /// Feeds whose level and pan the session set itself with `feed_listen`.
     feed_overridden: BTreeSet<FeedId>,
+    /// All-talk key down / latched.
+    all_down: bool,
+    all_latched: bool,
+    /// Remote mic kill in force (cleared by the session's next Down or Latch, or call key down).
+    killed: bool,
+    /// Who the reply key answers.
+    reply: Option<Reply>,
 }
 
 #[derive(Debug)]
@@ -511,11 +566,43 @@ impl State {
         sa.member == sb.member && person(&sa.member) && person(&sb.member)
     }
 
+    /// Talker `t` talks on `ch`: its member's assign has talk, and its channel key is down or
+    /// latched, or its all-talk key is down or latched and its member has all-talk.
     fn talks_on(&self, t: SessionId, ch: ChannelId) -> bool {
         let Some(s) = self.sessions.get(&t) else {
             return false;
         };
-        self.may_talk(t, ch) && (s.down.contains(&ch) || s.latched.contains(&ch))
+        self.may_talk(t, ch)
+            && (s.down.contains(&ch)
+                || s.latched.contains(&ch)
+                || (self.may_all_talk(t) && (s.all_down || s.all_latched)))
+    }
+
+    fn member_of(&self, s: SessionId) -> Option<&MemberConfig> {
+        self.member(&self.sessions.get(&s)?.member)
+    }
+
+    fn may_all_talk(&self, s: SessionId) -> bool {
+        self.member_of(s).is_some_and(|m| m.all_talk)
+    }
+
+    fn is_controller(&self, s: SessionId) -> bool {
+        self.member_of(s).is_some_and(|m| m.controller)
+    }
+
+    /// Drops every `Call` reply target whose call has ended.
+    fn prune_call_replies(&mut self) -> bool {
+        let calls = &self.calls;
+        let mut cleared = false;
+        for sm in self.sessions.values_mut() {
+            if let Some(Reply::Call { call, .. }) = sm.reply
+                && !calls.contains_key(&call)
+            {
+                sm.reply = None;
+                cleared = true;
+            }
+        }
+        cleared
     }
 
     fn listens_on(&self, l: SessionId, ch: ChannelId) -> bool {
@@ -702,11 +789,116 @@ fn join(state: &mut State, s: SessionId, member: &str) -> Result<(), MixError> {
     Ok(())
 }
 
-/// Leaving ends the session's calls and releases its IFB keys (they go with it) and its feed.
-fn leave(state: &mut State, s: SessionId) {
+/// Leaving ends the session's calls and releases its IFB keys (they go with it) and its feed. A
+/// reply target on an ended call is cleared. Returns whether one was.
+fn leave(state: &mut State, s: SessionId) -> bool {
     state.sessions.remove(&s);
     state.calls.retain(|_, c| c.from != s && c.to != s);
     state.publishers.retain(|_, &mut p| p != s);
+    state.prune_call_replies()
+}
+
+/// A reply candidate, best first: louder; at equal gain a channel before a call; then the lower
+/// channel (or call) id; then the lower talker session.
+fn reply_rank(gain: f32, r: &Reply) -> (std::cmp::Reverse<u32>, u8, u32, SessionId) {
+    // Gains are positive and finite, so their bit patterns order like the values.
+    let g = std::cmp::Reverse(gain.to_bits());
+    match *r {
+        Reply::Channel { channel, from } => (g, 0, channel as u32, from),
+        Reply::Call { call, from } => (g, 1, call, from),
+    }
+}
+
+/// What one tick with voice from `talkers` does to the reply targets: for each listener `l`, the
+/// candidates are every channel a talker talks on that `l` listens on and `l`'s member may talk on
+/// (at `l`'s listen gain), and every active call carrying a talker's voice to `l` (0 dB); the best
+/// by [`reply_rank`] becomes the target; with none the target stays. Never self.
+///
+/// Returns flags for coverage: (channel set, call set, call chosen over a channel candidate,
+/// channel chosen over an equal-gain call, heard only on channels `l` may not talk on, persisted).
+fn tick_replies(state: &mut State, talkers: &[SessionId]) -> [bool; 6] {
+    let mut flags = [false; 6];
+    let listeners: Vec<SessionId> = state.sessions.keys().copied().collect();
+    let mut updates = Vec::new();
+    for &l in &listeners {
+        let mut best: Option<(f32, Reply)> = None;
+        let mut channel_candidate = false;
+        let mut call_candidate = false;
+        let mut heard_listen_only = false;
+        for &t in talkers {
+            if !state.sessions.contains_key(&t) || state.is_self(l, t) {
+                continue;
+            }
+            let mut cands: Vec<(f32, Reply)> = Vec::new();
+            for c in &state.cfg.channels {
+                if state.talks_on(t, c.id) && state.listens_on(l, c.id) {
+                    if state.may_talk(l, c.id) {
+                        let g = 10f32.powf(state.sessions[&l].listen[&c.id] / 20.0);
+                        cands.push((
+                            g,
+                            Reply::Channel {
+                                channel: c.id,
+                                from: t,
+                            },
+                        ));
+                        channel_candidate = true;
+                    } else {
+                        heard_listen_only = true;
+                    }
+                }
+            }
+            for (&id, c) in &state.calls {
+                if c.active
+                    && ((c.from == t && c.to == l && c.from_key)
+                        || (c.to == t && c.from == l && c.to_key))
+                {
+                    cands.push((1.0, Reply::Call { call: id, from: t }));
+                    call_candidate = true;
+                }
+            }
+            for (g, r) in cands {
+                if best
+                    .as_ref()
+                    .is_none_or(|(bg, br)| reply_rank(g, &r) < reply_rank(*bg, br))
+                {
+                    best = Some((g, r));
+                }
+            }
+        }
+        match best {
+            Some((_, r)) => {
+                match r {
+                    Reply::Channel { .. } => {
+                        flags[0] = true;
+                        flags[3] |= call_candidate;
+                    }
+                    Reply::Call { .. } => {
+                        flags[1] = true;
+                        flags[2] |= channel_candidate;
+                    }
+                }
+                updates.push((l, r));
+            }
+            None => {
+                flags[4] |= heard_listen_only;
+                flags[5] |= state.sessions[&l].reply.is_some();
+            }
+        }
+    }
+    for (l, r) in updates {
+        state.sessions.get_mut(&l).unwrap().reply = Some(r);
+    }
+    flags
+}
+
+/// A permitted Down or Latch (channel, all-talk, IFB) or call key down clears a mic kill. Returns
+/// whether one was cleared.
+fn unkill(sm: &mut SessionModel, a: KeyAction) -> bool {
+    let was = sm.killed;
+    if matches!(a, KeyAction::Down | KeyAction::Latch) {
+        sm.killed = false;
+    }
+    was && !sm.killed
 }
 
 fn check_call(state: &State, s: SessionId, c: CallId) -> Result<(), MixError> {
@@ -718,6 +910,18 @@ fn check_call(state: &State, s: SessionId, c: CallId) -> Result<(), MixError> {
     };
     if call.from != s && call.to != s {
         return Err(MixError::NotPermitted);
+    }
+    Ok(())
+}
+
+fn check_replies(mixer: &Mixer, state: &State) -> Result<(), TestCaseError> {
+    for (&s, sm) in &state.sessions {
+        prop_assert_eq!(
+            mixer.reply_target(s),
+            sm.reply.clone(),
+            "reply_target({})",
+            s
+        );
     }
     Ok(())
 }
@@ -737,6 +941,15 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
     let mut switched = false;
     let mut publish_revoked = false;
     let mut ifb_key_revoked = false;
+    let mut all_talk_revoked = false;
+    let mut kill_silenced = false;
+    let mut kill_resumed = false;
+    let mut kill_refused = false;
+    let mut call_signal = false;
+    // Reply coverage, accumulated over every tick (see `tick_replies`), plus the clears.
+    let mut reply_flags = [false; 6];
+    let mut reply_call_ended = false;
+    let mut reply_talk_revoked = false;
 
     for (i, &m) in sc.sessions.iter().enumerate() {
         let member = member_id(m % sc.members.len());
@@ -778,6 +991,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                         KeyAction::Latch => sm.latched.insert(ch),
                         KeyAction::Unlatch => sm.latched.remove(&ch),
                     };
+                    kill_resumed |= unkill(sm, action);
                     Ok(())
                 };
                 prop_assert_eq!(mixer.key(s, ch, action), want);
@@ -897,6 +1111,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                     Op::CallEnd { .. } => {
                         if want.is_ok() {
                             state.calls.remove(&c);
+                            reply_call_ended |= state.prune_call_replies();
                         }
                         prop_assert_eq!(mixer.call_end(s, c), want);
                     }
@@ -907,6 +1122,10 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                                 call.from_key = down;
                             } else {
                                 call.to_key = down;
+                            }
+                            if down {
+                                let sm = state.sessions.get_mut(&s).unwrap();
+                                kill_resumed |= unkill(sm, KeyAction::Down);
                             }
                         }
                         prop_assert_eq!(mixer.call_key(s, c, down), want);
@@ -946,6 +1165,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                         KeyAction::Latch => sm.ifb_latched.insert(i),
                         KeyAction::Unlatch => sm.ifb_latched.remove(&i),
                     };
+                    kill_resumed |= unkill(sm, action);
                     Ok(())
                 };
                 prop_assert_eq!(mixer.ifb_key(s, i, action), want);
@@ -1026,10 +1246,155 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                 busy |= want == Err(MixError::Busy);
                 prop_assert_eq!(mixer.feed_publish(s, f, on), want);
             }
+            Op::AllTalk { s, a } => {
+                // Half the time a session whose member has all-talk.
+                let allowed: Vec<SessionId> = state
+                    .sessions
+                    .keys()
+                    .copied()
+                    .filter(|&x| state.may_all_talk(x))
+                    .collect();
+                let s = if s % 2 == 0 && !allowed.is_empty() {
+                    allowed[(s / 2) % allowed.len()]
+                } else {
+                    pick_session(sc, s)
+                };
+                let action = [
+                    KeyAction::Down,
+                    KeyAction::Up,
+                    KeyAction::Latch,
+                    KeyAction::Unlatch,
+                ][a as usize];
+                let want = if !state.sessions.contains_key(&s) {
+                    Err(MixError::UnknownSession)
+                } else if !state.may_all_talk(s) {
+                    Err(MixError::NotPermitted)
+                } else {
+                    let sm = state.sessions.get_mut(&s).unwrap();
+                    match action {
+                        KeyAction::Down => sm.all_down = true,
+                        KeyAction::Up => sm.all_down = false,
+                        KeyAction::Latch => sm.all_latched = true,
+                        KeyAction::Unlatch => sm.all_latched = false,
+                    }
+                    kill_resumed |= unkill(sm, action);
+                    Ok(())
+                };
+                prop_assert_eq!(mixer.all_talk(s, action), want);
+            }
+            Op::MicKill { by, target } => {
+                // Mostly a controller killing a transmitting (else any) session.
+                let controllers: Vec<SessionId> = state
+                    .sessions
+                    .keys()
+                    .copied()
+                    .filter(|&x| state.is_controller(x))
+                    .collect();
+                let by = if by % 4 != 3 && !controllers.is_empty() {
+                    controllers[by % controllers.len()]
+                } else {
+                    pick_session(sc, by)
+                };
+                let keyed: Vec<SessionId> = state
+                    .sessions
+                    .keys()
+                    .copied()
+                    .filter(|&x| state.transmitting(x))
+                    .collect();
+                let target = if target % 3 != 2 && !keyed.is_empty() {
+                    keyed[target % keyed.len()]
+                } else {
+                    pick_session(sc, target)
+                };
+                let want =
+                    if !state.sessions.contains_key(&by) || !state.sessions.contains_key(&target) {
+                        Err(MixError::UnknownSession)
+                    } else if !state.is_controller(by) || state.is_self(by, target) {
+                        kill_refused |= state.is_controller(by);
+                        Err(MixError::NotPermitted)
+                    } else {
+                        // Every key of the target is released, its call keys go up (calls stay), and
+                        // it is held muted.
+                        kill_silenced |= state.transmitting(target);
+                        let sm = state.sessions.get_mut(&target).unwrap();
+                        sm.down.clear();
+                        sm.latched.clear();
+                        sm.all_down = false;
+                        sm.all_latched = false;
+                        sm.ifb_down.clear();
+                        sm.ifb_latched.clear();
+                        sm.killed = true;
+                        for c in state.calls.values_mut() {
+                            if c.from == target {
+                                c.from_key = false;
+                            }
+                            if c.to == target {
+                                c.to_key = false;
+                            }
+                        }
+                        Ok(())
+                    };
+                let ok = want.is_ok();
+                prop_assert_eq!(mixer.mic_kill(by, target), want);
+                if ok {
+                    prop_assert!(
+                        !mixer.is_transmitting(target),
+                        "killed {} transmits",
+                        target
+                    );
+                }
+            }
+            Op::CallSignal { s, ch } => {
+                let s = pick_session(sc, s);
+                let talkable: Vec<ChannelId> = sc
+                    .channels
+                    .iter()
+                    .copied()
+                    .filter(|&c| state.may_talk(s, c))
+                    .collect();
+                let ch = if ch % 2 == 0 && !talkable.is_empty() {
+                    talkable[(ch / 2) % talkable.len()]
+                } else {
+                    pick_channel(sc, ch)
+                };
+                // Every other session (not the sender's self) whose member may listen on `ch`.
+                let want = if !state.sessions.contains_key(&s) {
+                    Err(MixError::UnknownSession)
+                } else if !state.may_talk(s, ch) {
+                    Err(MixError::NotPermitted)
+                } else {
+                    Ok(state
+                        .sessions
+                        .keys()
+                        .copied()
+                        .filter(|&l| !state.is_self(s, l) && state.may_listen(l, ch))
+                        .collect::<Vec<_>>())
+                };
+                call_signal |= want.as_ref().is_ok_and(|r| !r.is_empty());
+                prop_assert_eq!(mixer.call_signal(s, ch), want);
+            }
+            Op::Tick { talkers } => {
+                let live: Vec<SessionId> = state.sessions.keys().copied().collect();
+                let talkers: Vec<SessionId> = live
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| talkers & (1 << (i % 32)) != 0)
+                    .map(|(_, &s)| s)
+                    .collect();
+                // Quiet, so no limiter gain reduction carries into the exact-gain checks below.
+                let voice: HashMap<SessionId, [f32; FRAME]> =
+                    talkers.iter().map(|&s| (s, [0.001f32; FRAME])).collect();
+                mixer.mix(&voice, &HashMap::new(), &mut HashMap::new());
+                let flags = tick_replies(&mut state, &talkers);
+                for (acc, f) in reply_flags.iter_mut().zip(flags) {
+                    *acc |= f;
+                }
+                check_replies(&mixer, &state)?;
+            }
             Op::Remove { s } => {
                 let s = pick_session(sc, s);
                 mixer.remove_session(s);
-                leave(&mut state, s);
+                reply_call_ended |= leave(&mut state, s);
             }
             Op::Rejoin { s } => {
                 let i = s % sc.sessions.len();
@@ -1051,7 +1416,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                     .map(|(&s, _)| s)
                     .collect();
                 for &s in &gone {
-                    leave(&mut state, s);
+                    reply_call_ended |= leave(&mut state, s);
                 }
                 // Remaining sessions: keys and listens the new config no longer allows are dropped;
                 // channels newly allowed to listen start listening at the assign's level, as on join;
@@ -1137,6 +1502,22 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                         })
                         .unwrap_or_default();
                     let sm = state.sessions.get_mut(&s).unwrap();
+                    // All-talk is dropped (not suspended) when the member loses it; a channel reply
+                    // target goes when the member loses talk on that channel.
+                    if !new_member.all_talk && (sm.all_down || sm.all_latched) {
+                        sm.all_down = false;
+                        sm.all_latched = false;
+                        all_talk_revoked = true;
+                    }
+                    if let Some(Reply::Channel { channel, .. }) = sm.reply
+                        && !new_member
+                            .assigns
+                            .iter()
+                            .any(|a| a.channel == channel && a.talk)
+                    {
+                        sm.reply = None;
+                        reply_talk_revoked = true;
+                    }
                     sm.feed_listen.retain(|f, _| new_feeds.contains_key(f));
                     sm.feed_overridden.retain(|f| new_feeds.contains_key(f));
                     for (f, v) in sm.feed_listen.iter_mut() {
@@ -1165,7 +1546,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
         }
     }
 
-    // Transmit and talking state agree with the rules.
+    // Transmit, kill and talking state agree with the rules; a killed session never transmits.
     let live: Vec<SessionId> = state.sessions.keys().copied().collect();
     for &s in &live {
         prop_assert_eq!(
@@ -1174,7 +1555,25 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
             "is_transmitting({})",
             s
         );
+        let killed = state.sessions[&s].killed;
+        prop_assert_eq!(mixer.is_killed(s), killed, "is_killed({})", s);
+        prop_assert!(
+            !(killed && state.transmitting(s)),
+            "model: killed {} transmits",
+            s
+        );
     }
+    prop_assert!(!mixer.is_killed(UNKNOWN_SESSION));
+    prop_assert_eq!(mixer.reply_target(UNKNOWN_SESSION), None);
+    check_replies(&mixer, &state)?;
+    let killed_at_end = live.iter().any(|s| state.sessions[s].killed);
+    // Some session talks on a channel only through its all-talk key.
+    let all_talk_route = live.iter().any(|&s| {
+        let sm = &state.sessions[&s];
+        state.cfg.channels.iter().any(|c| {
+            state.talks_on(s, c.id) && !sm.down.contains(&c.id) && !sm.latched.contains(&c.id)
+        })
+    });
     let mut want_talking = Vec::new();
     for c in &state.cfg.channels {
         let talkers: Vec<SessionId> = live
@@ -1295,6 +1694,15 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
         (switched, &COVER_FEED_SWITCH),
         (publish_revoked, &COVER_PUBLISH_REVOKED),
         (ifb_key_revoked, &COVER_IFB_KEY_REVOKED),
+        (all_talk_route, &COVER_ALL_TALK_ROUTE),
+        (all_talk_revoked, &COVER_ALL_TALK_REVOKED),
+        (kill_silenced, &COVER_KILL_SILENCED),
+        (killed_at_end, &COVER_KILLED_AT_END),
+        (kill_resumed, &COVER_KILL_RESUMED),
+        (kill_refused, &COVER_KILL_REFUSED),
+        (call_signal, &COVER_CALL_SIGNAL),
+        (reply_call_ended, &COVER_REPLY_CALL_ENDED),
+        (reply_talk_revoked, &COVER_REPLY_TALK_REVOKED),
     ] {
         if hit {
             counter.fetch_add(1, Ordering::Relaxed);
@@ -1307,6 +1715,11 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
     for &t in live.iter().chain(std::iter::once(&UNKNOWN_SESSION)) {
         let inputs = HashMap::from([(t, [0.25f32; FRAME])]);
         mixer.mix(&inputs, &none, &mut out);
+        let flags = tick_replies(&mut state, &[t]);
+        for (acc, f) in reply_flags.iter_mut().zip(flags) {
+            *acc |= f;
+        }
+        check_replies(&mixer, &state)?;
         let mut keys: Vec<SessionId> = out.keys().copied().collect();
         keys.sort();
         prop_assert_eq!(&keys, &live, "output sessions");
@@ -1331,6 +1744,19 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                     want
                 );
             }
+        }
+    }
+
+    for (hit, counter) in reply_flags.into_iter().zip([
+        &COVER_REPLY_CHANNEL,
+        &COVER_REPLY_CALL,
+        &COVER_REPLY_CALL_OVER_CHANNEL,
+        &COVER_REPLY_CHANNEL_TIE,
+        &COVER_REPLY_LISTEN_ONLY,
+        &COVER_REPLY_PERSISTED,
+    ]) {
+        if hit {
+            counter.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1408,6 +1834,27 @@ fn nobody_hears_what_they_are_not_assigned() {
         COVER_PUBLISH_REVOKED.load(Ordering::Relaxed),
         COVER_IFB_KEY_REVOKED.load(Ordering::Relaxed),
     );
+    println!(
+        "coverage (cases): talks through all-talk {}; all-talk revoked by config {}; kill silenced a transmitting session {}; killed at the final check {}; kill cleared by a key {}; kill refused (self) {}; call signal with recipients {}",
+        COVER_ALL_TALK_ROUTE.load(Ordering::Relaxed),
+        COVER_ALL_TALK_REVOKED.load(Ordering::Relaxed),
+        COVER_KILL_SILENCED.load(Ordering::Relaxed),
+        COVER_KILLED_AT_END.load(Ordering::Relaxed),
+        COVER_KILL_RESUMED.load(Ordering::Relaxed),
+        COVER_KILL_REFUSED.load(Ordering::Relaxed),
+        COVER_CALL_SIGNAL.load(Ordering::Relaxed),
+    );
+    println!(
+        "coverage (cases): reply set to a channel {}; reply set to a call {}; call chosen over a channel {}; channel chosen over a call {}; heard only on listen-only channels (reply kept) {}; reply persisted with no candidate {}; call reply cleared by call end {}; channel reply cleared by talk revoked {}",
+        COVER_REPLY_CHANNEL.load(Ordering::Relaxed),
+        COVER_REPLY_CALL.load(Ordering::Relaxed),
+        COVER_REPLY_CALL_OVER_CHANNEL.load(Ordering::Relaxed),
+        COVER_REPLY_CHANNEL_TIE.load(Ordering::Relaxed),
+        COVER_REPLY_LISTEN_ONLY.load(Ordering::Relaxed),
+        COVER_REPLY_PERSISTED.load(Ordering::Relaxed),
+        COVER_REPLY_CALL_ENDED.load(Ordering::Relaxed),
+        COVER_REPLY_TALK_REVOKED.load(Ordering::Relaxed),
+    );
     // Every new path is exercised, not just compiled.
     for (name, c) in [
         ("feed heard", &COVER_FEED_HEARD),
@@ -1421,6 +1868,21 @@ fn nobody_hears_what_they_are_not_assigned() {
         ("duck keyed only by self", &COVER_DUCK_SELF_ONLY),
         ("publish revoked", &COVER_PUBLISH_REVOKED),
         ("IFB key revoked", &COVER_IFB_KEY_REVOKED),
+        ("talks through all-talk", &COVER_ALL_TALK_ROUTE),
+        ("all-talk revoked", &COVER_ALL_TALK_REVOKED),
+        ("kill silenced", &COVER_KILL_SILENCED),
+        ("killed at end", &COVER_KILLED_AT_END),
+        ("kill resumed", &COVER_KILL_RESUMED),
+        ("kill refused (self)", &COVER_KILL_REFUSED),
+        ("call signal", &COVER_CALL_SIGNAL),
+        ("reply channel", &COVER_REPLY_CHANNEL),
+        ("reply call", &COVER_REPLY_CALL),
+        ("reply call over channel", &COVER_REPLY_CALL_OVER_CHANNEL),
+        ("reply channel over call", &COVER_REPLY_CHANNEL_TIE),
+        ("reply listen-only ignored", &COVER_REPLY_LISTEN_ONLY),
+        ("reply persisted", &COVER_REPLY_PERSISTED),
+        ("reply call ended", &COVER_REPLY_CALL_ENDED),
+        ("reply talk revoked", &COVER_REPLY_TALK_REVOKED),
     ] {
         assert!(
             c.load(Ordering::Relaxed) >= 50,

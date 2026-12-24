@@ -38,6 +38,7 @@ fn mix_is_allocation_free_in_steady_state() {
             let mut p = person(&format!("m{i}"), vec![both(1), both(2), listen_only(3)]);
             p.feeds = vec![feed_assign(1, -3.0, -0.5), feed_assign(2, 0.0, 0.5)];
             p.ifb_talk = vec![1];
+            p.all_talk = i == 5;
             p
         })
         .collect();
@@ -58,6 +59,8 @@ fn mix_is_allocation_free_in_steady_state() {
     m.feed_publish(15, 1, true).unwrap();
     m.feed_publish(16, 2, true).unwrap();
     m.ifb_key(13, 1, KeyAction::Latch).unwrap();
+    // All-talk latched; every listener's reply target is recomputed each tick.
+    m.all_talk(5, KeyAction::Latch).unwrap();
 
     let inputs: HashMap<SessionId, [f32; FRAME]> = (0..20u32).map(|s| (s, [0.3; FRAME])).collect();
     let feeds: HashMap<SessionId, [f32; FRAME]> =

@@ -31,6 +31,7 @@ impl Mixer {
             KeyAction::Latch => session.ifb_latched |= b,
             KeyAction::Unlatch => session.ifb_latched &= !b,
         }
+        session.unkill(a);
         Ok(())
     }
 }
