@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlatformJwksCache } from "../src/jwks";
+import { env } from "cloudflare:test";
+import { personJoin } from "../src/join";
+import type { AccessClaims } from "../src/platform-verify";
 import {
-  ADMIN,
   CONNECT_ISS,
+  ctxFor,
   connectJwks,
   machineToken,
   orgId,
@@ -15,19 +18,28 @@ import {
   showId,
   signJws,
   testDeps,
+  value,
+  ops,
   T0,
+  type TestDeps,
 } from "./helpers";
 import { verifyJoinToken } from "./joinVerifier";
 
 const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+
+// Verified platform claims for a person. Until the vendored verifier knows the `connect` product
+// (plan Task 8 Step 6 re-copy), a signed token carrying it does not verify, so the join logic past
+// verification is driven directly with the claims the verifier will hand it.
+const claims = (o: { person: string; org: string; shows?: string[] | "*"; product?: string[] }): AccessClaims =>
+  ({ iss: "https://manage.corevideo.io", sub: o.person, org: o.org, kind: "person", product: o.product ?? ["pro", "connect"], roles: ["crew"], shows: o.shows ?? "*", iat: T0, exp: T0 + 3600, jti: "jti" }) as AccessClaims;
+const join = async (deps: TestDeps, c: AccessClaims, show: string) => personJoin(await ctxFor(deps), c, show);
 
 describe("signed-in join", () => {
   it("signed_in_join_with_fixture_platform_token_ok", async () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: s.person, org: s.org, shows: [s.show], now: T0 });
-    const res = await post(deps, "/api/join", { show: s.show }, bearer(token));
+    const res = await join(deps, claims({ person: s.person, org: s.org, shows: [s.show] }), s.show);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { node: string; token: string; ice: unknown[] };
     expect(body.node).toBe("wss://node.test");
@@ -41,8 +53,23 @@ describe("signed-in join", () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: s.person, org: s.org, shows: "*", now: T0 });
-    expect((await post(deps, "/api/join", { show: s.show }, bearer(token))).status).toBe(200);
+    expect((await join(deps, claims({ person: s.person, org: s.org, shows: "*" }), s.show)).status).toBe(200);
+  });
+
+  it("signed_in_join_requires_connect_product", async () => {
+    // A verified person token without `connect` in its products: 403, whatever else is right.
+    const k = await platformKey();
+    const deps = testDeps({ platform: k.jwks });
+    const s = await seedShow(deps);
+    for (const product of [["pro"], ["pro", "edge", "volt"]]) {
+      const token = await personToken(k, { person: s.person, org: s.org, shows: [s.show], now: T0, product });
+      const res = await post(deps, "/api/join", { show: s.show }, bearer(token));
+      expect(res.status, JSON.stringify(product)).toBe(403);
+      expect(await res.json()).toEqual({ error: "forbidden" });
+    }
+    // The same check past verification (the positive HTTP path itself lands with the Task 8 re-copy).
+    expect((await join(deps, claims({ person: s.person, org: s.org, product: ["pro"] }), s.show)).status).toBe(403);
+    expect((await join(deps, claims({ person: s.person, org: s.org, product: ["connect"] }), s.show)).status).toBe(200);
   });
 
   it("signed_in_join_bad_token_401", async () => {
@@ -82,32 +109,28 @@ describe("signed-in join", () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: s.person, org: orgId(), shows: "*", now: T0 });
-    expect((await post(deps, "/api/join", { show: s.show }, bearer(token))).status).toBe(403);
+    expect((await join(deps, claims({ person: s.person, org: orgId() }), s.show)).status).toBe(403);
   });
 
   it("signed_in_join_show_not_in_shows_403", async () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: s.person, org: s.org, shows: [showId()], now: T0 });
-    expect((await post(deps, "/api/join", { show: s.show }, bearer(token))).status).toBe(403);
+    expect((await join(deps, claims({ person: s.person, org: s.org, shows: [showId()] }), s.show)).status).toBe(403);
   });
 
   it("signed_in_join_not_member_403", async () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: personId(), org: s.org, shows: [s.show], now: T0 });
-    expect((await post(deps, "/api/join", { show: s.show }, bearer(token))).status).toBe(403);
+    expect((await join(deps, claims({ person: personId(), org: s.org, shows: [s.show] }), s.show)).status).toBe(403);
   });
 
   it("signed_in_join_unknown_show_403", async () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: s.person, org: s.org, shows: "*", now: T0 });
-    expect((await post(deps, "/api/join", { show: showId() }, bearer(token))).status).toBe(403);
+    expect((await join(deps, claims({ person: s.person, org: s.org }), showId())).status).toBe(403);
   });
 
   it("signed_in_join_bad_body_400", async () => {
@@ -126,8 +149,7 @@ describe("signed-in join", () => {
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
     const lone = personId();
-    const token = await personToken(k, { person: lone, org: s.org, shows: "*", now: T0 });
-    expect((await post(deps, "/api/join", { show: s.show }, bearer(token))).status).toBe(403);
+    expect((await join(deps, claims({ person: lone, org: s.org }), s.show)).status).toBe(403);
   });
 
   it("signed_in_join_placement_states", async () => {
@@ -135,27 +157,23 @@ describe("signed-in join", () => {
     const placer = new ScriptedPlacer([{ state: "starting", retry_after_s: 3 }, { state: "at_capacity" }]);
     const deps = testDeps({ platform: k.jwks, placer });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: s.person, org: s.org, shows: "*", now: T0 });
-    const a = await post(deps, "/api/join", { show: s.show }, bearer(token));
+    const a = await join(deps, claims({ person: s.person, org: s.org }), s.show);
     expect(a.status).toBe(202);
     expect(await a.json()).toEqual({ status: "starting", retry_after_s: 3 });
-    const b = await post(deps, "/api/join", { show: s.show }, bearer(token));
+    const b = await join(deps, claims({ person: s.person, org: s.org }), s.show);
     expect(b.status).toBe(503);
     expect(await b.json()).toEqual({ status: "at_capacity" });
   });
 
   it("profile_name_over_40_truncated_in_token", async () => {
-    // Member names written through admin are capped at 40; a longer stored name (a future platform
-    // profile sync) is truncated, never refused, when signing.
+    // A stored name the verifier would refuse is repaired (stripped, truncated), never refused.
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const { env } = await import("cloudflare:test");
     await env.DB.prepare("UPDATE members SET name = ? WHERE show_id = ? AND id = ?")
       .bind(" \u202e" + "N".repeat(45), s.show, s.crew)
       .run();
-    const token = await personToken(k, { person: s.person, org: s.org, shows: "*", now: T0 });
-    const res = await post(deps, "/api/join", { show: s.show }, bearer(token));
+    const res = await join(deps, claims({ person: s.person, org: s.org }), s.show);
     expect(res.status).toBe(200);
     const r = await verifyJoinToken(((await res.json()) as { token: string }).token, (await connectJwks(deps)) as never, CONNECT_ISS, T0);
     expect(r).toMatchObject({ ok: true, claims: { name: "N".repeat(40) } });
@@ -165,20 +183,25 @@ describe("signed-in join", () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    const { env } = await import("cloudflare:test");
     await env.DB.prepare("UPDATE members SET name = ? WHERE show_id = ? AND id = ?").bind("\u3164\u200d\ufe0f", s.show, s.crew).run();
-    const token = await personToken(k, { person: s.person, org: s.org, shows: "*", now: T0 });
-    const res = await post(deps, "/api/join", { show: s.show }, bearer(token));
+    const res = await join(deps, claims({ person: s.person, org: s.org }), s.show);
     expect(res.status).toBe(200);
     const r = await verifyJoinToken(((await res.json()) as { token: string }).token, (await connectJwks(deps)) as never, CONNECT_ISS, T0);
     expect(r).toMatchObject({ ok: true, claims: { name: "Member" } });
   });
 
-  it("unused_admin_headers_do_not_authorize_join", async () => {
+  it("node_secret_does_not_authorize_join", async () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks });
     const s = await seedShow(deps);
-    expect((await post(deps, "/api/join", { show: s.show }, ADMIN)).status).toBe(401);
+    expect((await post(deps, "/api/join", { show: s.show }, { authorization: `Bearer ${env.NODE_SECRET}` })).status).toBe(401);
+  });
+
+  it("archived_show_join_refused_403", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    await value(ops(deps).syncCrew(s.admin, { ...s.ps, archived: true }, s.crewList));
+    expect((await join(deps, claims({ person: s.person, org: s.org }), s.show)).status).toBe(403);
   });
 });
 

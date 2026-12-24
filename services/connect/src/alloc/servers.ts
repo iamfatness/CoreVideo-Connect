@@ -1,17 +1,13 @@
-// Servers admin (bootstrap ADMIN_KEY in phase 0; the platform-admin Servers page in phase 1).
-// Authentication happens in index.ts before any of these run.
-//   GET  /api/admin/nodes                               fleet, settings, alerts
-//   POST /api/admin/nodes/:id/start|stop|keep_on|keep_off|forget
-//   PUT  /api/admin/settings {max_nodes?, capacity?, spare_per_region?}
-//   POST /api/admin/shows/:id/start                     place now ("Start show")
+// Servers admin: what the platform-admin Servers page in Manage shows and does, through ConnectAdmin
+// (src/rpc.ts; the caller is checked there). Typed values, never HTTP responses: there is no admin
+// HTTP route.
+//   listNodes          fleet, settings, alerts
+//   nodeAction         start | stop | keep_on | keep_off | forget
+//   putFleetSettings   {max_nodes?, capacity?, spare_per_region?}
 
-import { fail, HttpError, isObjectWith, json, readJson } from "../http";
-import { PlacerConfigError } from "../placer";
-import { SHOW_ID } from "../sign";
-import { placeChecked } from "../join";
+import type { FleetSettings, NodeAction, NodeView, RpcResult, ServersView } from "../adminApi";
 import { placeLimit, sessionsOf, type AdminResult } from "./allocator";
-import { NODE_ID } from "./nodes";
-import type { Ctx } from "../index";
+import type { Deps } from "../index";
 
 type Row = {
   id: string;
@@ -33,7 +29,9 @@ type Row = {
   flag: string | null;
 };
 
-export async function listNodes(c: Ctx): Promise<Response> {
+type Ctx = { env: Env; deps: Deps };
+
+export async function listNodes(c: Ctx): Promise<ServersView> {
   const now = c.deps.now();
   const month = new Date(now * 1000).toISOString().slice(0, 7);
   const hourly = Number(c.env.NODE_HOURLY_USD);
@@ -48,7 +46,7 @@ export async function listNodes(c: Ctx): Promise<Response> {
     c.env.DB.prepare("SELECT region, kind, at, detail FROM alerts ORDER BY region, kind"),
   ]);
   const placements = live!.results as { show_id: string; node_id: string; reserved: number }[];
-  const out = (nodes!.results as Row[]).map((n) => {
+  const out: NodeView[] = (nodes!.results as Row[]).map((n) => {
     const s = sessionsOf(n);
     const shows = placements.filter((p) => p.node_id === n.id).map((p) => ({ show: p.show_id, reserved: p.reserved, sessions: s[p.show_id] ?? 0 }));
     const placed = new Set(shows.map((x) => x.show));
@@ -80,54 +78,42 @@ export async function listNodes(c: Ctx): Promise<Response> {
       cost_month_usd: Number.isFinite(hourly) ? hours * hourly : null,
     };
   });
-  return json(200, {
-    settings: settings!.results[0],
+  return {
+    settings: settings!.results[0] as FleetSettings,
     nodes_counted: out.filter((n) => n.state !== "terminated").length,
     nodes: out,
-    alerts: alerts!.results,
-  });
+    alerts: alerts!.results as ServersView["alerts"],
+  };
 }
 
-function adminResponse(r: AdminResult): Response {
-  if (r.ok) return json(200, r.keep_on === undefined ? { state: r.state } : { keep_on: r.keep_on });
-  return json(r.status, r.sessions === undefined ? { error: r.error } : { error: r.error, sessions: r.sessions });
+function adminResult(r: AdminResult): RpcResult<{ state?: string; keep_on?: boolean }> {
+  if (r.ok) return { ok: true, value: r.keep_on === undefined ? { state: r.state } : { keep_on: r.keep_on } };
+  // 502 (the cloud refused) is "unavailable" to Manage.
+  return { ok: false, status: r.status === 502 ? 503 : r.status, error: r.error };
 }
 
-export async function nodeAction(id: string, action: string, c: Ctx): Promise<Response> {
-  if (!NODE_ID.test(id)) return fail(404, "not_found");
+/** `id` and `action` are already validated (src/validate.ts). */
+export async function nodeAction(id: string, action: NodeAction, c: Ctx): Promise<RpcResult<{ state?: string; keep_on?: boolean }>> {
   const row = await c.env.DB.prepare("SELECT region FROM nodes WHERE id = ?1 AND state != 'terminated'").bind(id).first<{ region: string }>();
-  if (!row) return fail(404, "not_found");
+  if (!row) return { ok: false, status: 404, error: "not_found" };
   const a = c.deps.allocator(row.region);
   const now = c.deps.now();
   switch (action) {
     case "start":
-      return adminResponse(await a.adminStart(id, now));
+      return adminResult(await a.adminStart(id, now));
     case "stop":
-      return adminResponse(await a.adminStop(id, now));
+      return adminResult(await a.adminStop(id, now));
     case "keep_on":
-      return adminResponse(await a.setKeepOn(id, true, now));
+      return adminResult(await a.setKeepOn(id, true, now));
     case "keep_off":
-      return adminResponse(await a.setKeepOn(id, false, now));
+      return adminResult(await a.setKeepOn(id, false, now));
     case "forget":
-      return adminResponse(await a.adminForget(id, now));
+      return adminResult(await a.adminForget(id, now));
   }
-  return fail(404, "not_found");
 }
 
-const SETTINGS_RANGE = { max_nodes: [0, 100], capacity: [1, 10000], spare_per_region: [0, 10] } as const;
-
-export async function putSettings(req: Request, c: Ctx): Promise<Response> {
-  const body = await readJson(req, 1024);
-  const keys = Object.keys(SETTINGS_RANGE) as (keyof typeof SETTINGS_RANGE)[];
-  if (!isObjectWith(body, keys)) throw new HttpError(400, "body");
-  const v: Partial<Record<keyof typeof SETTINGS_RANGE, number>> = {};
-  for (const k of keys) {
-    const x = body[k];
-    if (x === undefined) continue;
-    const [lo, hi] = SETTINGS_RANGE[k];
-    if (!Number.isInteger(x) || (x as number) < lo || (x as number) > hi) throw new HttpError(400, k);
-    v[k] = x as number;
-  }
+/** `v` is already validated (src/validate.ts parseFleetSettings). */
+export async function putFleetSettings(v: { max_nodes?: number; capacity?: number; spare_per_region?: number }, c: Ctx): Promise<FleetSettings> {
   // The measured capacity applies to every node (one instance type in phase 0).
   await c.env.DB.batch([
     c.env.DB.prepare(
@@ -135,27 +121,5 @@ export async function putSettings(req: Request, c: Ctx): Promise<Response> {
     ).bind(v.max_nodes ?? null, v.capacity ?? null, v.spare_per_region ?? null),
     c.env.DB.prepare("UPDATE nodes SET capacity = ?1 WHERE ?1 IS NOT NULL AND state != 'terminated'").bind(v.capacity ?? null),
   ]);
-  const s = await c.env.DB.prepare("SELECT max_nodes, capacity, spare_per_region FROM settings WHERE id = 1").first();
-  return json(200, s);
-}
-
-/** "Start show": places the show now (its node starts if needed). */
-export async function startShow(id: string, c: Ctx): Promise<Response> {
-  if (!SHOW_ID.test(id)) return fail(404, "not_found");
-  const t = await c.env.DB.prepare(
-    "SELECT s.guest_slots, (SELECT count(*) FROM members m WHERE m.show_id = s.id AND m.kind = 'person') AS crew FROM shows s WHERE s.id = ?1",
-  )
-    .bind(id)
-    .first<{ guest_slots: number; crew: number }>();
-  if (!t) return fail(404, "not_found");
-  const p = await placeChecked(c.deps.placer, id, t.crew + t.guest_slots);
-  switch (p.state) {
-    case "ready":
-      return json(200, { status: "ready", node: p.node });
-    case "starting":
-      return json(202, { status: "starting", retry_after_s: p.retry_after_s }, { "retry-after": String(p.retry_after_s) });
-    case "at_capacity":
-      return json(503, { status: "at_capacity" });
-  }
-  throw new PlacerConfigError("unreachable");
+  return (await c.env.DB.prepare("SELECT max_nodes, capacity, spare_per_region FROM settings WHERE id = 1").first<FleetSettings>())!;
 }

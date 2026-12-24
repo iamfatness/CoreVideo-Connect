@@ -1,14 +1,16 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
-import { ADMIN, call, NODE, put, seedShow, showId, testDeps } from "./helpers";
+import { call, NODE, ops, seedShow, showId, testDeps, value } from "./helpers";
+
+const SEEDED_VERSION = 5; // enable, channels, crew settings, guest added, guest settings
 
 describe("internal node API", () => {
   it("internal_requires_node_secret", async () => {
     const deps = testDeps();
     const s = await seedShow(deps);
     for (const path of [`/internal/shows/${s.show}/config`, `/internal/shows/${s.show}/version`]) {
-      for (const headers of [{}, ADMIN, { authorization: `Bearer ${env.NODE_SECRET}x` }, { authorization: env.NODE_SECRET }]) {
+      for (const headers of [{}, { authorization: "Bearer test-admin-key-not-a-secret-0123456789ab" } as Record<string, string>, { authorization: `Bearer ${env.NODE_SECRET}x` }, { authorization: env.NODE_SECRET }]) {
         const res = await call(deps, path, { headers });
         expect(res.status, `${path} ${JSON.stringify(headers)}`).toBe(401);
       }
@@ -37,7 +39,7 @@ describe("internal node API", () => {
       show: s.show,
       org: s.org,
       name: "Booth show",
-      version: 4,
+      version: SEEDED_VERSION,
       channels: [
         { id: 1, name: "Production", color: "#ff0000" },
         { id: 2, name: "Camera", color: "#00ff00" },
@@ -46,7 +48,6 @@ describe("internal node API", () => {
         { id: s.crew, kind: "person", person: s.person, name: "Director", assigns: [{ channel: 1, talk: true, listen: true, level_db: 0, pan: 0 }], ...NOTHING_V2 },
         { id: s.guest, kind: "guest_link", person: null, name: "Guest", assigns: [{ channel: 2, talk: true, listen: true, level_db: -6, pan: 0.5 }], ...NOTHING_V2 },
       ].sort((a, b) => (a.id < b.id ? -1 : 1)) as ShowConfig["members"],
-      // Protocol v2 grants this Worker does not store yet: none, default duck.
       feeds: [],
       ifbs: [],
       ifb_duck_db: -12,
@@ -58,9 +59,9 @@ describe("internal node API", () => {
     const deps = testDeps();
     const s = await seedShow(deps);
     const v = async () => ((await (await call(deps, `/internal/shows/${s.show}/version`, { headers: NODE })).json()) as { version: number }).version;
-    expect(await v()).toBe(4);
-    await put(deps, `/api/admin/shows/${s.show}`, { org: s.org, name: "Renamed" });
-    expect(await v()).toBe(5);
+    expect(await v()).toBe(SEEDED_VERSION);
+    await value(ops(deps).syncCrew(s.admin, { ...s.ps, name: "Renamed" }, s.crewList));
+    expect(await v()).toBe(SEEDED_VERSION + 1);
   });
 
   it("unknown_show_404", async () => {

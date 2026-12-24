@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { runCron } from "../../src/alloc/cron";
 import { DNS_SETTLE_S } from "../../src/alloc/dns";
 import { HttpNodeClient, nodeSecret } from "../../src/alloc/nodes";
 import {
@@ -48,6 +49,24 @@ describe("lifecycle", () => {
     // Placed once: later ticks do not place it again.
     await h.core.tick(h.clock.now + 60);
     expect(h.cloud.ops("start")).toHaveLength(1);
+  });
+
+  it("archived_scheduled_show_never_gets_a_node", async () => {
+    const h = harness();
+    await seedNode(h, { state: "stopped" });
+    const s = await seedShowRow({ starts_at: h.clock.now + 300, archived: true });
+    await h.core.tick(h.clock.now);
+    await h.core.tick(h.clock.now + 300);
+    expect(h.cloud.ops("start")).toEqual([]);
+    expect(h.cloud.ops("launch")).toEqual([]);
+    expect(await livePlacement(s)).toBeNull();
+    // Nor does it make the cron tick a region on its own.
+    const regions: string[] = [];
+    await runCron(env.DB, (r) => ({ tick: async () => void regions.push(r) }), h.clock.now);
+    expect(regions).not.toContain("ap-southeast-9");
+    await seedShowRow({ region: "ap-southeast-9", starts_at: h.clock.now + 600, archived: true });
+    await runCron(env.DB, (r) => ({ tick: async () => void regions.push(r) }), h.clock.now);
+    expect(regions).not.toContain("ap-southeast-9");
   });
 
   it("show_ends_15_min_after_last_member", async () => {

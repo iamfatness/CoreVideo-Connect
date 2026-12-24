@@ -4,7 +4,6 @@ ALLOW_TEST_KEY=1
 # The committed test key: paste tests/fixtures/connect-test-key.jwk.json on one line.
 CONNECT_SIGNING_JWK={"kty":"EC","crv":"P-256","x":"ua5yCrP6PglOVRFHaZHG_tmk_kfWfv-bhWS3EgzYOo0","y":"C_IO01P6gnmvFoacIetMgRKiDl4mdHhR0CHY_3lKHWg","d":"s2z4WH5HXjYdESj_nflM3EJ-MuV-bCwxUi015nTYa-c","kid":"connect-test-1","alg":"ES256","use":"sig"}
 NODE_SECRET=dev-node-secret-at-least-32-characters
-ADMIN_KEY=dev-admin-key-at-least-32-characters-x
 STATIC_NODE_URL=ws://localhost:8443
 # Capacity manager (used when STATIC_NODE_URL is empty). Placeholders: with these, launches fail
 # closed (no launch template) and nothing reaches AWS or Cloudflare.

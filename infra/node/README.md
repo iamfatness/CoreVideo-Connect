@@ -162,13 +162,22 @@ need the AMI, but replacing one from the template does.
 talk channel and sends Opus every 10 ms) and reads the node's tick and overrun counters
 (`/internal/stats`) over a 2-minute window per step, stopping when overruns pass 0.1% of ticks.
 
-Against a cloud node (plan Task 11 step 3; run from a second instance in the same region):
+Against a cloud node (plan Task 11 step 3; run from a second instance in the same region): Connect
+has no admin HTTP API, so the load shows (one channel, 100 guest members each, no guest slots) are
+created on platform shows in manage.corevideo.io, with the fleet's maximum node count at 1 on the
+Servers page so every load show lands on one node, and their guest links written to a codes file
+(`[{show, member, code, link}]`). Then:
 
 ```sh
-CONNECT_ADMIN_KEY=... connect-load setup --worker https://connect.corevideo.io --shows 5 --out codes.json
-#   (servers settings --max-nodes 1 --capacity 10000 so every load show lands on one node)
 CONNECT_LOAD_NODE_SECRET=<node secret> connect-load run --worker https://connect.corevideo.io --codes codes.json
-CONNECT_ADMIN_KEY=... connect-load teardown --worker https://connect.corevideo.io --codes codes.json
+```
+
+Against a local Connect Worker, `setup` and `teardown` create and revoke the load shows through the
+dev harness (`tests/dev-harness`):
+
+```sh
+connect-load setup --harness http://127.0.0.1:8788 --shows 5 --out codes.json
+connect-load teardown --harness http://127.0.0.1:8788 --codes codes.json
 ```
 
 Locally (smoke):

@@ -1,0 +1,7 @@
+{
+  "name": "@corevideo/connect-dev-harness",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dev-only Worker: loopback HTTP to the ConnectAdmin entrypoint. Never deployed; no deploy script."
+}

@@ -49,23 +49,33 @@
     "CF_ZONE_ID": "24c407453f8b3d97097898d13991fcbc",
     // c7i.large on-demand, us-east-1 (USD per hour), for the Servers page cost estimate.
     "NODE_HOURLY_USD": "0.08925",
-    // Origin guest link URLs are built on (POST /api/admin/shows/:id/links).
+    // Origin guest link URLs are built on (ConnectAdmin createLink).
     "PUBLIC_ORIGIN": "https://connect.corevideo.io",
     // "1" lets the committed test signing key (tests/fixtures/connect-test-key.jwk.json) sign. Always
     // "0" here: only .dev.vars (wrangler dev) and vitest.config.ts set "1", and vitest.config.ts fails
     // if this file says anything but "0". Any value other than exactly "1" refuses the test key.
-    "ALLOW_TEST_KEY": "0"
+    "ALLOW_TEST_KEY": "0",
+    // Local dev and Playwright only: the dev harness's fake tally, used instead of the TALLY binding
+    // (which stays unresolved under `wrangler dev`). Honoured only with ALLOW_TEST_KEY = "1"; always
+    // empty here.
+    "TALLY_DEV_URL": ""
   },
+
+  // The CVP tally service's internal, binding-only stream of a show's program/preview PINs
+  // (cvp-platform-core services/tally, entrypoint TallyInternal). Same Cloudflare account.
+  "services": [{ "binding": "TALLY", "service": "corevideo-tally", "entrypoint": "TallyInternal" }],
 
   // Values never live in this file: `wrangler secret put <NAME>` in production, .dev.vars locally.
   // CONNECT_SIGNING_JWK: private P-256 JWK with a kid. NODE_SECRET: the static node's bearer secret
-  // (honoured only while STATIC_NODE_URL is set). ADMIN_KEY: phase 0 bootstrap admin key (deleted in
-  // phase 1). NODE_SECRET_KEY: HMAC key node secrets are derived from (D1 stores only their hash).
+  // (honoured only while STATIC_NODE_URL is set). NODE_SECRET_KEY: HMAC key node secrets are derived
+  // from (D1 stores only their hash).
   // AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY: the Connect-only IAM user (infra/aws/iam-policy.json).
   // CF_DNS_TOKEN: Cloudflare API token scoped to DNS edit on the connect.corevideo.io zone.
-  // NODE_SECRET, ADMIN_KEY and NODE_SECRET_KEY must be at least 32 characters or their routes refuse.
+  // NODE_SECRET and NODE_SECRET_KEY must be at least 32 characters or their routes refuse.
+  // There is no admin key and no admin HTTP route: Manage administers Connect only through the
+  // ConnectAdmin entrypoint over a service binding (src/rpc.ts).
   "secrets": {
-    "required": ["CONNECT_SIGNING_JWK", "NODE_SECRET", "ADMIN_KEY", "NODE_SECRET_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "CF_DNS_TOKEN"]
+    "required": ["CONNECT_SIGNING_JWK", "NODE_SECRET", "NODE_SECRET_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "CF_DNS_TOKEN"]
   },
 
   // One capacity allocator per region (alloc:<region>): every placement and node lifecycle change

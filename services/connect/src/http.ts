@@ -82,7 +82,7 @@ export async function secretEquals(presented: string, expected: string): Promise
   return crypto.subtle.timingSafeEqual(a, b);
 }
 
-/** Shortest NODE_SECRET / ADMIN_KEY accepted; anything shorter disables the routes it guards. */
+/** Shortest NODE_SECRET accepted; anything shorter disables the routes it guards. */
 export const MIN_SECRET_LEN = 32;
 
 /**

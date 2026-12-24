@@ -1,12 +1,14 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { turnSecret } from "../src/alloc/nodes";
+import { personJoin } from "../src/join";
+import type { AccessClaims } from "../src/platform-verify";
 import { cloudNodeId, iceServers, turnCredential, TURN_TTL_S } from "../src/turn";
 import {
   call,
   createLink,
+  ctxFor,
   JSON_HDR,
-  personToken,
   platformKey,
   post,
   ScriptedPlacer,
@@ -146,8 +148,8 @@ describe("join answers carry ice", () => {
     const k = await platformKey();
     const deps = testDeps({ platform: k.jwks, placer: new ScriptedPlacer([{ state: "ready", node: NODE_URL }]) });
     const s = await seedShow(deps);
-    const token = await personToken(k, { person: s.person, org: s.org, shows: [s.show], now: T0 });
-    const res = await post(deps, "/api/join", { show: s.show }, { authorization: `Bearer ${token}` });
+    const claims = { iss: "https://manage.corevideo.io", sub: s.person, org: s.org, kind: "person", product: ["connect"], roles: [], shows: [s.show], iat: T0, exp: T0 + 3600, jti: "j" } as AccessClaims;
+    const res = await personJoin(await ctxFor(deps), claims, s.show);
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ice: Ice[] };
     expect(body.ice[0]!.username).toBe(`${T0 + TURN_TTL_S}:${s.crew}`);

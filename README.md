@@ -45,7 +45,9 @@ nodes on AWS EC2; the IAM policy and launch template notes are in [infra/aws](in
 node image, boot, TURN and the AMI/launch-template scripts in [infra/node](infra/node/README.md).
 
 The web client (`web/`, React + Vite) is built with `npm run build -w web` into `web/dist`, which the Worker
-serves (`npm run dev -w services/connect` then open `http://localhost:8787/j#<code>` from `admin link create`).
+serves (`npm run dev -w services/connect`, seed a show through the dev harness as `CLAUDE.md` describes, then
+open the guest link it returns, `http://localhost:8787/j#<code>`). Show settings live on the show in
+manage.corevideo.io, which reaches Connect over a service binding; Connect has no admin HTTP API.
 `npm test -w web` runs its unit tests; the browser end-to-end tests (Playwright Chromium: isolation, listen-only,
 latency, accessibility) run with `npx playwright test` in `tests/e2e-browser` and start their own Worker and
 node. The panel design is in [docs/design/web-panel.md](docs/design/web-panel.md).

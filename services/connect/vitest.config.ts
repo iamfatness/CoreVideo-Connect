@@ -1,6 +1,7 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
+import { parseJsonc } from "./test/jsonc.ts";
 
 // ALLOW_TEST_KEY = "1" lets the committed test key sign. The deployable config must say "0".
 const wranglerText = readFileSync("./wrangler.jsonc", "utf8");
@@ -16,7 +17,6 @@ const fixtures = "../../tests/fixtures";
 const TEST_SECRETS = {
   CONNECT_SIGNING_JWK: readFileSync(`${fixtures}/connect-test-key.jwk.json`, "utf8"),
   NODE_SECRET: "test-node-secret-not-a-secret-0123456789",
-  ADMIN_KEY: "test-admin-key-not-a-secret-0123456789ab",
   NODE_SECRET_KEY: "test-node-secret-key-not-a-secret-012345",
   // Never used to reach AWS or Cloudflare: capacity tests run on FakeCloud / FakeDns / fake fetch.
   AWS_ACCESS_KEY_ID: "AKIDTESTNOTAREALKEY00",
@@ -27,6 +27,7 @@ const TEST_SECRETS = {
 Object.assign(process.env, TEST_SECRETS);
 
 const migrations = await readD1Migrations("./migrations");
+const wranglerConfig = parseJsonc(wranglerText) as { compatibility_date: string };
 
 export default defineConfig({
   plugins: [
@@ -41,7 +42,21 @@ export default defineConfig({
           TEST_MIGRATIONS: migrations,
           TEST_JOIN_VECTORS: readFileSync(`${fixtures}/join-tokens.json`, "utf8"),
           TEST_IAM_POLICY: readFileSync("../../infra/aws/iam-policy.json", "utf8"),
+          TEST_ADMIN_API_SRC: readFileSync("./src/adminApi.ts", "utf8"),
+          TEST_WRANGLER_JSONC: wranglerText,
+          TEST_HARNESS_WRANGLER_JSONC: readFileSync("../../tests/dev-harness/wrangler.jsonc", "utf8"),
         },
+        // The TALLY binding (corevideo-tally, entrypoint TallyInternal) resolves to a stub serving the
+        // committed fixture messages. Under `wrangler dev` it stays unresolved (TALLY_DEV_URL is used).
+        workers: [
+          {
+            name: "corevideo-tally",
+            modules: true,
+            scriptPath: "./test/stubs/tally.js",
+            compatibilityDate: wranglerConfig.compatibility_date,
+            bindings: { FIXTURE: readFileSync(`${fixtures}/tally-watch-all.json`, "utf8") },
+          },
+        ],
       },
     }),
   ],

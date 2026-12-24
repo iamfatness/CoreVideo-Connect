@@ -130,7 +130,7 @@ describe("test key guard", () => {
     ["/api/guest", { method: "POST", body: "{}" }],
     ["/api/join", { method: "POST", body: "{}" }],
     ["/internal/shows/s_Qm9vdGhTaG93SWQx/version", {}],
-    ["/api/admin/shows/s_Qm9vdGhTaG93SWQx", { method: "PUT", body: "{}" }],
+    ["/internal/nodes/bootstrap", { method: "POST", body: "{}" }],
     ["/nope", {}],
   ];
 

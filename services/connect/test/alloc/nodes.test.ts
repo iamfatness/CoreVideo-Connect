@@ -5,7 +5,7 @@ import { runCron } from "../../src/alloc/cron";
 import { CapacityPlacer } from "../../src/alloc/placer";
 import { turnSecret } from "../../src/alloc/nodes";
 import { defaultDeps, limiterFrom } from "../../src/index";
-import { ADMIN, call, createLink, JSON_HDR, seedShow, testDeps, type TestDeps } from "../helpers";
+import { call, caller, createLink, JSON_HDR, ops, orgId, seedShow, testDeps, value, type TestDeps } from "../helpers";
 import { allNodes, boot, harness, livePlacement, nodeRow, nodeUrl, REGION, report, resetCapacity, seedNode, seedShowRow, type Harness } from "./harness";
 
 beforeEach(() => resetCapacity());
@@ -22,6 +22,8 @@ const req = (deps: TestDeps, method: string, path: string, body?: unknown, heade
   call(deps, path, { method, headers: { ...headers, ...(body === undefined ? {} : JSON_HDR) }, body: body === undefined ? undefined : JSON.stringify(body) }, CAP);
 
 const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+/** A platform admin (the Servers page in Manage). */
+const PADMIN = caller(orgId(), { platform_roles: ["platform_admin"] });
 
 /** Launches a node through placement and returns the bootstrap code the instance was given. */
 async function launched(h: Harness, size = 5): Promise<{ node: string; code: string; show: string }> {
@@ -90,7 +92,7 @@ describe("nodes", () => {
     // Reports: only the node's own secret, for its own id.
     const body = { sessions: {}, overruns_per_min: 0, cpu: 0 };
     expect((await req(deps, "POST", `/internal/nodes/${owner.id}/report`, body, bearer(stranger.secret))).status).toBe(401);
-    expect((await req(deps, "POST", `/internal/nodes/${owner.id}/report`, body, ADMIN)).status).toBe(401);
+    expect((await req(deps, "POST", `/internal/nodes/${owner.id}/report`, body, bearer(env.NODE_SECRET))).status).toBe(401);
     expect((await req(deps, "POST", `/internal/nodes/${owner.id}/report`, body, bearer(owner.secret))).status).toBe(200);
     for (const bad of [{ sessions: { x: -1 }, overruns_per_min: 0, cpu: 0 }, { sessions: [], overruns_per_min: 0, cpu: 0 }, { sessions: {} }, { ...body, extra: 1 }]) {
       expect((await req(deps, "POST", `/internal/nodes/${owner.id}/report`, bad, bearer(owner.secret))).status).toBe(400);
@@ -126,71 +128,60 @@ describe("nodes", () => {
   it("admin_stop_409_while_sessions", async () => {
     const h = harness();
     const deps = capDeps(h);
+    const a = ops(deps);
     const s = await seedShowRow();
     const n = await seedNode(h);
     await report(h, n.id, { [s]: 2 });
-    let res = await req(deps, "POST", `/api/admin/nodes/${n.id}/stop`, undefined, ADMIN);
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: "has_sessions" });
+    expect(await a.nodeAction(PADMIN, n.id, "stop")).toEqual({ ok: false, status: 409, error: "has_sessions" });
     expect(h.nodes.ops("drain")).toEqual([]);
     // The database says idle but the node itself has a session: its drain answer refuses the stop.
     await report(h, n.id, {});
     await env.DB.prepare("UPDATE placements SET ended_at = ?1 WHERE ended_at IS NULL").bind(h.clock.now).run();
     h.nodes.sessions.set(n.id, 1);
-    res = await req(deps, "POST", `/api/admin/nodes/${n.id}/stop`, undefined, ADMIN);
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: "has_sessions" });
+    expect(await a.nodeAction(PADMIN, n.id, "stop")).toEqual({ ok: false, status: 409, error: "has_sessions" });
     expect(h.cloud.ops("stop")).toEqual([]);
     expect((await nodeRow(n.id)).state).toBe("running");
     // A live show blocks it too.
     h.nodes.sessions.set(n.id, 0);
     const live = await seedShowRow();
     expect((await h.core.place(live, 5, h.clock.now)).state).toBe("ready");
-    res = await req(deps, "POST", `/api/admin/nodes/${n.id}/stop`, undefined, ADMIN);
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: "live_shows" });
+    expect(await a.nodeAction(PADMIN, n.id, "stop")).toEqual({ ok: false, status: 409, error: "live_shows" });
     // Idle and drained: stopped.
     await env.DB.prepare("UPDATE placements SET ended_at = ?1 WHERE ended_at IS NULL").bind(h.clock.now).run();
-    res = await req(deps, "POST", `/api/admin/nodes/${n.id}/stop`, undefined, ADMIN);
-    expect(res.status).toBe(200);
+    expect(await a.nodeAction(PADMIN, n.id, "stop")).toMatchObject({ ok: true });
     expect(h.cloud.ops("stop")).toEqual([n.instance]);
-    // Forget refuses a node in service; needs the admin key like every action.
+    // Forget refuses a node in service.
     const fresh = await seedNode(h);
-    res = await req(deps, "POST", `/api/admin/nodes/${fresh.id}/forget`, undefined, ADMIN);
-    expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "in_service" });
-    expect((await req(deps, "POST", `/api/admin/nodes/${fresh.id}/forget`, undefined, bearer(fresh.secret))).status).toBe(401);
-    // Unknown node; needs the admin key.
-    expect((await req(deps, "POST", `/api/admin/nodes/aaaaaaaaaaaaaaaa/stop`, undefined, ADMIN)).status).toBe(404);
-    expect((await req(deps, "POST", `/api/admin/nodes/${n.id}/stop`, undefined, bearer(n.secret))).status).toBe(401);
+    expect(await a.nodeAction(PADMIN, fresh.id, "forget")).toEqual({ ok: false, status: 409, error: "in_service" });
+    // Unknown or malformed node.
+    expect(await a.nodeAction(PADMIN, "aaaaaaaaaaaaaaaa", "stop")).toEqual({ ok: false, status: 404, error: "not_found" });
+    expect(await a.nodeAction(PADMIN, "../x", "stop")).toMatchObject({ ok: false, status: 400 });
+    // Only a platform admin.
+    expect(await a.nodeAction(caller(orgId(), { org_role: "owner" }), fresh.id, "forget")).toEqual({ ok: false, status: 403, error: "forbidden" });
   });
 
   it("admin_start_keep_on_and_settings", async () => {
     await resetCapacity({ max_nodes: 2 });
     const h = harness();
     const deps = capDeps(h);
+    const a = ops(deps);
     const n = await seedNode(h, { state: "stopped" });
-    let res = await req(deps, "POST", `/api/admin/nodes/${n.id}/keep_on`, undefined, ADMIN);
-    expect(await res.json()).toEqual({ keep_on: true });
-    res = await req(deps, "POST", `/api/admin/nodes/${n.id}/start`, undefined, ADMIN);
-    expect(res.status).toBe(200);
+    expect(await a.nodeAction(PADMIN, n.id, "keep_on")).toEqual({ ok: true, value: { keep_on: true } });
+    expect((await a.nodeAction(PADMIN, n.id, "start")).ok).toBe(true);
     expect(h.cloud.ops("start")).toEqual([n.instance]);
-    expect((await req(deps, "POST", `/api/admin/nodes/${n.id}/start`, undefined, ADMIN)).status).toBe(409);
+    expect(await a.nodeAction(PADMIN, n.id, "start")).toMatchObject({ ok: false, status: 409 });
     await boot(h, n.id);
     await h.core.tick(h.clock.now);
     expect((await nodeRow(n.id)).state).toBe("running"); // kept on: not idled out
     // Starting a stopped node is refused once max_nodes are billed.
     const m = await seedNode(h, { state: "stopped" });
-    await req(deps, "PUT", "/api/admin/settings", { max_nodes: 1, capacity: 100, spare_per_region: 1 }, ADMIN);
-    res = await req(deps, "POST", `/api/admin/nodes/${m.id}/start`, undefined, ADMIN);
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: "max_nodes" });
+    await value(a.putFleetSettings(PADMIN, { max_nodes: 1, capacity: 100, spare_per_region: 1 }));
+    expect(await a.nodeAction(PADMIN, m.id, "start")).toEqual({ ok: false, status: 503, error: "max_nodes" });
     // Settings validate.
     for (const bad of [{ max_nodes: -1 }, { max_nodes: 101 }, { capacity: 0 }, { capacity: 1.5 }, { spare_per_region: 11 }, { other: 1 }, []]) {
-      expect((await req(deps, "PUT", "/api/admin/settings", bad, ADMIN)).status, JSON.stringify(bad)).toBe(400);
+      expect(await a.putFleetSettings(PADMIN, bad as never), JSON.stringify(bad)).toMatchObject({ ok: false, status: 400 });
     }
-    res = await req(deps, "PUT", "/api/admin/settings", { capacity: 150 }, ADMIN);
-    expect(await res.json()).toEqual({ max_nodes: 1, capacity: 150, spare_per_region: 1 });
+    expect(await value(a.putFleetSettings(PADMIN, { capacity: 150 }))).toEqual({ max_nodes: 1, capacity: 150, spare_per_region: 1 });
     expect((await nodeRow(n.id)).capacity).toBe(150);
   });
 
@@ -203,14 +194,7 @@ describe("nodes", () => {
     await report(h, n.id, { [s]: 12 });
     h.clock.now += 7200;
     await report(h, n.id, { [s]: 12 });
-    const res = await req(deps, "GET", "/api/admin/nodes", undefined, ADMIN);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      settings: unknown;
-      nodes: { id: string; state: string; shows: unknown[]; slots: unknown; health: { last_report_age_s: number }; hours_month: number; cost_month_usd: number }[];
-      nodes_counted: number;
-      alerts: unknown[];
-    };
+    const body = await value(ops(deps).listNodes(PADMIN));
     expect(body.settings).toEqual({ max_nodes: 10, capacity: 100, spare_per_region: 1 });
     expect(body.nodes_counted).toBe(1);
     const row = body.nodes.find((x) => x.id === n.id)!;
@@ -220,22 +204,22 @@ describe("nodes", () => {
     expect(row.health.last_report_age_s).toBe(0);
     expect(row.hours_month).toBeCloseTo(2, 5);
     expect(row.cost_month_usd).toBeCloseTo(2 * Number(env.NODE_HOURLY_USD), 5);
-    expect((await req(deps, "GET", "/api/admin/nodes", undefined, bearer(n.secret))).status).toBe(401);
+    expect(Object.keys(row).sort()).toEqual(
+      ["cost_month_usd", "flag", "health", "hours_month", "id", "instance_id", "keep_on", "name", "public_ip", "region", "shows", "slots", "state", "state_since", "unplaced_sessions"],
+    );
   });
 
   it("admin_show_start_places_at_once", async () => {
     const h = harness();
     const deps = capDeps(h);
     const s = await seedShow(deps);
-    let res = await req(deps, "POST", `/api/admin/shows/${s.show}/start`, undefined, ADMIN);
-    expect(res.status).toBe(202);
-    expect(await res.json()).toMatchObject({ status: "starting" });
+    let v = await value(ops(deps).startShow(s.admin, s.ps, s.crewList));
+    expect(v.live.state).toBe("starting");
     const node = (await livePlacement(s.show))!;
     expect(node.reserved).toBe(1 + 5); // one crew member + default guest slots
     await boot(h, node.node_id);
-    res = await req(deps, "POST", `/api/admin/shows/${s.show}/start`, undefined, ADMIN);
-    expect(await res.json()).toEqual({ status: "ready", node: nodeUrl(node.node_id) });
-    expect((await req(deps, "POST", `/api/admin/shows/s_nosuchshow000000/start`, undefined, ADMIN)).status).toBe(404);
+    v = await value(ops(deps).startShow(s.admin, s.ps, s.crewList));
+    expect(v.live).toEqual({ state: "ready", sessions: 0 });
   });
 
   it("guest_join_through_capacity_placer", async () => {

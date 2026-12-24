@@ -1,13 +1,12 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
-  ADMIN,
   call,
   CONNECT_ISS,
   connectJwks,
-  personId,
-  put,
   createLink,
+  ops,
+  value,
   post,
   ScriptedPlacer,
   seedShow,
@@ -72,8 +71,7 @@ describe("guest join", () => {
     const deps = testDeps();
     const s = await seedShow(deps);
     const link = await createLink(deps, s);
-    const del = await call(deps, `/api/admin/links/${link.id}`, { method: "DELETE", headers: ADMIN });
-    expect(del.status).toBe(200);
+    await value(ops(deps).revokeLink(s.admin, s.ps, s.crewList, link.id));
     expect((await post(deps, "/api/guest", { code: link.code, name: "A" })).status).toBe(404);
   });
 
@@ -81,8 +79,7 @@ describe("guest join", () => {
     const deps = testDeps();
     const s = await seedShow(deps);
     const link = await createLink(deps, s);
-    const del = await call(deps, `/api/admin/shows/${s.show}/members/${s.guest}`, { method: "DELETE", headers: ADMIN });
-    expect(del.status).toBe(200);
+    await value(ops(deps).removeGuest(s.admin, s.ps, s.crewList, s.guest));
     expect((await post(deps, "/api/guest", { code: link.code, name: "A" })).status).toBe(404);
   });
 
@@ -311,24 +308,17 @@ describe("guest rejoin", () => {
     expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status).toBe(404);
   });
 
-  it("rejoin_revoked_link_or_member_gone_or_not_guest_404", async () => {
-    // Link revoked.
+  it("rejoin_revoked_link_or_member_gone_404", async () => {
+    // Link revoked. (A member's kind never changes on the Manage-owned model: crew are platform
+    // people, guests are added and removed as guests.)
     let deps = testDeps();
     let j = await first(deps);
-    expect((await call(deps, `/api/admin/links/${j.link.id}`, { method: "DELETE", headers: ADMIN })).status).toBe(200);
+    await value(ops(deps).revokeLink(j.s.admin, j.s.ps, j.s.crewList, j.link.id));
     expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
-    // Member deleted.
+    // Member removed.
     deps = testDeps();
     j = await first(deps);
-    expect((await call(deps, `/api/admin/shows/${j.s.show}/members/${j.s.guest}`, { method: "DELETE", headers: ADMIN })).status).toBe(200);
-    expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
-    // Member leaves guest_link kind, then comes back: the credential stays dead.
-    deps = testDeps();
-    j = await first(deps);
-    const member = (kind: string, person: string | null) => ({ kind, person, name: "Guest", assigns: [] });
-    expect((await put(deps, `/api/admin/shows/${j.s.show}/members/${j.s.guest}`, member("person", personId()))).status).toBe(200);
-    expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
-    expect((await put(deps, `/api/admin/shows/${j.s.show}/members/${j.s.guest}`, member("guest_link", null))).status).toBe(200);
+    await value(ops(deps).removeGuest(j.s.admin, j.s.ps, j.s.crewList, j.s.guest));
     expect((await post(deps, "/api/guest", { code: j.link.code, rejoin: j.body.rejoin })).status).toBe(404);
   });
 

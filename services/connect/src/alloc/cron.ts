@@ -8,7 +8,7 @@ export async function runCron(db: D1Database, allocator: (region: string) => { t
   const rows = await db
     .prepare(
       `SELECT region FROM nodes WHERE state != 'terminated'
-       UNION SELECT region FROM shows WHERE starts_at IS NOT NULL AND starts_at > ?1 AND starts_at <= ?2
+       UNION SELECT region FROM shows WHERE archived = 0 AND starts_at IS NOT NULL AND starts_at > ?1 AND starts_at <= ?2
        UNION SELECT s.region FROM placements p JOIN shows s ON s.id = p.show_id WHERE p.ended_at IS NULL`,
     )
     .bind(now - CAPACITY.lateStartS, now + CAPACITY.dueHoldS)

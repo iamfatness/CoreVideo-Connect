@@ -34,3 +34,6 @@ export async function codeHash(code: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code)));
   return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+/** A member id: `mb_` + 16 base32 (80 random bits). */
+export const newMemberId = () => "mb_" + base32(random(10));

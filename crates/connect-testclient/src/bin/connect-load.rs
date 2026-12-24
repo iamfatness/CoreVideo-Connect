@@ -4,14 +4,20 @@
 //! ```text
 //! connect-load run   --node <ws-url> --test-key            [step options]   local node (trusts the test key)
 //! connect-load run   --worker <url> --codes <codes.json>   [step options]   production: guest links
-//! connect-load setup --worker <url> --shows <K> --out <codes.json> [--org o_...] [--expires-days 2]
-//! connect-load teardown --worker <url> --codes <codes.json>
+//! connect-load setup --harness <url> --shows <K> --out <codes.json> [--org o_...] [--expires-days 2]
+//! connect-load teardown --harness <url> --codes <codes.json> [--org o_...]
 //!
 //! step options: --step 20  --max 1000  --settle-s 10  --window-s 120
 //! ```
 //!
 //! Secrets come from the environment only: `CONNECT_LOAD_NODE_SECRET` (the node secret, for the
-//! node's `GET /internal/stats`) and `CONNECT_ADMIN_KEY` (setup and teardown).
+//! node's `GET /internal/stats`).
+//!
+//! `setup` and `teardown` create and revoke the load shows through the dev harness
+//! (`tests/dev-harness`: loopback HTTP to a local Connect Worker's ConnectAdmin entrypoint, as an
+//! owner of `--org`). Connect has no admin HTTP API: against production, the load shows are
+//! created in Manage (Connect settings on each show), which reaches Connect over its service
+//! binding, and their guest links go into the codes file by hand.
 //!
 //! `run` joins clients in steps (one in ten latches the talk channel and sends Opus every 10 ms),
 //! lets each step settle, then compares the node's tick and overrun counters over the window. It
@@ -87,41 +93,51 @@ fn http() -> Result<reqwest::Client> {
         .build()?)
 }
 
-async fn admin(
+/// One ConnectAdmin call through the dev harness (`POST {harness}/rpc/{method} {caller, args}`),
+/// as an owner of `org`. Returns the RpcResult value.
+async fn rpc(
     http: &reqwest::Client,
-    key: &str,
-    method: reqwest::Method,
-    url: Url,
-    body: Option<serde_json::Value>,
+    harness: &Url,
+    org: &str,
+    method: &str,
+    args: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let mut req = http.request(method.clone(), url.clone()).bearer_auth(key);
-    if let Some(b) = body {
-        req = req
-            .header("content-type", "application/json")
-            .body(b.to_string());
-    }
-    let res = req
+    let caller = serde_json::json!({
+        "person_id": "p_connectloadadmin", "org_id": org, "org_role": "owner",
+        "platform_roles": [], "acting": false,
+    });
+    let url = harness.join(&format!("rpc/{method}"))?;
+    let res = http
+        .post(url.clone())
+        .header("content-type", "application/json")
+        .body(serde_json::json!({ "caller": caller, "args": args }).to_string())
         .send()
         .await
-        .with_context(|| format!("{method} {url}"))?;
+        .with_context(|| format!("POST {url}"))?;
     let status = res.status();
     let text = res.text().await.unwrap_or_default();
-    if !status.is_success() {
-        bail!("{method} {} answered {status}: {text}", url.path());
+    let body: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("{method} answered {status}: {text}"))?;
+    if body["ok"] != serde_json::Value::Bool(true) {
+        bail!("{method}: {} {}", body["status"], body["error"]);
     }
-    Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+    Ok(body["value"].clone())
+}
+
+/// The platform show the harness names for load show `show` (Manage passes the real one).
+fn platform_show(show: &str, org: &str, name: &str, i: usize) -> serde_json::Value {
+    serde_json::json!({ "id": show, "org_id": org, "name": name, "slug": format!("connect-load-{i}"), "archived": false })
 }
 
 /// Creates `shows` load shows (one channel, 100 guest-link members each, no guest slots) and one
-/// guest link per member, and writes the codes.
+/// guest link per member through the dev harness, and writes the codes.
 async fn setup(mut a: Args) -> Result<()> {
-    let worker = a.url("--worker")?.context("--worker")?;
+    let harness = a.url("--harness")?.context("--harness")?;
     let shows = a.num("--shows", 2)? as usize;
     let out = a.opt("--out")?.context("--out")?;
     let org = a.opt("--org")?.unwrap_or_else(|| LOAD_ORG.into());
     let days = a.num("--expires-days", 2)?;
     a.done()?;
-    let key = env_secret("CONNECT_ADMIN_KEY")?;
     let http = http()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -130,48 +146,69 @@ async fn setup(mut a: Args) -> Result<()> {
     for i in 0..shows {
         let cfg = load_show(i);
         let show = &cfg.show;
-        let base = worker.join(&format!("api/admin/shows/{show}"))?;
-        admin(
+        let ps = platform_show(show, &org, &cfg.name, i);
+        let settings = serde_json::json!({
+            "region": "us-east-1", "guest_slots": 0, "starts_at": null, "ends_at": null, "ifb_duck_db": -12,
+        });
+        rpc(
             &http,
-            &key,
-            reqwest::Method::PUT,
-            base.clone(),
-            Some(serde_json::json!({ "org": org, "name": cfg.name, "guest_slots": 0 })),
+            &harness,
+            &org,
+            "enableShow",
+            serde_json::json!([ps, [], settings]),
         )
         .await?;
-        admin(
+        rpc(
             &http,
-            &key,
-            reqwest::Method::PUT,
-            worker.join(&format!("api/admin/shows/{show}/channels"))?,
-            Some(serde_json::to_value(&cfg.channels)?),
+            &harness,
+            &org,
+            "putChannels",
+            serde_json::json!([ps, [], cfg.channels]),
         )
         .await?;
         for m in &cfg.members {
-            admin(
+            let view = rpc(
                 &http,
-                &key,
-                reqwest::Method::PUT,
-                worker.join(&format!("api/admin/shows/{show}/members/{}", m.id))?,
-                Some(serde_json::json!({
-                    "kind": "guest_link", "person": null, "name": m.name, "assigns": m.assigns,
-                })),
+                &harness,
+                &org,
+                "addGuest",
+                serde_json::json!([ps, [], { "name": m.name, "role": null }]),
             )
             .await?;
-            let link = admin(
+            let member = view["members"]
+                .as_array()
+                .and_then(|l| {
+                    l.iter()
+                        .find(|x| x["name"] == m.name.as_str() && x["kind"] == "guest_link")
+                })
+                .and_then(|x| x["member"].as_str())
+                .context("added guest not in the answer")?
+                .to_string();
+            let settings = serde_json::json!({
+                "member": member, "role": null, "tally_pin": null,
+                "overrides": { "assigns": m.assigns, "feeds": [], "ifbs": [], "controller": null, "all_talk": null },
+            });
+            rpc(
                 &http,
-                &key,
-                reqwest::Method::POST,
-                worker.join(&format!("api/admin/shows/{show}/links"))?,
-                Some(serde_json::json!({
-                    "member": m.id, "expires_at": now + days * 86_400, "max_uses": 1000,
-                })),
+                &harness,
+                &org,
+                "putMember",
+                serde_json::json!([ps, [], settings]),
             )
             .await?;
+            let link = rpc(
+                &http,
+                &harness,
+                &org,
+                "createLink",
+                serde_json::json!([ps, [], { "member": member, "expires_at": now + days * 86_400, "max_uses": 1000 }]),
+            )
+            .await?;
+            let url = Url::parse(link["url"].as_str().context("link has no url")?)?;
             codes.push(GuestCode {
                 show: show.clone(),
-                member: m.id.clone(),
-                code: link["code"].as_str().context("link has no code")?.into(),
+                member,
+                code: url.fragment().context("link url has no code")?.into(),
                 link: link["id"].as_str().context("link has no id")?.into(),
             });
         }
@@ -190,20 +227,26 @@ fn read_codes(path: &str) -> Result<Vec<GuestCode>> {
     serde_json::from_str(&text).with_context(|| format!("{path}: not a codes file"))
 }
 
-/// Revokes every link in the codes file.
+/// Revokes every link in the codes file through the dev harness.
 async fn teardown(mut a: Args) -> Result<()> {
-    let worker = a.url("--worker")?.context("--worker")?;
+    let harness = a.url("--harness")?.context("--harness")?;
     let path = a.opt("--codes")?.context("--codes")?;
+    let org = a.opt("--org")?.unwrap_or_else(|| LOAD_ORG.into());
     a.done()?;
-    let key = env_secret("CONNECT_ADMIN_KEY")?;
     let http = http()?;
     for c in read_codes(&path)? {
-        admin(
+        let i: usize = c
+            .show
+            .trim_start_matches("s_connectload")
+            .parse()
+            .unwrap_or(0);
+        let ps = platform_show(&c.show, &org, &format!("Load test {i}"), i);
+        rpc(
             &http,
-            &key,
-            reqwest::Method::DELETE,
-            worker.join(&format!("api/admin/links/{}", c.link))?,
-            None,
+            &harness,
+            &org,
+            "revokeLink",
+            serde_json::json!([ps, [], c.link]),
         )
         .await?;
     }

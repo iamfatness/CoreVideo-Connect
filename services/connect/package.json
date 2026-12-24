@@ -6,9 +6,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "types": "wrangler types --strict-vars=false",
-    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p test && tsc --noEmit -p scripts",
-    "test": "vitest run",
-    "admin": "node scripts/admin.ts"
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p test",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.13.0",

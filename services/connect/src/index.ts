@@ -8,32 +8,23 @@
 //   POST   /internal/nodes/:id/report                 that node's secret
 //   GET    /internal/shows/:id/config | /version      a node secret, only for shows placed on that node
 //                                                     (NODE_SECRET only while STATIC_NODE_URL is set)
-//   GET    /api/admin/nodes                           ADMIN_KEY: fleet, slots, health, hours, cost
-//   POST   /api/admin/nodes/:id/start|stop|keep_on|keep_off|forget   ADMIN_KEY (stop: 409 while it has
-//                                                     sessions; forget: only a never-reported or stopped/gone node)
-//   PUT    /api/admin/settings                        ADMIN_KEY {max_nodes, capacity, spare_per_region}
-//   POST   /api/admin/shows/:id/start                 ADMIN_KEY: place the show now
-//   PUT    /api/admin/shows/:id                       ADMIN_KEY (phase 0 bootstrap)
-//   PUT    /api/admin/shows/:id/channels              ADMIN_KEY
-//   PUT    /api/admin/shows/:id/members/:mid          ADMIN_KEY
-//   DELETE /api/admin/shows/:id/members/:mid          ADMIN_KEY
-//   POST   /api/admin/shows/:id/links                 ADMIN_KEY
-//   DELETE /api/admin/links/:id                       ADMIN_KEY
+// There is no admin route: Manage administers Connect through the ConnectAdmin entrypoint
+// (src/rpc.ts) over a service binding, and the phase 0 ADMIN_KEY and /api/admin/* are gone. Any
+// other path answers 404 (JSON) here; the web client's assets are served before this Worker runs.
 // The signing key is loaded before any route runs: an unusable key, or the committed test key
 // without ALLOW_TEST_KEY = "1", answers 500 on every route (logged), so a misconfigured Worker is
 // loud and never signs.
 
-import { createLink, deleteLink, putChannels, putMember, putShow, removeMember } from "./admin";
 import { allocatorFor, type AllocatorApi } from "./alloc/allocator";
 import { runCron } from "./alloc/cron";
 import { bootstrapNode, NodeKeyError, nodeReport, requireShowReader } from "./alloc/nodes";
 import { CapacityPlacer } from "./alloc/placer";
-import { listNodes, nodeAction, putSettings, startShow } from "./alloc/servers";
 import { guestJoin } from "./guest";
-import { fail, HttpError, json, requireSecret } from "./http";
+import { fail, HttpError, json } from "./http";
 import { showConfig, showConfigVersion } from "./internal";
 import { connectJwksResponse, PlatformJwksCache } from "./jwks";
 import { signedInJoin } from "./join";
+import { purgeGoneMembers } from "./showAdmin";
 import { PlacerConfigError, StaticPlacer, type Placer } from "./placer";
 import type { Jwks } from "./platform-verify";
 import { loadSigningKey, SigningKeyError, type SigningKey } from "./sign";
@@ -140,39 +131,6 @@ async function route(req: Request, c: Ctx): Promise<Response> {
     if (m !== "GET") return methodNotAllowed("GET");
     return g[2] === "config" ? showConfig(g[1]!, c) : showConfigVersion(g[1]!, c);
   }
-  if (path.startsWith("/api/admin/")) {
-    // Authenticate before looking at anything else in the request.
-    await requireSecret(req, c.env.ADMIN_KEY, "ADMIN_KEY");
-    if ((g = /^\/api\/admin\/shows\/([^/]+)$/.exec(path))) {
-      return m === "PUT" ? putShow(req, g[1]!, c) : methodNotAllowed("PUT");
-    }
-    if ((g = /^\/api\/admin\/shows\/([^/]+)\/channels$/.exec(path))) {
-      return m === "PUT" ? putChannels(req, g[1]!, c) : methodNotAllowed("PUT");
-    }
-    if ((g = /^\/api\/admin\/shows\/([^/]+)\/members\/([^/]+)$/.exec(path))) {
-      if (m === "PUT") return putMember(req, g[1]!, g[2]!, c);
-      if (m === "DELETE") return removeMember(g[1]!, g[2]!, c);
-      return methodNotAllowed("PUT, DELETE");
-    }
-    if ((g = /^\/api\/admin\/shows\/([^/]+)\/links$/.exec(path))) {
-      return m === "POST" ? createLink(req, g[1]!, c) : methodNotAllowed("POST");
-    }
-    if ((g = /^\/api\/admin\/links\/([^/]+)$/.exec(path))) {
-      return m === "DELETE" ? deleteLink(g[1]!, c) : methodNotAllowed("DELETE");
-    }
-    if (path === "/api/admin/nodes") {
-      return m === "GET" ? listNodes(c) : methodNotAllowed("GET");
-    }
-    if ((g = /^\/api\/admin\/nodes\/([^/]+)\/(start|stop|keep_on|keep_off|forget)$/.exec(path))) {
-      return m === "POST" ? nodeAction(g[1]!, g[2]!, c) : methodNotAllowed("POST");
-    }
-    if (path === "/api/admin/settings") {
-      return m === "PUT" ? putSettings(req, c) : methodNotAllowed("PUT");
-    }
-    if ((g = /^\/api\/admin\/shows\/([^/]+)\/start$/.exec(path))) {
-      return m === "POST" ? startShow(g[1]!, c) : methodNotAllowed("POST");
-    }
-  }
   return fail(404, "not_found");
 }
 
@@ -199,6 +157,7 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
 }
 
 export { Allocator } from "./alloc/allocator";
+export { ConnectAdmin } from "./rpc";
 
 export default {
   fetch(req, env) {
@@ -206,9 +165,15 @@ export default {
   },
   // Every minute: each active region's allocator ticks (scheduled starts, show ends, idle
   // drain-then-stop, spares, health, DNS). Not in static mode, where no allocator runs.
+  // Also every minute (static mode too): crew members who left while their show was live are purged
+  // once its placement has ended.
   scheduled(_controller, env, ctx) {
-    if (env.STATIC_NODE_URL) return;
     // The time the tick runs, not the time it was scheduled for (a late tick must not act on the past).
-    ctx.waitUntil(runCron(env.DB, allocatorFor(env), Math.floor(Date.now() / 1000)));
+    const now = Math.floor(Date.now() / 1000);
+    ctx.waitUntil(
+      purgeGoneMembers(env.DB, now).catch((e: unknown) => console.error(JSON.stringify({ msg: "gone member purge failed", error: e instanceof Error ? e.message : String(e) }))),
+    );
+    if (env.STATIC_NODE_URL) return;
+    ctx.waitUntil(runCron(env.DB, allocatorFor(env), now));
   },
 } satisfies ExportedHandler<Env>;
