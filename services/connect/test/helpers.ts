@@ -5,7 +5,8 @@ import { adminOps } from "../src/showAdmin";
 import { loadSigningKey } from "../src/sign";
 import { StaticPlacer, type Placement, type Placer } from "../src/placer";
 import type { Jwks } from "../src/platform-verify";
-import type { SsoAccess, SsoGrantArgs, SsoGranted, SsoRedeemArgs, SsoResult } from "../src/ssoApi";
+import type { SsoAccess, SsoGrantArgs, SsoGranted, SsoOrgToken, SsoRedeemArgs, SsoResult } from "../src/ssoApi";
+import { createWebSession } from "../src/web/session";
 import type { PlatformSso } from "../src/web/platform";
 
 export const ORIGIN = "https://connect.test";
@@ -267,3 +268,45 @@ export async function connectJwks(deps: Deps) {
 }
 
 export const CONNECT_ISS = "https://connect.corevideo.io";
+
+// ---- Connect web sessions (signed-in joins plan Tasks 3-4) ----
+
+/** A platform person token as Manage's SSO hands it (product `connect`). */
+export async function orgToken(
+  k: PlatformKey,
+  o: { person: string; org: string; now: number; shows?: string[] | "*"; product?: string[]; org_name?: string },
+): Promise<SsoOrgToken> {
+  const token = await personToken(k, { person: o.person, org: o.org, shows: o.shows ?? "*", now: o.now, product: o.product ?? ["connect"] });
+  return { org_id: o.org, org_name: o.org_name ?? `Org ${o.org.slice(2, 6)}`, token, exp: o.now + 3600 };
+}
+
+/** A Connect web session for `person` holding `orgs` (created as the callback does); returns its Cookie header and grant. */
+export async function webSession(deps: TestDeps, person: string, orgs: SsoOrgToken[], name = "Ada Director"): Promise<{ cookie: string; grant: string }> {
+  const grant = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = deps.clock.now;
+  const { cookie } = await createWebSession(env.DB, { person: { id: person, name }, orgs, grant, grant_expires_at: now + 7 * 24 * 3600 }, now);
+  return { cookie: cookie.split(";")[0]!, grant };
+}
+
+/** Another show of `s.org` with `s.person` in its crew (and nobody else), with the given name and schedule. */
+export async function addShow(
+  deps: Deps,
+  s: Pick<Seeded, "org" | "person" | "admin">,
+  over: { name?: string; starts_at?: number | null; ends_at?: number | null; crew?: CrewMember[] } = {},
+): Promise<string> {
+  const id = showId();
+  const crew = over.crew ?? [{ person_id: s.person, name: "Director", crew_role: null }];
+  await value(ops(deps).enableShow(s.admin, platformShow(id, s.org, { name: over.name ?? "Booth show" }), crew, { ...SETTINGS, starts_at: over.starts_at ?? null, ends_at: over.ends_at ?? null }));
+  return id;
+}
+
+/** A live placement of `show` on a fresh running node (D1 only; the static placer still answers joins). */
+export async function placeLive(show: string): Promise<void> {
+  const node = rand(B32, 16);
+  await env.DB.prepare(
+    "INSERT INTO nodes (id, region, name, state, capacity, state_since, created_at, public_ip) VALUES (?1, 'us-east-1', ?1, 'running', 100, 0, 0, '192.0.2.1')",
+  )
+    .bind(node)
+    .run();
+  await env.DB.prepare("INSERT INTO placements (show_id, node_id, reserved, placed_at) VALUES (?1, ?2, 5, 0)").bind(show, node).run();
+}

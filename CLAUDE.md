@@ -310,7 +310,24 @@ and its member is still that guest_link member; anything else is 404 like a bad 
   Worker did not raise is logged by class name only (`KNOWN_MESSAGES` in `src/web/auth.ts`). Every
   failed callback clears `__Host-cc_login`; duplicate or lowercase look-alike cookies are ignored.
   In vitest the binding is `test/stubs/platform.js` (answers set with `testSet`); unit tests use
-  `FakePlatform` (`test/helpers.ts`) Config writes validate the whole new `ShowConfig`
+  `FakePlatform` (`test/helpers.ts`). Your shows and session joins (plan Task 4, `src/web/me.ts`):
+  `GET /api/me` (`JOIN_LIMIT` per IP, key `me:<ip>`) asks Manage (`access`) on every call and saves
+  the tokens (Manage down: cached tokens with >= 60 s left, else 503 `platform_unavailable`;
+  `invalid_grant`: session ended, 401 `signed_out`), verifies each token with the platform JWKS
+  (dropped and logged unless it names this person and the org it is filed under) and lists
+  `myShowRows` (`src/db.ts`: present person member, not archived, org with a token) filtered by each
+  token's `connect` product and `shows`, ordered live (live placement, or started and not ended) by
+  name, scheduled by `starts_at`, the rest by name; `joinable` is owner ruling 1 (live placement, or
+  from `starts_at - 7200` until `ends_at`; unscheduled only when placed; under `STATIC_NODE_URL`
+  nothing is placed, so only scheduled shows open). `POST /api/join` with no `Authorization` header
+  is the session path: no session 401 `signed_out`, Origin = `PUBLIC_ORIGIN` else 403, the show's
+  org token from the cache when every cached token has >= 120 s left (else refreshed as above), one
+  refresh when the session holds no token for that org, then verify (`sub` = session person), the
+  personJoin member checks (403), 409 `not_open` when not joinable (no placement asked), then
+  `personJoin` unchanged; the bearer path is unchanged. `PlatformJwksCache.get(db)` upserts every
+  good fetch into `platform_jwks` and, when the isolate has no usable set and the fetch fails, verifies
+  on the stored set (re-checked; any age). Session end (sign-out, `invalid_grant`) never touches a
+  show, member or placement Config writes validate the whole new `ShowConfig`
   (connect-proto `validate` rules plus Worker-only rules in `src/validate.ts`) and land as one
   version-guarded D1 batch that bumps `shows.version`. Capacity manager (`src/alloc/`, spec 5): one
   `Allocator` Durable Object per region (`alloc:<region>`) serializes every placement and node change; state

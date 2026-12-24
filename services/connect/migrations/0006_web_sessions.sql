@@ -32,3 +32,12 @@ CREATE TABLE web_sessions (
 CREATE INDEX web_sessions_expires ON web_sessions (expires_at);
 CREATE INDEX web_sessions_last_seen ON web_sessions (last_seen_at);
 CREATE INDEX web_sessions_person ON web_sessions (person);
+
+-- The last platform JWKS that fetched and parsed (one row). When Manage is unreachable and an isolate
+-- has no keys cached, signed-in joins verify on this set (any age: keys rotate with overlap, and each
+-- token's own exp still bounds its use). Public keys only: a set with a private member is never stored.
+CREATE TABLE platform_jwks (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  jwks TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
+) STRICT;

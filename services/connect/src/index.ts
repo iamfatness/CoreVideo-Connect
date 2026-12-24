@@ -3,7 +3,9 @@
 //   GET    /.well-known/jwks.json                     public
 //   POST   /api/guest {code, name} | {code, rejoin}  guest code (in the body: request URLs are logged); rate limited per IP;
 //                                                     a 200 to {code, name} also returns a 12 h rejoin credential
-//   POST   /api/join                                  platform person access token; rate limited per IP
+//   POST   /api/join                                  platform person access token, or the web session cookie
+//                                                     (Origin = PUBLIC_ORIGIN); rate limited per IP
+//   GET    /api/me                                    the session's shows (src/web/me.ts); rate limited per IP
 //   POST   /internal/nodes/bootstrap {code}           single-use bootstrap code -> {node_id, secret}; rate limited per IP
 //   POST   /internal/nodes/:id/report                 that node's secret
 //   GET    /internal/shows/:id/config | /version      a node secret, only for shows placed on that node
@@ -36,6 +38,7 @@ import { TallyConfigError, tallyRelay } from "./tally";
 import type { Jwks } from "./platform-verify";
 import { loadSigningKey, SigningKeyError, type SigningKey } from "./sign";
 import { AUTH_HEADERS, callback, signIn, signOut } from "./web/auth";
+import { me } from "./web/me";
 import { platformFromEnv, type PlatformSso } from "./web/platform";
 import { sweepWebAuth } from "./web/session";
 
@@ -110,7 +113,7 @@ export function defaultDeps(env: Env, ctx?: ExecutionContext): Deps {
   const placer = env.STATIC_NODE_URL ? new StaticPlacer(env.STATIC_NODE_URL) : new CapacityPlacer(env.DB, allocator, now);
   return {
     placer,
-    platformJwks: () => c.get(),
+    platformJwks: () => c.get(env.DB),
     now,
     allocator,
     limit: limiterFrom(env), tallyDevFetch: (r) => fetch(r),
@@ -156,6 +159,10 @@ async function route(req: Request, c: Ctx): Promise<Response> {
   if (path === "/auth/signout") {
     if (m !== "POST") return methodNotAllowed("POST");
     return (await rateLimited(req, c, "auth")) ?? signOut(req, c);
+  }
+  if (path === "/api/me") {
+    if (m !== "GET") return methodNotAllowed("GET");
+    return (await rateLimited(req, c, "me")) ?? me(req, c);
   }
   if (path === "/internal/nodes/bootstrap") {
     if (m !== "POST") return methodNotAllowed("POST");
