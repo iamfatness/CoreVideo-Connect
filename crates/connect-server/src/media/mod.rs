@@ -25,7 +25,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use connect_mixer::{FRAME, MixError, Mixer};
+use connect_mixer::{FRAME, MixError, Mixer, Origin, Stream};
 use connect_proto::{
     CallId, CallState, ChannelId, ErrorCode, KeyAction, MemberId, ServerMsg, SessionId, ShowConfig,
     ShowId,
@@ -285,6 +285,8 @@ pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHand
         talking_dirty: false,
         talking_sent: None,
         dropped: Vec::new(),
+        shared: HashMap::new(),
+        spare: Vec::new(),
     };
     let thread = std::thread::Builder::new()
         .name(format!("media-{show}"))
@@ -309,9 +311,12 @@ struct Session {
     next_timeout: Instant,
     jitter: JitterBuffer,
     dec: opus::Decoder,
-    enc: opus::Encoder,
+    /// Its own encoder, for ticks it mixes alone ([`Stream::Own`]).
+    enc: codec::Encoder,
     packet: [u8; codec::MAX_PACKET],
     packet_len: usize,
+    /// The mix its downlink carried at the last tick.
+    stream: Stream,
     rtp_time: u64,
     last_audio: Option<Instant>,
     transmit_since: Option<Instant>,
@@ -342,6 +347,24 @@ struct Show {
     talking_sent: Option<Instant>,
     /// Sessions whose queue overflowed or that must go; removed after the current step.
     dropped: Vec<(SessionId, Option<ServerMsg>)>,
+    /// One encoder per shared mix (spec section 6), by the mixer's id.
+    shared: HashMap<u64, SharedEnc>,
+    /// Encoders of retired shared mixes, reused for new ones.
+    spare: Vec<codec::Encoder>,
+}
+
+/// Retired encoders kept for reuse.
+const SPARE_ENCODERS: usize = 8;
+
+/// The encoder of one shared mix and this tick's packet, sent to every session on it.
+struct SharedEnc {
+    enc: codec::Encoder,
+    packet: [u8; codec::MAX_PACKET],
+    len: usize,
+    /// A session is on it this tick.
+    used: bool,
+    /// A connected session is on it this tick (otherwise nothing is encoded).
+    connected: bool,
 }
 
 /// What `Cmd::Add` carries, unpacked.
@@ -815,6 +838,7 @@ impl Show {
             enc,
             packet: [0; codec::MAX_PACKET],
             packet_len: 0,
+            stream: Stream::Own,
             rtp_time: 0,
             last_audio: None,
             transmit_since: None,
@@ -860,6 +884,98 @@ impl Show {
         tracing::info!(show = %self.show, version = cfg.version, "config applied");
     }
 
+    /// Moves every session to the stream the mixer gave it this tick, keeping each listener's
+    /// Opus stream continuous: a new shared mix's encoder starts as a copy of the encoder of the
+    /// stream it continues ([`Mixer::shared_origin`]), and a session leaving a shared mix continues
+    /// from that mix's encoder. The mixer moves a session onto a shared mix already in use only
+    /// after both were silent for two ticks, so no switch is heard.
+    fn follow_streams(&mut self) {
+        for g in self.shared.values_mut() {
+            g.used = false;
+            g.connected = false;
+        }
+        // New shared mixes first, while every previous encoder is still there to copy.
+        for (id, _, _) in self.mixer.shared() {
+            if self.shared.contains_key(&id) {
+                continue;
+            }
+            let enc = match self.spare.pop() {
+                Some(mut e) => e.reset().map(|()| e),
+                None => codec::encoder(),
+            };
+            let mut enc = match enc {
+                Ok(e) => e,
+                Err(e) => {
+                    // Its sessions mix alone below (the mixer wrote their `out` too).
+                    tracing::warn!(show = %self.show, "shared encoder: {e}");
+                    continue;
+                }
+            };
+            match self.mixer.shared_origin(id) {
+                Some(Origin::Own(sid)) => {
+                    if let Some(&i) = self.index.get(&sid) {
+                        enc.copy_from(&self.sessions[i].enc);
+                    }
+                }
+                Some(Origin::Shared(prev)) => {
+                    if let Some(p) = self.shared.get(&prev) {
+                        enc.copy_from(&p.enc);
+                    }
+                }
+                Some(Origin::New) | None => {}
+            }
+            self.shared.insert(
+                id,
+                SharedEnc {
+                    enc,
+                    packet: [0; codec::MAX_PACKET],
+                    len: 0,
+                    used: false,
+                    connected: false,
+                },
+            );
+        }
+        for s in &mut self.sessions {
+            let mut next = self.mixer.stream(s.id).unwrap_or(Stream::Own);
+            if let Stream::Shared(id) = next
+                && !self.shared.contains_key(&id)
+            {
+                next = Stream::Own;
+            }
+            match next {
+                Stream::Shared(id) => {
+                    if let Some(g) = self.shared.get_mut(&id) {
+                        g.used = true;
+                        g.connected |= s.connected;
+                    }
+                }
+                Stream::Own => {
+                    if let Stream::Shared(prev) = s.stream
+                        && let Some(p) = self.shared.get(&prev)
+                    {
+                        s.enc.copy_from(&p.enc);
+                    }
+                }
+            }
+            s.stream = next;
+        }
+        if self.shared.values().any(|g| !g.used) {
+            let retired: Vec<u64> = self
+                .shared
+                .iter()
+                .filter(|(_, g)| !g.used)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in retired {
+                if let Some(g) = self.shared.remove(&id)
+                    && self.spare.len() < SPARE_ENCODERS
+                {
+                    self.spare.push(g.enc);
+                }
+            }
+        }
+    }
+
     fn tick(&mut self, now: Instant) {
         if test_hooks::take_panic(&self.show) {
             panic!("test hook: media thread panic for show {}", self.show);
@@ -896,21 +1012,44 @@ impl Show {
         self.mixer.mix(&self.inputs, &self.feeds, &mut self.out);
         t = stats.add_phase(Phase::Mix, t);
 
-        // 3. Encode, in parallel when it pays.
+        // 3. Encode: once per shared mix and once per session that mixes alone; in parallel when
+        // it pays.
+        self.follow_streams();
         let out = &self.out;
-        let encode = |s: &mut Session| {
-            s.packet_len = match (s.connected, out.get(&s.id)) {
-                (true, Some(pcm)) => codec::encode(&mut s.enc, pcm, &mut s.packet),
+        let mixer = &self.mixer;
+        let own = |s: &mut Session| {
+            s.packet_len = match (s.connected, s.stream, out.get(&s.id)) {
+                (true, Stream::Own, Some(pcm)) => codec::encode(&mut s.enc, pcm, &mut s.packet),
                 _ => 0,
             };
         };
-        if self.sessions.len() >= PAR_MIN {
-            encode_pool().install(|| self.sessions.par_iter_mut().for_each(encode));
+        let shared = |(id, g): (&u64, &mut SharedEnc)| {
+            g.len = match (g.connected, mixer.shared_mix(*id)) {
+                (true, Some(pcm)) => codec::encode(&mut g.enc, pcm, &mut g.packet),
+                _ => 0,
+            };
+        };
+        let jobs = self.shared.len()
+            + self
+                .sessions
+                .iter()
+                .filter(|s| s.stream == Stream::Own)
+                .count();
+        if jobs >= PAR_MIN {
+            let (sessions, groups) = (&mut self.sessions, &mut self.shared);
+            encode_pool().install(|| {
+                rayon::join(
+                    || sessions.par_iter_mut().for_each(own),
+                    || groups.par_iter_mut().for_each(shared),
+                )
+            });
         } else {
-            self.sessions.iter_mut().for_each(encode);
+            self.sessions.iter_mut().for_each(own);
+            self.shared.iter_mut().for_each(shared);
         }
         stats.encodes.fetch_add(
-            self.sessions.iter().filter(|s| s.packet_len > 0).count() as u64,
+            (self.sessions.iter().filter(|s| s.packet_len > 0).count()
+                + self.shared.values().filter(|g| g.len > 0).count()) as u64,
             Ordering::Relaxed,
         );
         t = stats.add_phase(Phase::Encode, t);
@@ -918,7 +1057,14 @@ impl Show {
         // 4. Send.
         for i in 0..self.sessions.len() {
             let s = &mut self.sessions[i];
-            if s.packet_len == 0 {
+            let payload: &[u8] = match s.stream {
+                Stream::Own => &s.packet[..s.packet_len],
+                Stream::Shared(id) => match self.shared.get(&id) {
+                    Some(g) if s.connected => &g.packet[..g.len],
+                    _ => &[],
+                },
+            };
+            if payload.is_empty() {
                 continue;
             }
             let Some(mid) = s.mid else { continue };
@@ -933,7 +1079,7 @@ impl Show {
                 continue;
             };
             let t = MediaTime::new(s.rtp_time, Frequency::FORTY_EIGHT_KHZ);
-            if let Err(e) = w.write(pt, now, t, &s.packet[..s.packet_len]) {
+            if let Err(e) = w.write(pt, now, t, payload) {
                 tracing::debug!(session = s.id, "write: {e}");
             }
             s.rtp_time += FRAME as u64;

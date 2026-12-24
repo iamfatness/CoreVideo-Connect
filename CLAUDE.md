@@ -50,6 +50,14 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   nobody talks, cleared when the call ends or talk on that channel is revoked), -1 dBFS limiter.
   `mix(voice, feeds, out)`
   takes the mic and feed-track frames separately. Every route comes only from the show config.
+  Listeners whose mix is identical this tick (same listen set, gains and pans, same feed listens,
+  levels and pans; no own voice or feed, no call, no IFB keyed to their member, no duck) share one mix
+  and limiter (`Stream::Shared(id)`, `Mixer::shared_mix`, `shared_origin`; spec 6), so the node
+  encodes once per distinct mix. A session joins a shared mix already in use only after its own
+  output and the mix were both under -50 dBFS for two ticks (else it stays on its own mix: a stream
+  switch clicks); a new shared mix continues one stream's encoder. `tests/shared.rs` proves sharing
+  changes no sample and no reply target (while limiting, only the limiter gain) and the switch rule;
+  `tests/isolation.rs` also counts listeners that heard through a shared mix.
   `tests/isolation.rs` is the zero-tolerance gate (10,000 random shows with channels, calls, up to 4
   feeds and 3 IFBs, all-talk keys, mic kills, call signals and multi-talker ticks: nobody hears a
   channel, call, IFB or feed they are not assigned to, at the expected gain including the settled
@@ -71,7 +79,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   connected session that accepted a datagram from it within the last 10 s (`ADDR_HOLD`). One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
   carries `a=ptime:10`), jitter buffers (`media/jitter.rs`: 0-extra floor, +1 frame per underrun, -1
   after 0.5 s, cap 3), Opus decoders/encoders and the `Mixer`, and ticks every 10 ms on absolute
-  deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads); encodes run on a rayon pool.
+  deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads); encodes (one per shared mix, one
+  per session that mixes alone; libopus via `opusic-sys`, state copied on stream moves so a
+  listener's Opus stream stays continuous, `media/codec.rs`) run on a rayon pool.
   Commands go in on a crossbeam channel; everything a client is told comes back on its own bounded
   tokio mpsc, in order. Padding-only RTP is dropped before decode. Sessions are removed (keys and
   calls released) when the WebSocket closes, the client stops reading (a write stalls 15 s, or its

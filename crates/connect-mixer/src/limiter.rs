@@ -25,6 +25,7 @@ impl Release {
 }
 
 /// Linked stereo gain, carried from tick to tick.
+#[derive(Clone, Copy)]
 pub(crate) struct Limiter {
     gain: f32,
 }

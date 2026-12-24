@@ -16,6 +16,7 @@ use connect_proto::{
 use crate::feeds::{FEEDS, FeedMask, feed_bit};
 use crate::ifb::{IfbMask, ifb_bit};
 use crate::limiter::Limiter;
+use crate::mix::Stream;
 
 /// One bit per channel id: bit `id - 1`.
 pub(crate) type Mask = u128;
@@ -324,6 +325,12 @@ pub(crate) struct Session {
     /// Who the reply key answers (updated by `Mixer::mix`).
     pub reply: Option<Reply>,
     pub limiter: Limiter,
+    /// The mix its downlink carried at the last tick.
+    pub stream: Stream,
+    /// It has been through at least one mix (its downlink has a stream).
+    pub mixed: bool,
+    /// Consecutive ticks its output was under -50 dBFS.
+    pub quiet: u8,
 }
 
 impl Session {
@@ -349,6 +356,9 @@ impl Session {
             killed: false,
             reply: None,
             limiter: Limiter::new(),
+            stream: Stream::Own,
+            mixed: false,
+            quiet: 0,
         };
         s.start_listening(t, t.listen);
         s.start_feed_listening(t, t.feeds);

@@ -24,6 +24,9 @@ cpu-time = "1.0.0"
 crossbeam-channel = "0.5.15"
 futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }
 opus.workspace = true
+# libopus directly for the downlink encoder, whose state is copied (media/codec.rs); the same
+# crate and build the `opus` crate uses.
+opusic-sys = "0.7.3"
 rayon = "1.12.0"
 reqwest.workspace = true
 serde.workspace = true

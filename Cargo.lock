@@ -522,6 +522,7 @@ dependencies = [
  "futures-util",
  "libc",
  "opus",
+ "opusic-sys",
  "p256",
  "rayon",
  "reqwest",

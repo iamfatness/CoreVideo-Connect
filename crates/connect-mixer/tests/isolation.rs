@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
-use connect_mixer::{FRAME, MixError, Mixer};
+use connect_mixer::{FRAME, MixError, Mixer, Stream};
 use connect_proto::{
     Assign, CallId, ChannelId, FeedAssign, FeedId, IfbId, KeyAction, MemberConfig, Reply,
     SessionId, ShowConfig,
@@ -64,6 +64,10 @@ static COVER_REPLY_LISTEN_ONLY: AtomicUsize = AtomicUsize::new(0);
 static COVER_REPLY_PERSISTED: AtomicUsize = AtomicUsize::new(0);
 static COVER_REPLY_CALL_ENDED: AtomicUsize = AtomicUsize::new(0);
 static COVER_REPLY_TALK_REVOKED: AtomicUsize = AtomicUsize::new(0);
+// Cases in which a listener heard a talker, or a feed, through a shared mix (one encoder for every
+// listener with the same mix): the isolation property covers the shared path, not only own mixes.
+static COVER_SHARED_VOICE: AtomicUsize = AtomicUsize::new(0);
+static COVER_SHARED_FEED: AtomicUsize = AtomicUsize::new(0);
 
 // ---------------------------------------------------------------- scenario generation
 
@@ -1711,6 +1715,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
 
     // The isolation property: each talker alone, every listener.
     let mut out = HashMap::new();
+    let (mut shared_voice, mut shared_feed) = (false, false);
     let none: HashMap<SessionId, [f32; FRAME]> = HashMap::new();
     for &t in live.iter().chain(std::iter::once(&UNKNOWN_SESSION)) {
         let inputs = HashMap::from([(t, [0.25f32; FRAME])]);
@@ -1725,6 +1730,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
         prop_assert_eq!(&keys, &live, "output sessions");
         for &l in &live {
             let heard = out[&l].iter().any(|s| s.abs() > 1e-6);
+            shared_voice |= heard && matches!(mixer.stream(l), Some(Stream::Shared(_)));
             prop_assert_eq!(
                 heard,
                 reference_hears(&state, l, t),
@@ -1768,6 +1774,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
         mixer.mix(&none, &feeds, &mut out);
         for &l in &live {
             let got = peak(&out[&l]);
+            shared_feed |= got > 1e-6 && matches!(mixer.stream(l), Some(Stream::Shared(_)));
             match reference_hears_feed(&state, l, p) {
                 Some(gain) => prop_assert!(
                     (got - 0.25 * gain).abs() <= 1e-4 && got > 1e-6,
@@ -1785,6 +1792,14 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                     got
                 ),
             }
+        }
+    }
+    for (hit, counter) in [
+        (shared_voice, &COVER_SHARED_VOICE),
+        (shared_feed, &COVER_SHARED_FEED),
+    ] {
+        if hit {
+            counter.fetch_add(1, Ordering::Relaxed);
         }
     }
     Ok(())
@@ -1855,6 +1870,11 @@ fn nobody_hears_what_they_are_not_assigned() {
         COVER_REPLY_CALL_ENDED.load(Ordering::Relaxed),
         COVER_REPLY_TALK_REVOKED.load(Ordering::Relaxed),
     );
+    println!(
+        "coverage (cases): voice heard through a shared mix {}; feed heard through a shared mix {}",
+        COVER_SHARED_VOICE.load(Ordering::Relaxed),
+        COVER_SHARED_FEED.load(Ordering::Relaxed),
+    );
     // Every new path is exercised, not just compiled.
     for (name, c) in [
         ("feed heard", &COVER_FEED_HEARD),
@@ -1883,6 +1903,8 @@ fn nobody_hears_what_they_are_not_assigned() {
         ("reply persisted", &COVER_REPLY_PERSISTED),
         ("reply call ended", &COVER_REPLY_CALL_ENDED),
         ("reply talk revoked", &COVER_REPLY_TALK_REVOKED),
+        ("voice heard through a shared mix", &COVER_SHARED_VOICE),
+        ("feed heard through a shared mix", &COVER_SHARED_FEED),
     ] {
         assert!(
             c.load(Ordering::Relaxed) >= 50,
