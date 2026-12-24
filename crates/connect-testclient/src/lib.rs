@@ -786,7 +786,10 @@ fn hires_process() {
 #[cfg(not(windows))]
 fn hires_process() {}
 
-/// Windows: time-critical priority for the calling (talker) thread.
+/// Real-time scheduling for the calling (talker) thread, as the node's media thread gets it
+/// (`connect-server` `media::clock`): Windows time-critical priority; macOS the Mach
+/// time-constraint policy (an ordinary macOS thread's 10 ms sleep wakes tens of ms late, so the
+/// talker would send its frames in bursts); elsewhere the default scheduler.
 #[cfg(windows)]
 fn realtime_thread() {
     use windows_sys::Win32::System::Threading::{
@@ -797,7 +800,37 @@ fn realtime_thread() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn realtime_thread() {
+    use mach2::thread_policy::{
+        THREAD_TIME_CONSTRAINT_POLICY, THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        thread_time_constraint_policy,
+    };
+    let mut tb = mach2::mach_time::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: writes the timebase into `tb`, which outlives the call.
+    let r = unsafe { mach2::mach_time::mach_timebase_info(&mut tb) };
+    assert!(r == 0 && tb.numer != 0, "mach_timebase_info: {r}");
+    // Nanoseconds to Mach absolute time units: 10 ms period, at most 3 ms of CPU in it.
+    let abs = |ns: u64| (ns * u64::from(tb.denom) / u64::from(tb.numer)) as u32;
+    let mut policy = thread_time_constraint_policy {
+        period: abs(10_000_000),
+        computation: abs(3_000_000),
+        constraint: abs(10_000_000),
+        preemptible: 1,
+    };
+    // SAFETY: the calling thread's own port (`pthread_mach_thread_np` adds no reference) and a
+    // policy struct of the size the flavor's count names, alive for the call.
+    let r = unsafe {
+        mach2::thread_policy::thread_policy_set(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            THREAD_TIME_CONSTRAINT_POLICY,
+            (&raw mut policy).cast(),
+            THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        )
+    };
+    assert_eq!(r, 0, "time-constraint policy for the talker thread");
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn realtime_thread() {}
 
 /// Sleeps until an absolute deadline, spinning the last `spin_us`.
