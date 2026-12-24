@@ -45,6 +45,8 @@ type FakeInstance = {
   ip: string | null;
   nodeId: string;
   userData: string;
+  /** When set, every start comes back on this address (an elastic IP); otherwise a new one. */
+  elasticIp?: string;
   /** Clock second at which a pending instance is running. */
   readyAt: number;
 };
@@ -76,7 +78,7 @@ export class FakeCloud implements Cloud {
   private settle(i: FakeInstance): void {
     if (i.state === "pending" && this.clock.now >= i.readyAt) {
       i.state = "running";
-      i.ip = this.nextIp();
+      i.ip = i.elasticIp ?? this.nextIp();
     }
     if (i.state === "stopping") i.state = "stopped";
   }

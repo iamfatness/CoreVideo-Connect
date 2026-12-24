@@ -189,7 +189,11 @@ capacity manager.
   and an AWS billing alarm is set at an amount the owner picks.
 - **Names and TLS.** Each node is `n-<id>.connect.corevideo.io`. The Worker rewrites its DNS record
   (DNS only, TTL 60) whenever the node's public IP changes on start; the node gets its own certificate
-  on first boot and keeps it on disk across stop and start.
+  on first boot and keeps it on disk across stop and start. A node is answered `ready` only when its
+  record has been written for this boot and, if that write changed the address, at least one TTL
+  (60 s) has passed since, so no resolver or browser still holds the old address; until then joins
+  get `starting` with `retry_after_s` set to the remaining wait. A warm node, one back on the same
+  address, or a node's first record is not delayed.
 - **Servers page (manage.corevideo.io, platform admin only).** Per node: region, state, shows on it,
   slots used and cap, health, hours and estimated cost this month. Actions: Start, Stop (refused while
   it has sessions), Keep on (exempt from idle stop), and the maximum node count. Built in the platform

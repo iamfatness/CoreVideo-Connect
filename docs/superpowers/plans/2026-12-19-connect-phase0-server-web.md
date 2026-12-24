@@ -627,7 +627,10 @@ Spec section 5 "Cloud capacity". Every number below is in Global Constraints.
     `join_while_draining_placed_elsewhere` (Review Focus 6); `three_missed_reports_unhealthy_no_new_shows_not_stopped`;
     `keep_on_node_never_idle_stopped`; `one_spare_kept_extra_stopped_terminated_after_24h`;
     `dns_rewritten_when_ip_changes_on_start`; `launch_failure_retried_once_then_flagged`
-    (`FakeCloud` throws `InsufficientInstanceCapacity`).
+    (`FakeCloud` throws `InsufficientInstanceCapacity`); `ready_waits_for_dns_ttl_after_ip_change`,
+    `ready_not_delayed_when_ip_unchanged`, `retry_after_reflects_remaining_dns_wait` (cold-start DNS
+    race found by the Task 11 proof: `ready` only once the record was written this boot and, if its
+    address changed, `DNS_TTL_S` (60) has passed; `migrations/0004_dns_settle.sql`).
   - nodes: `bootstrap_code_single_use_and_expires_10_min`; `node_secret_reads_only_its_own_shows`;
     `secrets_and_codes_stored_hashed_only`; `admin_stop_409_while_sessions`.
   - aws: `run_instances_uses_launch_template_only_and_tags` (snapshot of the signed EC2 query: no

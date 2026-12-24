@@ -1,6 +1,13 @@
-// DNS for node names (n-<id>.<NODE_DOMAIN>): one A record per node, DNS only (not proxied), TTL 60,
+// DNS for node names (n-<id>.<NODE_DOMAIN>): one A record per node, DNS only (not proxied), TTL DNS_TTL_S,
 // rewritten whenever the node's public IP changes on start. CloudflareDns uses a token scoped to the
 // zone's DNS records; FakeDns records calls for tests.
+
+/**
+ * TTL of every node record, in seconds. After a record's address changes, a resolver or browser may
+ * keep answering the old address for this long, so a node whose address changed is handed to
+ * clients only once this much time has passed since the write (allocator `dnsWaitS`).
+ */
+export const DNS_TTL_S = 60;
 
 export interface Dns {
   setA(name: string, ip: string): Promise<void>;
@@ -50,7 +57,7 @@ export class CloudflareDns implements Dns {
     if (!isNodeName(name, this.o.domain)) throw new DnsConfigError(`refusing to write a non-node name`);
     if (!IPV4.test(ip)) throw new DnsConfigError("not an IPv4 address");
     const found = (await this.api("GET", `/dns_records?type=A&name=${encodeURIComponent(name)}`)) as { id: string }[];
-    const record = { type: "A", name, content: ip, ttl: 60, proxied: false };
+    const record = { type: "A", name, content: ip, ttl: DNS_TTL_S, proxied: false };
     const first = Array.isArray(found) ? found[0] : undefined;
     if (first && typeof first.id === "string") await this.api("PUT", `/dns_records/${encodeURIComponent(first.id)}`, record);
     else await this.api("POST", "/dns_records", record);
