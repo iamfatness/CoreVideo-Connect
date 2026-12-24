@@ -229,7 +229,18 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `ear.spec.ts` checks the radio group, the graph's gains, persistence across reload, the live switch,
   the join card inside 360 / 390 px viewports (16 px gutters), shots + axe.
   `src/testhooks.ts` (chirp mic, a feed input as the chirp or a 1 kHz -20 dBFS tone, remote-mix recorder) is built only by `vite build --mode e2e` into
-  `target/e2e-web/dist`, never into `web/dist`. No explanatory UI copy (owner rule)
+  `target/e2e-web/dist`, never into `web/dist`. Signed in (plan Task 6, design "Signed-in joins"):
+  `/` signed out is the sign-in card ("Google" / "Microsoft", links to `/auth/signin?provider=…`),
+  `/signin/failed` the same card titled "Sign-in failed"; signed in it is Your shows
+  (`src/pages/Shows.tsx`; `src/net/me.ts` `fetchMe` (401 `signed_out`, anything else `unavailable`),
+  `nextTime`, `signOut`): the Worker's order, live rows with the large Join, open scheduled rows an
+  outlined Join and their time, the rest their time or nothing, org names only when `multi_org`,
+  "No shows", refreshed every 30 s; the guest join card has a "Sign in" link. A Join enters the same
+  panel (the person's name in the top bar; Leave returns to Your shows); `placeSignedIn`
+  (`src/net/join.ts`: `POST /api/join {show}`, same-origin credentials, no Authorization; 202/503/429
+  as guests, 401 `signed_out`, 403 `not_on_show`, 409 `not_open` as not started, other 503 a server
+  error) places it and every reconnect; a reconnect refused as signed out stops with "Signed out" and
+  a Sign in action. No explanatory UI copy (owner rule)
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
   `devnode` example and the chirp CLI, starts `wrangler dev` (fresh local D1, test key allowed,
   `STATIC_NODE_URL` at the node), the dev harness beside it (a wrangler dev registry private to the run)
@@ -255,6 +266,12 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `ifb` (A holds the IFB key: talent T hears at least 90%, T's -20 dBFS feed tone falls 12 +/- 2 dB
   and comes back, C hears nothing, positive control), `tally` (fake tally program,
   preview, clear; "No signal" within 7 s of the source going quiet and at once when it is not live),
+  `signin` (fake Manage: sign in as crew 1, live show first with the large Join, join in one tap and
+  hear A on 1; crew 2 never sees the second org's show and its join is 403; sign-out in a second tab
+  leaves the panel hearing A for 10 s on the same session; the next reconnect stops "Signed out";
+  a second person on the same browser sees only their shows; axe on the sign-in card, failed,
+  Your shows with, without and with three live shows (all on a 360 px screen), empty, the signed-in
+  panel and "Signed out" are in `a11y`),
   `prokeys` (call signal flash, tone once, held until clicked or talked on; mic kill clears B's
   latched keys and they stay cleared, also from a controller in a call or a ring; reply
   binds to the last talker, all-talk lights every talk strip and never latches on a tap), `ear` (Comms ear radio group, Both by default, arrow keys; Left / Right reach the panel graph as
@@ -478,7 +495,10 @@ For sign-in, `.dev.vars` sets `PLATFORM_DEV_URL=http://127.0.0.1:8788` and
 `PUBLIC_ORIGIN=http://localhost:8787`; seed the fake Manage with `POST http://127.0.0.1:8788/platform/seed`
 `{"connect_origin":"http://localhost:8787","persons":[…],"orgs":[…],"memberships":[{"person_id","org_id","products":["connect"],"shows":null}]}`,
 pick who signs in with `POST /platform/as {"person_id":"p_…"}`, and enable shows with that person in the crew
-(a show needs a schedule to open: nothing is placed under `STATIC_NODE_URL`).
+(a show needs a schedule to open: nothing is placed under `STATIC_NODE_URL`). Run Connect with
+`npm run dev -w services/connect -- --local-upstream localhost:8787`: otherwise `wrangler dev` takes the
+route (connect.corevideo.io) as the upstream and rewrites the browser's same-host `Origin` to it, and
+the session path's Origin check refuses every signed-in join and sign-out (`seed.ts` passes the same flag).
 The harness answers only on loopback, has no routes, workers.dev or preview URLs, and binds the
 running Connect session through wrangler's dev registry. Production has no admin path but Manage.
 

@@ -21,7 +21,7 @@ export type LinkView =
   | { kind: "up" }
   | { kind: "reconnecting"; attempt: number }
   | { kind: "media" }
-  | { kind: "stopped"; status: string; reload?: boolean };
+  | { kind: "stopped"; status: string; reload?: boolean; signIn?: boolean };
 
 type Props = {
   store: PanelStore;
@@ -504,9 +504,15 @@ export function Panel({ store, session, myName, mic, link, sinkId, ear, onEar, o
           <div className="alertbar bad" role="alert">
             <LinkOff />
             <span>{link.status}</span>
-            <button className="btn" type="button" onClick={onRetry}>
-              Retry
-            </button>
+            {link.signIn ? (
+              <a className="btn" href="/">
+                Sign in
+              </a>
+            ) : (
+              <button className="btn" type="button" onClick={onRetry}>
+                Retry
+              </button>
+            )}
           </div>
         )}
         {!micStream && (

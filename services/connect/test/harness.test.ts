@@ -372,5 +372,9 @@ describe("dev fake platform", () => {
     const me = await call(deps, "/api/me", { headers: { cookie: session } }, DEV);
     expect(me.status).toBe(200);
     expect(await me.json()).toMatchObject({ person: { name: "Rae Crew" }, multi_org: false, shows: [{ id: show, name: "Harbour Lights Live", state: "live", joinable: true }] });
+    // And the signed-in join opens on it (the fake's token verified the same way).
+    const j = await call(deps, "/api/join", { method: "POST", headers: { cookie: session, origin: env.PUBLIC_ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ show }) }, DEV);
+    expect(j.status, await j.clone().text()).toBe(200);
+    expect(await j.json()).toMatchObject({ node: env.STATIC_NODE_URL });
   });
 });

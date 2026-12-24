@@ -250,6 +250,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       "wrangler", "dev",
       "--ip", "127.0.0.1",
       "--port", String(workerPort),
+      // wrangler.jsonc's route (connect.corevideo.io) would otherwise be the upstream, and wrangler
+      // dev rewrites a same-host Origin header to it: the session path's Origin check
+      // (PUBLIC_ORIGIN) would refuse every signed-in join and sign-out.
+      "--local-upstream", `127.0.0.1:${workerPort}`,
       "--persist-to", persist,
       "--env-file", envFile,
       "--assets", join(ROOT, "target", "e2e-web", "dist"),
