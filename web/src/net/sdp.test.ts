@@ -85,6 +85,37 @@ describe("mungeOffer", () => {
     expect(fmtp(out.join("\r\n"), "111").get("stereo")).toBe("1");
   });
 
+  it("munge_sets_feed_mline_64k_voice_32k", () => {
+    // Two bundled audio m-lines (voice sendrecv, feed sendonly) share Opus payload type 111.
+    const lines = OFFER.split("\r\n");
+    const m = lines.findIndex((l) => l.startsWith("m=audio"));
+    const section = lines.slice(m, -1).map((l) => l.replace("a=mid:0", "a=mid:1").replace("a=sendrecv", "a=sendonly"));
+    const two = [...lines.slice(0, -1).map((l) => l.replace("a=group:BUNDLE 0", "a=group:BUNDLE 0 1")), ...section, ""].join("\r\n");
+    const out = mungeOffer(two).split("\r\n");
+    const fm = out.filter((l) => l.startsWith("a=fmtp:111 "));
+    expect(fm).toHaveLength(2);
+    const params = (l: string) => new Map(l.slice("a=fmtp:111 ".length).split(";").map((kv) => kv.split("=") as [string, string]));
+    const voice = params(fm[0]!);
+    const feed = params(fm[1]!);
+    expect(voice.get("maxaveragebitrate")).toBe("32000");
+    expect(feed.get("maxaveragebitrate")).toBe("64000");
+    for (const p of [voice, feed]) {
+      expect(p.get("ptime")).toBe("10");
+      expect(p.get("minptime")).toBe("10");
+      expect(p.get("useinbandfec")).toBe("1");
+      expect(p.get("stereo")).toBe("1");
+      expect(p.get("sprop-stereo")).toBe("0");
+    }
+    // The feed line's fmtp stays inside the feed section.
+    expect(out.indexOf(fm[1]!)).toBeGreaterThan(out.indexOf("a=mid:1"));
+    // An m-line without an fmtp gets one in its own section.
+    const bare = two.split("a=fmtp:111 minptime=10;useinbandfec=1\r\n").join("");
+    const o2 = mungeOffer(bare).split("\r\n");
+    const f2 = o2.filter((l) => l.startsWith("a=fmtp:111 "));
+    expect(f2.map((l) => params(l).get("maxaveragebitrate"))).toEqual(["32000", "64000"]);
+    expect(o2.indexOf(f2[1]!)).toBeGreaterThan(o2.indexOf("a=mid:1"));
+  });
+
   it("munge_without_opus_is_identity", () => {
     const offer = OFFER.replace("opus/48000/2", "foo/48000/2");
     expect(mungeOffer(offer)).toBe(offer);

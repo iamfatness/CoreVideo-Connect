@@ -1,5 +1,7 @@
 // e2e builds only (`vite build --mode e2e`, imported from main.tsx behind a constant that is false in
-// production). Replaces the mic with a WebAudio chirp probe (crates/chirp make_probe: 40 ms
+// production). Replaces the mic with a WebAudio chirp probe, and a feed input (a capture asked for
+// with echo cancellation off, `getFeedInput`) with the same probe or a steady 1 kHz tone
+// (`window.__connectTestFeed`; the mic mode never applies to it), (crates/chirp make_probe: 40 ms
 // sweeps, alternating up and down, every 2 s from 0.5 s, on a -45 dBFS noise bed) and records the
 // remote mix to PCM for `chirp detect`. Playwright drives it through `window.__connectTest`.
 //
@@ -23,10 +25,15 @@ const FIRST_S = 0.5;
 const SEED = 0x5eed;
 
 type MicMode = "chirp" | "deny" | "absent";
+type FeedMode = "chirp" | "tone";
+/** The feed tone: 1 kHz at -34 dBFS (under the chirp probe's -12 dBFS bursts, so a talker over it is still detected) (the IFB duck spec measures its level at the talent). */
+const TONE_HZ = 1000;
+const TONE_DBFS = -34;
 
 declare global {
   interface Window {
     __connectTestMic?: MicMode;
+    __connectTestFeed?: FeedMode;
     /** Strip the node's candidates from every answer, so media never connects (the node's 20 s limit). */
     __connectTestNoMedia?: boolean;
     __connectTest?: TestApi;
@@ -125,6 +132,23 @@ const realGum = navigator.mediaDevices?.getUserMedia?.bind(navigator.mediaDevice
 if (navigator.mediaDevices) {
   navigator.mediaDevices.getUserMedia = async (c?: MediaStreamConstraints) => {
     if (!c?.audio) return realGum!(c);
+    if (typeof c.audio === "object" && c.audio.echoCancellation === false) {
+      // A feed input: program audio, the probe or a tone.
+      const a = ctxOf();
+      const dest = a.createMediaStreamDestination();
+      dest.channelCount = 1;
+      if ((window.__connectTestFeed ?? "chirp") === "tone") {
+        const osc = a.createOscillator();
+        osc.frequency.value = TONE_HZ;
+        const g = a.createGain();
+        g.gain.value = lin(TONE_DBFS);
+        osc.connect(g).connect(dest);
+        osc.start();
+      } else {
+        probeSource!.connect(dest);
+      }
+      return dest.stream;
+    }
     const mode: MicMode = window.__connectTestMic ?? "chirp";
     if (mode === "deny") throw new DOMException("Permission denied", "NotAllowedError");
     if (mode === "absent") throw new DOMException("Requested device not found", "NotFoundError");

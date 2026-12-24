@@ -1,11 +1,13 @@
 // axe on every screen of the guest flow, light and dark: zero serious or critical violations. Each
 // state is also captured (target/e2e-browser/shots/) as design evidence: join, Starting, Show full,
 // panel idle, talkers + own latch, incoming call, in call, phone width, connection lost, audio did
-// not connect, listen-only.
+// not connect, listen-only; phase 1: the Keys row (Reply, All talk, IFB, controller Mic off), the
+// Feeds row (live, no source, publishing), the talent's IFB ear and ducked feed, the tally edges
+// (program, preview, no signal), a call-signal flash and the mic-killed alert, desktop and phone.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { join as joinPath } from "node:path";
-import { join, latch, peekCode, seed } from "./helpers";
+import { join, latch, peekCode, publishFeed, publishTally, seed } from "./helpers";
 import { SCRATCH } from "./seed";
 
 const SHOTS = joinPath(SCRATCH, "shots");
@@ -94,6 +96,83 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(b.locator(".app")).toHaveAttribute("data-link", "down");
     await evidence(b, `panel-connection-lost-desktop-${scheme}`);
     for (const p of [a, b]) await p.context().close();
+  });
+}
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`axe: phase 1 keys, feeds, IFB, tally and mic kill (${scheme})`, async ({ browser }) => {
+    test.setTimeout(300_000);
+    const phone = { width: 390, height: 844 };
+    const desk = { width: 1440, height: 900 };
+    const noOverflow = async (p: Page) => expect(await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    const d = await join(browser, "d", "chirp", { feed: "tone", colorScheme: scheme });
+    const t = await join(browser, "t", "chirp", { colorScheme: scheme });
+    const a = await join(browser, "a", "chirp", { colorScheme: scheme });
+    const b = await join(browser, "b", "chirp", { colorScheme: scheme });
+
+    // B: a feed without a source; D: the publisher's card at rest.
+    await expect(b.locator('.feed[data-feed="1"]')).toHaveAttribute("data-live", "off");
+    await evidence(b, `panel-feed-no-source-desktop-${scheme}`);
+    await evidence(d, `panel-feed-publisher-desktop-${scheme}`);
+    await publishFeed(d);
+    await expect(b.locator('.feed[data-feed="1"]')).toHaveAttribute("data-live", "on");
+    await evidence(b, `panel-feeds-desktop-${scheme}`);
+    await evidence(d, `panel-feed-publishing-desktop-${scheme}`);
+
+    // A: the Keys row with a reply target, and the controller's crew pills (B transmitting).
+    await latch(b, 2);
+    await expect(a.getByTestId("reply")).toContainText("Sam Ortiz");
+    await expect(a.locator(".crew li").filter({ hasText: "Sam Ortiz" })).toHaveAttribute("data-keyed", "on");
+    await evidence(a, `panel-keys-controller-desktop-${scheme}`);
+    await a.setViewportSize(phone);
+    await evidence(a, `panel-keys-controller-phone-${scheme}`, true);
+    await noOverflow(a);
+    await a.setViewportSize(desk);
+
+    // A kills B: B's alert over the top bar.
+    await a.getByRole("button", { name: "Mic off Sam Ortiz" }).click();
+    await expect(b.locator(".app")).toHaveAttribute("data-killed", "on");
+    await evidence(b, `panel-mic-killed-desktop-${scheme}`);
+    await b.setViewportSize(phone);
+    await evidence(b, `panel-mic-killed-phone-${scheme}`);
+    await noOverflow(b);
+    await b.getByRole("button", { name: "OK", exact: true }).click();
+    await expect(b.locator(".app")).toHaveAttribute("data-killed", "off");
+    await evidence(b, `panel-feeds-phone-${scheme}`, true);
+    await noOverflow(b);
+    await b.setViewportSize(desk);
+
+    // A call signal on Production at B (captured mid-flash; animations are frozen for the shot).
+    await a.getByRole("button", { name: "Call Production" }).click();
+    await expect(b.locator('[data-channel="1"]')).toHaveAttribute("data-signal", "on");
+    await evidence(b, `panel-call-signal-desktop-${scheme}`);
+
+    // T: tally edges, then the IFB in T's ear with the feed ducked.
+    await publishTally({ program: [1685] });
+    await expect(t.locator(".app")).toHaveAttribute("data-tally", "program");
+    await evidence(t, `panel-tally-program-desktop-${scheme}`);
+    await a.keyboard.press("Shift+KeyZ");
+    await expect(t.getByTestId("ifb-ear")).toBeVisible();
+    await expect(t.locator('.feed[data-feed="1"]')).toHaveAttribute("data-ducked", "on");
+    await evidence(t, `panel-ifb-ear-program-desktop-${scheme}`);
+    await evidence(a, `panel-ifb-keyed-desktop-${scheme}`);
+    await t.setViewportSize(phone);
+    await evidence(t, `panel-ifb-ear-program-phone-${scheme}`);
+    await noOverflow(t);
+    await a.keyboard.press("Escape");
+    await expect(t.getByTestId("ifb-ear")).toHaveCount(0);
+    await publishTally({ preview: [1685] });
+    await expect(t.locator(".app")).toHaveAttribute("data-tally", "preview");
+    await evidence(t, `panel-tally-preview-phone-${scheme}`);
+    await t.setViewportSize(desk);
+    await evidence(t, `panel-tally-preview-desktop-${scheme}`);
+    await publishTally({ status: "off" });
+    await expect(t.locator(".app")).toHaveAttribute("data-tally", "no-signal");
+    await evidence(t, `panel-tally-no-signal-desktop-${scheme}`);
+    await t.setViewportSize(phone);
+    await evidence(t, `panel-tally-no-signal-phone-${scheme}`);
+    await noOverflow(t);
+    for (const p of [a, b, d, t]) await p.context().close();
   });
 }
 

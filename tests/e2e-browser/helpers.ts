@@ -37,17 +37,18 @@ export async function join(
   browser: Browser,
   who: Who,
   mic: "chirp" | "deny" = "chirp",
-  opts: { colorScheme?: "light" | "dark"; viewport?: { width: number; height: number }; noMedia?: boolean; wait?: boolean } = {},
+  opts: { colorScheme?: "light" | "dark"; viewport?: { width: number; height: number }; noMedia?: boolean; wait?: boolean; feed?: "chirp" | "tone" } = {},
 ): Promise<Page> {
   const s = seed();
   const ctx = await browser.newContext({ colorScheme: opts.colorScheme ?? "dark", viewport: opts.viewport ?? { width: 1440, height: 900 } });
   await ctx.addInitScript(
-    ([m, noMedia]) => {
-      const w = window as unknown as { __connectTestMic: string; __connectTestNoMedia: boolean };
+    ([m, noMedia, feed]) => {
+      const w = window as unknown as { __connectTestMic: string; __connectTestNoMedia: boolean; __connectTestFeed: string };
       w.__connectTestMic = m;
       w.__connectTestNoMedia = noMedia;
+      w.__connectTestFeed = feed;
     },
-    [mic, opts.noMedia ?? false] as const,
+    [mic, opts.noMedia ?? false, opts.feed ?? "chirp"] as const,
   );
   const page = await ctx.newPage();
   await page.goto(`${s.origin}/j#${nextCode(who)}`);
@@ -65,7 +66,31 @@ export async function latch(page: Page, n: number): Promise<void> {
   await page.keyboard.press(`Shift+${code}`);
 }
 
-export type Heard = { onsetsWall: number[]; maxRmsDbfs: number; seconds: number; wav: string };
+export type Heard = {
+  onsetsWall: number[];
+  maxRmsDbfs: number;
+  seconds: number;
+  wav: string;
+  /** Median level (dBFS) of the 1 kHz feed tone over 100 ms windows (Goertzel; the chirp sweeps
+   *  pass 1 kHz only briefly, so the median is the tone). */
+  toneDbfs: number;
+};
+
+/** One test talker frequency's level in a window, dBFS of a sine with that amplitude. */
+function goertzelDbfs(pcm: Int16Array, from: number, n: number, hz: number, rate: number): number {
+  const k = (2 * Math.PI * hz) / rate;
+  const coeff = 2 * Math.cos(k);
+  let s1 = 0;
+  let s2 = 0;
+  for (let i = from; i < from + n; i++) {
+    const s0 = pcm[i]! / 32768 + coeff * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  const power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+  const amp = (2 * Math.sqrt(Math.max(0, power))) / n;
+  return amp > 0 ? 20 * Math.log10(amp) : -Infinity;
+}
 
 /** The page's recording since its last reset: chirp detections (wall-clock ms) and peak 100 ms RMS. */
 export async function heard(page: Page, label: string): Promise<Heard> {
@@ -91,11 +116,15 @@ export async function heard(page: Page, label: string): Promise<Heard> {
     for (let j = i; j < i + win; j++) sum += (pcm[j]! / 32768) ** 2;
     maxRms = Math.max(maxRms, Math.sqrt(sum / win));
   }
+  const tones: number[] = [];
+  for (let i = 0; i + win <= pcm.length; i += win) tones.push(goertzelDbfs(pcm, i, win, 1000, r.rate));
+  tones.sort((x, y) => x - y);
   return {
     onsetsWall: onsets.map((s) => r.startWall + s * 1000),
     maxRmsDbfs: maxRms > 0 ? 20 * Math.log10(maxRms) : -Infinity,
     seconds: pcm.length / r.rate,
     wav,
+    toneDbfs: tones.length ? tones[Math.floor(tones.length / 2)]! : -Infinity,
   };
 }
 
@@ -105,6 +134,22 @@ export function match(emits: number[], onsets: number[], maxMs = 600): (number |
     const d = onsets.map((o) => o - e).filter((x) => x >= -5 && x <= maxMs);
     return d.length ? Math.min(...d) : null;
   });
+}
+
+/** Publishes one tally message for the show through the harness's fake CVP tally. */
+export async function publishTally(m: { status?: string; program?: number[]; preview?: number[]; known?: number[] }): Promise<void> {
+  const sd = seed();
+  const status = m.status ?? "live";
+  const body = { v: 1, status, program: m.program ?? [], preview: m.preview ?? [], known: m.known ?? (status === "live" ? [1685] : []), ageMs: 0 };
+  const r = await fetch(`${sd.harness}/tally/${sd.slug}/publish`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`tally publish: ${r.status} ${await r.text()}`);
+}
+
+/** Starts publishing the page's only feed (the Publish key) and waits until the node says it is live. */
+export async function publishFeed(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Publish" }).click();
+  await expect(page.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".feed").first()).toHaveAttribute("data-live", "on");
 }
 
 export function percentile(xs: number[], q: number): number {

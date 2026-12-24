@@ -17,7 +17,7 @@ test("Off and Esc drop every latched key at once", async ({ browser }) => {
 
   await latch(a, 1);
   await latch(a, 3);
-  const off = a.getByRole("button", { name: "Off" });
+  const off = a.getByRole("button", { name: "Off", exact: true });
   await expect(off).toBeVisible();
   const box = await off.boundingBox();
   expect(box!.height).toBeGreaterThanOrEqual(44);
@@ -38,8 +38,8 @@ test("the dock stays in view on a phone scrolled to the last strip", async ({ br
   const dock = await b.locator(".dock").boundingBox();
   expect(Math.round(dock!.y)).toBe(0);
   await expect(b.locator(".livebar")).toBeInViewport();
-  await expect(b.getByRole("button", { name: "Off" })).toBeInViewport();
-  await b.getByRole("button", { name: "Off" }).click();
+  await expect(b.getByRole("button", { name: "Off", exact: true })).toBeInViewport();
+  await b.getByRole("button", { name: "Off", exact: true }).click();
   await expect(b.locator(".app")).toHaveAttribute("data-live", "off");
   await b.context().close();
 });

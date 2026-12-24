@@ -19,6 +19,30 @@ export async function getMic(deviceId?: string): Promise<MicResult> {
   }
 }
 
+/** Program audio capture for a feed: no speech processing (echo cancellation, noise suppression and
+ *  AGC off: they would pump music and room tone), so it is sent as it is. */
+export const FEED_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+
+/** The feed input `deviceId` ("" = the default input), or why there is none. Never throws. */
+export async function getFeedInput(deviceId: string): Promise<MicResult> {
+  if (!navigator.mediaDevices?.getUserMedia) return { ok: false, why: "absent" };
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { ...FEED_CONSTRAINTS, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) },
+      video: false,
+    });
+    if (stream.getAudioTracks().length === 0) return { ok: false, why: "absent" };
+    return { ok: true, stream };
+  } catch (e) {
+    const name = e instanceof DOMException ? e.name : "";
+    return { ok: false, why: name === "NotFoundError" || name === "OverconstrainedError" ? "absent" : "denied" };
+  }
+}
+
 export function stopStream(s: MediaStream | null): void {
   for (const t of s?.getTracks() ?? []) t.stop();
 }

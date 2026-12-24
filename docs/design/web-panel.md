@@ -22,7 +22,8 @@ assigned channel is visible at once, with no group paging.
 
 ## Layout
 
-Desktop (wider than 1100 px):
+Desktop (wider than 1100 px). The phase 1 rows (Keys, Feeds), the tally edge and the pro keys are
+under "Phase 1 additions" at the end.
 
 The **dock** (items 1-2, plus the call rows while a call exists) is sticky: it never scrolls out of
 view, so an open mic, an alert or a ringing call is always on screen, on a phone too. It is capped at
@@ -151,7 +152,7 @@ neither is a refused link.
 
 - The join card's title is "Join": the show name is not known before the Worker places the guest,
   and the guest's role (shown under the show name in the mockup) is not in the join token.
-- The top bar shows the member's name only (no role field exists yet).
+- The top bar shows the member's name and, since phase 1, its role ("Kim Hale · Producer").
 - Strips 10-12 have key caps (`0`, `-`, `=`; owner ruling after the round).
 - Crew pills have no role line and every pill is online (the roster lists live sessions only).
 - "At capacity" shows no seat count: the Worker's 503 carries none.
@@ -188,3 +189,121 @@ These change Direction A on purpose; each answers a way a live operator gets hur
   border). In the mockup 36 always-on saturated controls out-shone the glow.
 - **No "LISTEN" plate.** A 96 px dead box on listen-only assigns read as a disabled button; the
   listen row stays.
+
+## Phase 1 additions: feeds, IFB, tally, pro keys
+
+Phase 1 Task 7 (plan `2026-12-24-connect-phase1-manage-features.md`). Mockup states "Producer",
+"Talent on air" and "Mic killed" in `mockups/direction-a.html`; the real panel's screenshots of every
+state (desktop and phone, light and dark, each axe-checked) are in `target/e2e-browser/shots/` after
+`npx playwright test` (the CI `e2e-browser` artifact).
+
+The rules of Direction A hold: activity is the brightest thing on screen (a lit key, a glowing strip,
+the tally frame, the talent's IFB chip), everything merely "on" is a tint, and nothing a person keys
+ever moves. New rows exist exactly when the member has the grant, so they are laid out once at join
+and never appear or vanish with activity; states change colour and text in place, and the two
+alerts that come and go (mic killed, IFB in the ear) sit where nothing below them moves.
+
+### Layout
+
+Order under the dock: crew row, **Keys** row, **Feeds** row, channel grid.
+
+- **Keys row** (label "Keys"; present when the member may talk on any channel, has all-talk, or may
+  key an IFB). Talk-class keys, 196 x 72 px (2 per row, 64 px tall, on a phone), icon left, key cap
+  top right:
+  - **Reply**: second line is the bound target, "<name> · <channel>" (or "<name> · Call"); "—" with
+    no target (dashed, disabled). Outlined in the target channel's colour, filled while held. A
+    target whose session has left shows the channel alone and still replies there.
+  - **All talk**: ink outline (it is every channel, so it has no channel colour), filled while on.
+    Guarded: hold only; a tap never latches it; Shift+A (or Space/Enter on the focused key) latches
+    on purpose. Strips light at every listener, as any talker's do.
+  - **IFB keys**, one per IFB the member may key, in show order: the talent's name large (the person
+    the operator looks for), the IFB's name under it; IFB colour (violet, hue 300, at the theme's
+    channel lightness). Lit (glow and border) while someone else keys the same IFB.
+- **Feeds row** (label "Feeds"; one card per feed the member may hear or publish, 340 px, full width
+  on a phone): programme icon in the feed colour, name, status at the right ("Live" with a green
+  dot; "No source" in the alert colour with a hollow dot, dashed card border and a grey icon; for the
+  publisher "Sending" / "No audio"); listen row (headphone toggle, level -60..+6 dB, pan L..R with
+  its value "L 40" / "C" / "R 40"); for the publisher an input select ("Default" and the inputs)
+  and a **Publish** toggle (filled in the feed colour while publishing; "In use" when another
+  session holds the feed). While an IFB is keyed into this member's ear each listened feed shows a
+  "Duck" badge (IFB colour).
+- **Tally edge** (members bound to a tally PIN): program = red, preview = green (broadcast
+  standard; the tally page's red / yellow preview / green off-air scheme is deliberately not
+  copied). A 6 px frame inside the viewport, above everything, never catching the pointer, plus a
+  top-bar chip right after the member's name: "On air" (solid red) or "Preview" (solid green).
+  "No signal" is the chip outlined and dashed in the alert colour, no frame: a colour is never
+  shown from stale data (nor after a lost link). Clear shows nothing but keeps the chip's slot, so
+  the top bar never reflows.
+- **IFB ear** (talent): a solid IFB-colour chip "IFB" with the names talking into the ear, beside
+  the tally chip, while any IFB to this member is keyed.
+- **Call signal**: a "Call" key (flash icon, 30 px) in the header of every strip the member may talk
+  on. Pressed: the key fills for 3 s and every Call key holds off 3 s (the node takes one per 3 s per
+  member). Received: the strip flashes (channel colour, 2 Hz, 3 s; under reduced motion a steady
+  50% tint) with a 3 px channel border, the talker line reads "Call · <name>" when nobody is
+  talking, and a three-beep 1760 Hz tone plays on the panel's output (unlike the two-tone call ring).
+- **Mic kill** (controllers): each crew pill gets a joined "Mic off" key; it fills in the alert
+  colour while that person transmits (talk, IFB or all-talk) and is outlined for 3 s after the kill
+  lands. The killed member gets the **kill bar** over the top bar (like the live bar: nothing
+  moves): solid alert colour, crossed mic, "Mic off", the controller's name, "OK". Every key is
+  already off; the bar stays until the member presses any key or OK. A press inside the node's
+  500 ms guard is cleared again by the node's repeated `MicKilled`, which shows the bar again.
+- **Update required**: an alert bar with "Reload" when the node refuses the protocol version (and
+  the join card says "Update required" with "Reload").
+
+Phone: the tally and IFB chips share the brand line (a fixed 34 px line; the show name truncates),
+so the top bar stays two lines whatever their state; the IFB chip drops the names; the crew
+"Mic off" keys are the icon alone; the Keys row is two columns; feed cards are full width.
+
+### States and copy (phase 1)
+
+| State | What shows | Copy |
+| --- | --- | --- |
+| Feed live | Card status, green dot | feed name, "Live" |
+| Feed without a source | Dashed card, hollow alert dot | "No source" |
+| Publishing | Publish filled; status | "Publish", "Sending" / "No audio" |
+| Feed held by another session | Beside Publish | "In use" |
+| Talent, IFB in the ear | IFB chip (solid), "Duck" on listened feeds | "IFB", names, "Duck" |
+| Tally program / preview | 6 px frame and chip | "On air" / "Preview" |
+| Tally no signal | Dashed alert chip, no frame | "No signal" |
+| Tally clear | Nothing (slot kept) | none |
+| Reply | Key with its target | "Reply", "<name> · <channel>" / "—" |
+| All talk | Key; live bar | "All talk" |
+| IFB key | One key per IFB | talent name, IFB name |
+| Call signal sent / received | Call key filled 3 s / strip flashes 3 s and the tone | "Call", "Call · <name>" |
+| Controller | Mic off key on each crew pill | "Mic off" |
+| Mic killed | Kill bar over the top bar | "Mic off", controller name, "OK" |
+| Protocol refused | Alert bar | "Update required", "Reload" |
+
+The live bar lists everything keyed: "All talk + Production + IFB Eva Lind + <call peer>".
+
+### Keyboard map (phase 1)
+
+Never an F-key and never a phase 0 key (1-9, 0, -, =, Backquote, Esc, Shift).
+
+| Key | Does |
+| --- | --- |
+| R | Reply: hold talks to the bound target; a tap under 260 ms latches that channel's key, as on its strip |
+| A | All talk, held only; Shift+A latches (and unlatches) |
+| Z X C V B N M | IFB keys 1-7 in the member's IFB order (the bottom letter row from the left, under the resting left hand); hold talks, a tap latches, Shift latches |
+| Esc | Off: also drops IFB, all-talk and reply keys |
+
+### Comms-domain check (Task 7 step 8)
+
+Judged against RTS / Clear-Com / Riedel keypanel function, not look:
+
+- IFB to the right talent in under a second: the key is named by the talent, sits in a fixed row
+  above the grid, and has a fixed hotkey; on a desktop the whole panel is on one screen.
+  Recorded for the owner: on a phone the Keys row scrolls with the grid (the sticky dock holds only
+  the top bar, alerts and calls), so a producer on a phone scrolls up to reach IFB.
+- A killed mic is unmistakable to its owner: a solid alert bar covers the top bar with the
+  controller's name, every key drops and the live bar goes; the controller sees the target's pill
+  key go dark (it lights only while the target transmits), then an outline for 3 s.
+- Tally across a desk: a 6 px full-viewport frame and a labelled chip; "No signal" is never a
+  colour. Tally green and the call row's green share a hue family; they differ by place (a frame
+  round the whole screen against a row in the dock) and by label. Recorded for the owner: the tally
+  green could be pushed further from the ok green.
+- A feed that lost its source: dashed card, "No source" in the alert colour, within the node's 3 s
+  liveness rule.
+- Reply shows its bound target before it is pressed and keys exactly that target until released,
+  as a keypanel's reply does. All-talk cannot latch by accident.
+- Call signal: strip flash and a distinct tone, as a keypanel's call light and tone.

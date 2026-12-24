@@ -36,6 +36,8 @@ body[data-frame="phone"] .app { width: 390px; height: 844px; min-height: 0; over
   --inverse: oklch(18% 0.03 260); --on-inverse: oklch(98% 0 0);
   --ok: oklch(52% 0.13 150); --warn: oklch(55% 0.14 70); --bad: oklch(53% 0.19 25);
   --ch-l: 56%; --ch-c: 0.16; --glow: 34%; --on-ch: oklch(99% 0 0);
+  --ifb: oklch(50% 0.17 300); --on-bad: oklch(99% 0 0);
+  --tally-pgm: oklch(55% 0.22 27); --tally-pvw: oklch(50% 0.16 148); --on-tally: oklch(99% 0 0);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
@@ -44,6 +46,8 @@ body[data-frame="phone"] .app { width: 390px; height: 844px; min-height: 0; over
   --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
   --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
   --ch-l: 76%; --ch-c: 0.15; --glow: 42%; --on-ch: oklch(16% 0.03 262);
+  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262);
+  --tally-pgm: oklch(66% 0.22 27); --tally-pvw: oklch(76% 0.19 148); --on-tally: oklch(16% 0.03 262);
   color-scheme: dark;
 } }
 :root[data-theme="dark"] {
@@ -52,6 +56,8 @@ body[data-frame="phone"] .app { width: 390px; height: 844px; min-height: 0; over
   --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
   --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
   --ch-l: 76%; --ch-c: 0.15; --glow: 42%; --on-ch: oklch(16% 0.03 262);
+  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262);
+  --tally-pgm: oklch(66% 0.22 27); --tally-pvw: oklch(76% 0.19 148); --on-tally: oklch(16% 0.03 262);
   color-scheme: dark;
 }
 body { background: var(--ground); color: var(--ink); font: 500 15px/1.35 Barlow, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
@@ -167,10 +173,75 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .clock { font: 600 22px/1 Barlow, sans-serif; color: var(--ink-2); }
 .meta { display: flex; justify-content: space-between; align-items: baseline; }
 
+/* Phase 1: tally edge, IFB ear, kill bar, Mic off pills, Keys row, Feeds row, call signal. */
+.tally-frame { position: fixed; inset: 0; z-index: 50; pointer-events: none; box-shadow: inset 0 0 0 6px var(--t); }
+body[data-frame="phone"] .tally-frame { position: absolute; border-radius: 28px; }
+.app { position: relative; }
+.tally-frame[data-tally="program"] { --t: var(--tally-pgm); }
+.tally-frame[data-tally="preview"] { --t: var(--tally-pvw); }
+.chip.tally { font: 700 15px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.chip.tally i { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.chip.tally b { color: inherit; }
+.chip.tally[data-tally="program"] { background: var(--tally-pgm); border-color: var(--tally-pgm); color: var(--on-tally); }
+.chip.tally[data-tally="preview"] { background: var(--tally-pvw); border-color: var(--tally-pvw); color: var(--on-tally); }
+.chip.tally[data-tally="no-signal"] { border: 2px dashed var(--bad); color: var(--bad); }
+.chip.tally[data-tally="no-signal"] b { color: var(--ink); }
+.chip.ifbear { background: var(--ifb); border-color: var(--ifb); color: var(--on-ch); font-weight: 700; }
+.chip.ifbear b { color: inherit; font: 700 15px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; }
+.top .br { display: none; }
+.killbar { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 0 20px; background: var(--bad); color: var(--on-bad); font: 700 20px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.killbar .by { font-weight: 600; text-transform: none; letter-spacing: .01em; }
+.killbar .ok { margin-left: auto; min-width: 64px; height: 44px; border-radius: 8px; border: 2px solid var(--on-bad); background: transparent; color: var(--on-bad); font: 700 18px/1 "Barlow Semi Condensed", sans-serif; }
+.pp { display: inline-flex; }
+.pp .person { border-radius: 20px 0 0 20px; }
+.kill { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 0 10px; margin-left: -1px; border: 1px solid var(--line); border-radius: 0 20px 20px 0; background: var(--surface); color: var(--ink-2); white-space: nowrap; font-weight: 600; font-size: 14px; }
+.kill .ic { width: 18px; height: 18px; }
+.pp[data-keyed="on"] .kill { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
+.pkeys { display: flex; flex-wrap: wrap; gap: 10px; flex: 1; min-width: 0; }
+.pkey { position: relative; width: auto; min-width: 196px; max-width: 300px; min-height: 72px; grid-template-columns: auto minmax(0, 1fr); place-items: center start; column-gap: 10px; row-gap: 2px; padding: 10px 40px 10px 14px; text-align: left; border-color: color-mix(in oklab, var(--ch) 55%, var(--line)); }
+.pkey .ic { grid-row: 1 / 3; width: 24px; height: 24px; }
+.pkey span { font-size: 20px; letter-spacing: .04em; }
+.pkey small { color: var(--ink-2); white-space: nowrap; }
+.pkey kbd { position: absolute; top: 8px; right: 8px; }
+.pkey.ifb { --ch: var(--ifb); } .pkey.ifb span { text-transform: none; letter-spacing: .01em; }
+.pkey.alltalk { --ch: var(--ink); --on-ch: var(--surface); }
+.feeds { display: flex; flex-wrap: wrap; gap: 10px; flex: 1; min-width: 0; }
+.feed { --ch: oklch(var(--ch-l) var(--ch-c) 235); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 340px; max-width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.feed header { display: flex; align-items: center; gap: 8px; }
+.feed .sw { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--ch); color: var(--on-ch); }
+.feed h3 { margin: 0; flex: 1; font: 700 18px/1.1 "Barlow Semi Condensed", sans-serif; }
+.fstate { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: var(--ink-2); }
+.fstate i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.feed[data-live="off"] { border-style: dashed; border-color: color-mix(in oklch, var(--bad) 60%, var(--line)); }
+.feed[data-live="off"] .fstate { color: var(--bad); }
+.feed[data-live="off"] .fstate i { background: transparent; border: 2px solid var(--bad); }
+.feed[data-live="off"] .sw { background: var(--raise); color: var(--ink-3); }
+.duck { padding: 3px 8px; border-radius: 6px; background: var(--ifb); color: var(--on-ch); font: 700 13px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.feed .lis input { min-width: 0; } .feed .lis input.pan { flex: .7; }
+.feed .panv { width: 40px; text-align: right; color: var(--ink-2); font-weight: 600; font-size: 14px; }
+.pub { display: flex; gap: 8px; }
+.pub select { flex: 1; height: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--raise); padding: 0 10px; }
+.btn.publish { border: 2px solid var(--ch); font: 700 16px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.btn.publish[aria-pressed="true"] { background: var(--ch); color: var(--on-ch); }
+.sig { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--ink-2); font: 700 13px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.sig .ic { width: 16px; height: 16px; }
+.whorow { display: flex; align-items: center; gap: 8px; min-width: 0; height: 28px; }
+.whorow .who { flex: 1; min-width: 0; }
+.tile[data-signal="on"] { border-color: var(--ch); box-shadow: inset 0 0 0 3px var(--ch); }
+@keyframes sigflash { 0%, 100% { background: color-mix(in oklab, var(--ch) 70%, var(--surface)); } 50% { background: var(--surface); } }
+@media (prefers-reduced-motion: no-preference) { .tile[data-signal="on"] { animation: sigflash 500ms steps(2, jump-none) infinite; } }
+
 /* Phone */
 @container app (max-width: 720px) {
   .top { flex-wrap: wrap; gap: 8px 10px; padding: 10px 14px; }
-  .top .brand { flex: 1 1 100%; }
+  .top .brand { flex: 1 1 0; min-height: 34px; }
+  .top .br { display: block; flex: 1 0 100%; height: 0; }
+  .chip.ifbear .who { display: none; }
+  .kill span { display: none; }
+  .pkeys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .pkey { width: auto; min-height: 64px; padding-right: 12px; }
+  .pkey kbd { display: none; }
+  .feed { width: 100%; }
   .keys, .top .me { display: none; }
   .top .spacer { display: none; }
   .chip { height: 34px; padding: 0 10px; }
@@ -213,6 +284,10 @@ const ICON = (() => {
     users: s('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>'),
     lock: s('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
     alert: s('<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h0"/>'),
+    reply: s('<path d="M9 7l-5 5 5 5M4 12h10a6 6 0 0 1 6 6v1"/>'),
+    broadcast: s('<circle cx="12" cy="12" r="2"/><path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>'),
+    program: s('<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>'),
+    flash: s('<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>'),
   };
 })();
 
@@ -248,15 +323,22 @@ const ROSTER = [
 const STATES = [
   ['join', 'Join'], ['starting', 'Starting'], ['full', 'At capacity'], ['idle', 'Panel idle'],
   ['talkers', 'Two talkers'], ['call', 'Incoming call'], ['incall', 'In call'], ['nomic', 'Listen-only'], ['lost', 'Connection lost'],
+  ['producer', 'Producer (keys, feeds, signal)'], ['talent', 'Talent on air (tally, IFB)'], ['preview', 'Tally preview'], ['nosignal', 'Tally no signal'], ['killed', 'Mic killed'],
 ];
 
 const S = {
   view: 'idle', talk: {}, listen: {}, level: {}, talkers: {}, call: null, mic: true, link: 'up', callT0: 0, startT0: 0,
+  pro: false, feeds: false, tally: null, ear: null, killed: null, signal: null,
 };
 CHANNELS.forEach(c => { S.listen[c.n] = c.listen; S.level[c.n] = c.level; });
 
 function applyScenario(v) {
   S.view = v; S.talk = {}; S.talkers = {}; S.call = null; S.mic = true; S.link = 'up';
+  S.pro = false; S.feeds = false; S.tally = null; S.ear = null; S.killed = null; S.signal = null;
+  if (v === 'producer') { S.pro = true; S.feeds = true; S.talkers = { 2: ['Kim Hale'] }; S.signal = 9; }
+  if (v === 'talent' || v === 'preview' || v === 'nosignal') { S.feeds = true; S.tally = v === 'talent' ? 'program' : v === 'preview' ? 'preview' : 'no-signal'; }
+  if (v === 'talent') S.ear = 'Ana Ruiz';
+  if (v === 'killed') S.killed = 'Ana Ruiz';
   if (v === 'talkers' || v === 'lost') { S.talkers = { 2: ['Kim Hale'], 4: ['Ray Moss'] }; }
   if (v === 'call') S.call = { who: 'Ana Ruiz', role: 'Producer', state: 'ringing' };
   if (v === 'incall') { S.call = { who: 'Ana Ruiz', role: 'Producer', state: 'live' }; S.callT0 = Date.now() - 47000; }
@@ -428,13 +510,36 @@ function tile(c) {
   const mid = c.talk
     ? `<button class="talk" type="button" data-talk="${c.n}" aria-label="Talk ${c.name}">${S.mic ? '' : ICON.micOff}<span>Talk</span><small data-latch="${c.n}"></small></button>`
     : `<div class="plate">Listen</div>`;
-  return `<section class="tile" data-strip="${c.n}" aria-label="${c.n} ${esc(c.name)}">
+  return `<section class="tile" data-strip="${c.n}" data-signal="${S.signal === c.n ? 'on' : 'off'}" aria-label="${c.n} ${esc(c.name)}">
     <header><span class="num" aria-hidden="true">${c.n}</span><h2>${esc(c.name)}</h2>${key}</header>
-    <p class="who" data-talkers="${c.n}"></p>
+    <div class="whorow"><p class="who" data-talkers="${c.n}"></p>${c.talk ? `<button class="sig" type="button" aria-label="Call ${esc(c.name)}">${ICON.flash}<span>Call</span></button>` : ''}</div>
     ${mid}
     <div class="lis"><button class="ear" type="button" data-listen="${c.n}" aria-label="Listen ${esc(c.name)}"><span class="on">${ICON.ear}</span><span class="off">${ICON.earOff}</span></button>
     <input type="range" min="0" max="100" value="${S.level[c.n]}" style="--v:${S.level[c.n]}%" data-level="${c.n}" aria-label="${esc(c.name)} level"></div>
   </section>`;
+}
+
+function keysRow() {
+  if (!S.pro) return '';
+  const k = (cls, icon, label, sub, cap, style = '') => `<button class="talk pkey ${cls}" type="button" aria-pressed="false" ${style}>${icon}<span>${esc(label)}</span><small>${esc(sub)}</small><kbd>${cap}</kbd></button>`;
+  return `<section class="row" aria-label="Keys"><h2>Keys</h2><div class="pkeys">
+    ${k('reply', ICON.reply, 'Reply', 'Kim Hale · Director', 'R', 'data-strip="2"')}
+    ${k('alltalk', ICON.broadcast, 'All talk', '', 'A')}
+    ${k('ifb', ICON.ear, 'Eva Lind', 'Host IFB', 'Z')}
+    ${k('ifb', ICON.ear, 'Joe Park', 'Guest IFB', 'X')}
+  </div></section>`;
+}
+function feedsRow() {
+  if (!S.feeds) return '';
+  const card = (name, live, pub, ducked) => `<div class="feed" data-live="${live ? 'on' : 'off'}"><header><span class="sw">${ICON.program}</span><h3>${name}</h3>${ducked ? '<span class="duck">Duck</span>' : ''}<span class="fstate"><i></i>${live ? 'Live' : 'No source'}</span></header>
+    <div class="lis"><button class="ear" type="button" aria-pressed="true" aria-label="Listen ${name}"><span class="on">${ICON.ear}</span><span class="off">${ICON.earOff}</span></button><input type="range" min="0" max="100" value="78" style="--v:78%" aria-label="${name} level"><input class="pan" type="range" min="0" max="100" value="50" style="--v:50%" aria-label="${name} pan"><span class="panv">C</span></div>
+    ${pub ? `<div class="pub"><select aria-label="${name} input"><option>Default</option><option>Line In (USB)</option></select><button class="btn publish" type="button" aria-pressed="false">Publish</button></div>` : ''}</div>`;
+  return `<section class="row" aria-label="Feeds"><h2>Feeds</h2><div class="feeds">${card('Program', true, false, !!S.ear)}${card('Playback', false, S.pro, false)}</div></section>`;
+}
+function tallyChip() {
+  if (!S.tally) return '';
+  const label = { program: 'On air', preview: 'Preview', 'no-signal': 'No signal' }[S.tally];
+  return `<span class="chip tally" data-tally="${S.tally}" role="status"><i></i><b>${label}</b></span>`;
 }
 
 function callRow() {
@@ -443,7 +548,9 @@ function callRow() {
     <div class="acts"><button class="btn go" type="button" data-action="answer">${ICON.phone}Answer</button><button class="btn stop" type="button" data-action="decline">Decline</button></div></div></section>`;
   if (c) return `<section class="row" aria-label="Call"><h2>Call</h2><div class="call">${ICON.phone}<div><div class="who">${esc(c.who)}</div><div class="role">${c.state === 'live' ? `<span data-clock="call">0:00</span>` : 'Calling'}</div></div>
     <div class="acts"><button class="btn stop" type="button" data-action="hangup">${ICON.hang}Hang up</button></div></div></section>`;
-  return `<section class="row" aria-label="Crew"><h2>Crew</h2><div class="crew">${ROSTER.map(p => `<button class="person" type="button" ${p.on ? `data-action="call" data-who="${esc(p.name)}" data-role="${esc(p.role)}"` : 'aria-disabled="true"'} aria-label="Call ${esc(p.name)}, ${esc(p.role)}"><span class="dot"></span>${esc(p.name)} <small>${esc(p.role)}</small></button>`).join('')}</div></section>`;
+  const pill = p => `<button class="person" type="button" ${p.on ? `data-action="call" data-who="${esc(p.name)}" data-role="${esc(p.role)}"` : 'aria-disabled="true"'} aria-label="Call ${esc(p.name)}, ${esc(p.role)}"><span class="dot"></span>${esc(p.name)} <small>${esc(p.role)}</small></button>`;
+  const kill = p => `<span class="pp" data-keyed="${p.name === 'Kim Hale' ? 'on' : 'off'}">${pill(p)}<button class="kill" type="button" aria-label="Mic off ${esc(p.name)}">${ICON.micOff}<span>Mic off</span></button></span>`;
+  return `<section class="row" aria-label="Crew"><h2>Crew</h2><div class="crew">${ROSTER.map(p => S.pro ? kill(p) : pill(p)).join('')}</div></section>`;
 }
 
 window.RENDER = {
@@ -468,16 +575,20 @@ window.RENDER = {
       <button class="btn primary big" type="button" data-action="retry-full">Try again</button>
     </div></main>`,
   panel: () => `
-    <header class="top">${brand()}<span class="me"><b>${esc(ME.name)}</b> · ${esc(ME.role)}</span><span class="spacer"></span>
+    ${S.tally === 'program' || S.tally === 'preview' ? `<div class="tally-frame" data-tally="${S.tally}"></div>` : ''}
+    <header class="top">${brand()}<span class="me"><b>${esc(ME.name)}</b> · ${esc(S.pro ? 'Producer' : ME.role)}</span>${tallyChip()}${S.ear ? `<span class="chip ifbear" role="status">${ICON.ear}<b>IFB</b><span class="who">${esc(S.ear)}</span></span>` : ''}<span class="br"></span><span class="spacer"></span>
       <span class="keys"><kbd>1</kbd>–<kbd>9</kbd> Talk <kbd>⇧</kbd> Latch</span>
       ${S.mic ? `<span class="chip">${ICON.mic}<b>Headset Mic</b><span class="meter"><i></i></span></span>` : `<span class="chip status-bad">${ICON.micOff}<b class="status-bad">No mic</b></span>`}
       ${S.link === 'up' ? `<span class="chip"><span class="status-ok">${ICON.link}</span><b>42 ms</b></span>` : `<span class="chip"><span class="status-bad">${ICON.linkOff}</span><b>Offline</b></span>`}
       <button class="leave" type="button" data-action="leave" aria-label="Leave">${ICON.leave}<span>Leave</span></button>
       <div class="livebar" role="status">${ICON.mic}<span>Mic on</span><span data-live-label></span><span class="meter"><i></i></span></div>
+      ${S.killed ? `<div class="killbar" role="alert">${ICON.micOff}<span>Mic off</span><span class="by">${esc(S.killed)}</span><button class="ok" type="button" data-action="retry">OK</button></div>` : ''}
     </header>
     ${S.link === 'down' ? `<div class="alertbar bad" role="alert">${ICON.linkOff}<span>Reconnecting · attempt 3</span><button class="btn" type="button" data-action="reconnect">Retry now</button></div>` : ''}
     ${!S.mic ? `<div class="alertbar bad" role="alert">${ICON.micOff}<span>Mic blocked</span><button class="btn" type="button" data-action="allow-mic">Allow mic</button></div>` : ''}
     ${callRow()}
+    ${keysRow()}
+    ${feedsRow()}
     <main class="grid">${CHANNELS.map(tile).join('')}</main>`,
 };
 </script>
