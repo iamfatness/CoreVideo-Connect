@@ -1434,3 +1434,26 @@ async fn reply_target_naming_departed_session_never_fails() {
         .await;
     assert!(still_up(&mut b.ws).await);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn killed_member_feed_keeps_publishing() {
+    let s = pro_server().await;
+    let mut a = join(s.ws(), ALICE).await;
+    let mut b = join(s.ws(), BOB).await;
+    let mut p = join_with(s.ws(), PUB, offerer_with_feed().sdp).await;
+    p.ws.send(&ClientMsg::FeedPublish { feed: 1, on: true })
+        .await;
+    b.ws.until(RECV_TIMEOUT, |m| feed_live(m, &[1])).await;
+    a.ws.send(&ClientMsg::MicKill { session: p.session }).await;
+    p.ws.until(RECV_TIMEOUT, |m| matches!(m, ServerMsg::MicKilled { .. }))
+        .await;
+    // R29: the kill mutes the mic, never the feed.
+    assert!(
+        !sees(&mut b.ws, Duration::from_secs(1), |m| matches!(
+            m,
+            ServerMsg::FeedState { .. }
+        ))
+        .await
+    );
+    assert!(still_up(&mut p.ws).await);
+}

@@ -625,25 +625,26 @@ async fn feed_isolation_through_codec() {
 
     // B and T are assigned feed 1; everyone else (P itself included, though assigned) must not
     // hear it.
-    let from = Instant::now();
-    let emits = feed_talk(by(&clients, P), BURSTS).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let to = Instant::now();
-    let heard: Vec<Heard> = all.iter().map(|l| listen(l, from, to, &emits)).collect();
-    check("P feed 1", &all, &[B, T], &heard, BURSTS);
+    let from1 = Instant::now();
+    let emits1 = feed_talk(by(&clients, P), BURSTS).await;
+    let to1 = Instant::now();
 
     // Spec 7 / R29: a mic kill never stops a feed. D (controller) kills P; the feed still reaches
-    // exactly B and T.
+    // exactly B and T. (Analysis waits until both halves are done: the feed's 3 s stall rule must
+    // not see a gap the test made.)
     let p_session = by(&clients, P).session();
     by(&clients, D)
         .send(ClientMsg::MicKill { session: p_session })
         .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let from = Instant::now();
-    let emits = feed_talk(by(&clients, P), BURSTS).await;
+    let from2 = Instant::now();
+    let emits2 = feed_talk(by(&clients, P), BURSTS).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let to = Instant::now();
-    let heard: Vec<Heard> = all.iter().map(|l| listen(l, from, to, &emits)).collect();
+    let to2 = Instant::now();
+
+    let heard: Vec<Heard> = all.iter().map(|l| listen(l, from1, to1, &emits1)).collect();
+    check("P feed 1", &all, &[B, T], &heard, BURSTS);
+    let heard: Vec<Heard> = all.iter().map(|l| listen(l, from2, to2, &emits2)).collect();
     check("P feed 1 after a mic kill", &all, &[B, T], &heard, BURSTS);
 }
 
