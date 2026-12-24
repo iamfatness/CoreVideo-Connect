@@ -1,4 +1,6 @@
-//! The 10 ms tick: one personal mix-minus per listener.
+//! The 10 ms tick: one personal mix-minus per listener, computed once per group of listeners whose
+//! mixes are identical (spec section 6: same listen set, no own voice in it, same gains share one
+//! encoder).
 
 use std::collections::HashMap;
 
@@ -7,8 +9,168 @@ use connect_proto::{CallId, Reply, SessionId};
 use crate::calls::MAX_CALLS;
 use crate::feeds::{FEEDS, FeedMask};
 use crate::ifb::IfbMask;
-use crate::state::Mask;
+use crate::limiter::Limiter;
+use crate::state::{CHANNELS, Mask, MemberTable, Session};
 use crate::{FRAME, Mixer};
+
+/// Which mix a session's downlink carries after the last [`Mixer::mix`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stream {
+    /// Its own mix: its own voice, its own feed, a call, an IFB or a duck reaches it; it could not
+    /// join a shared mix without a break in its stream; or sharing is off.
+    Own,
+    /// The shared mix with this id ([`Mixer::shared_mix`]): every session on it gets the same
+    /// samples, so one encoder serves them all. Ids are never reused; a shared mix that had no
+    /// session at the end of a tick is gone, so an id seen for the first time is a new mix.
+    Shared(u64),
+}
+
+/// The stream a new shared mix continues ([`Mixer::shared_origin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Nothing: its first session had no stream yet.
+    New,
+    /// That session's own stream.
+    Own(SessionId),
+    /// That shared mix's stream.
+    Shared(u64),
+}
+
+/// Peak under -50 dBFS counts as silent for the stream-switch rule.
+const QUIET: f32 = 0.003_162_278;
+/// Ticks of silence (both sides) before a session may switch onto a shared mix already in use.
+/// Measured (connect-server `codec::tests::switch_click_report`, speech-like signal): after 2
+/// silent ticks the decoded switch still differs by -23 dBFS peak (the decoder's output lags the
+/// input), after 3 by -41 dBFS, after 5 by -90 dBFS (nothing).
+pub const QUIET_TICKS: u8 = 5;
+
+/// Everything that decides a listener's mix when nothing of its own reaches it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Key {
+    listen: Mask,
+    /// Listen gain and pan per channel; only the `listen` bits are set (the rest are 0).
+    gain: [f32; CHANNELS],
+    pan: [f32; CHANNELS],
+    feeds: FeedMask,
+    feed_gain: [f32; FEEDS],
+    feed_pan: [f32; FEEDS],
+}
+
+impl Key {
+    fn of(
+        listen: Mask,
+        gains: &[f32; CHANNELS],
+        pans: &[f32; CHANNELS],
+        feeds: FeedMask,
+        feed_gains: &[f32; FEEDS],
+        feed_pans: &[f32; FEEDS],
+    ) -> Key {
+        let mut k = Key {
+            listen,
+            gain: [0.0; CHANNELS],
+            pan: [0.0; CHANNELS],
+            feeds,
+            feed_gain: [0.0; FEEDS],
+            feed_pan: [0.0; FEEDS],
+        };
+        let mut bits = listen;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            k.gain[i] = gains[i];
+            k.pan[i] = pans[i];
+        }
+        let mut bits = feeds;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            k.feed_gain[i] = feed_gains[i];
+            k.feed_pan[i] = feed_pans[i];
+        }
+        k
+    }
+
+    /// FNV-1a over the key's words.
+    fn hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |w: u64| {
+            h ^= w;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        eat(self.listen as u64);
+        eat((self.listen >> 64) as u64);
+        let mut bits = self.listen;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            eat(((self.gain[i].to_bits() as u64) << 32) | self.pan[i].to_bits() as u64);
+        }
+        eat(self.feeds);
+        let mut bits = self.feeds;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            eat(((self.feed_gain[i].to_bits() as u64) << 32) | self.feed_pan[i].to_bits() as u64);
+        }
+        h
+    }
+}
+
+/// One shared mix.
+pub(crate) struct Group {
+    id: u64,
+    hash: u64,
+    key: Key,
+    limiter: Limiter,
+    buf: [f32; 2 * FRAME],
+    /// Sessions on it this tick.
+    members: usize,
+    /// Created this tick.
+    fresh: bool,
+    /// The stream it continues (set by its first session).
+    origin: Origin,
+    /// Consecutive ticks its output was under -50 dBFS.
+    quiet: u8,
+}
+
+/// The shared mixes, kept across ticks (their limiters carry state).
+pub(crate) struct Groups {
+    list: Vec<Group>,
+    /// Key hash to index in `list`.
+    by_hash: HashMap<u64, usize>,
+    next_id: u64,
+    /// Off: every session gets its own mix (tests compare both ways).
+    pub(crate) enabled: bool,
+}
+
+impl Groups {
+    pub fn new() -> Groups {
+        Groups {
+            list: Vec::new(),
+            by_hash: HashMap::new(),
+            next_id: 1,
+            enabled: true,
+        }
+    }
+
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.list.iter().position(|g| g.id == id)
+    }
+
+    /// Drops the mixes nobody is on after this tick; none is fresh any more.
+    fn retire_unused(&mut self) {
+        if self.list.iter().any(|g| g.members == 0) {
+            self.list.retain(|g| g.members > 0);
+            self.by_hash.clear();
+            for (i, g) in self.list.iter().enumerate() {
+                self.by_hash.insert(g.hash, i);
+            }
+        }
+        for g in &mut self.list {
+            g.fresh = false;
+        }
+    }
+}
 
 /// Largest input sample magnitude mixed; decoded Opus stays within +/-1, so this only bounds garbage.
 const MAX_INPUT: f32 = 4.0;
@@ -149,6 +311,13 @@ impl Mixer {
     /// when strictly louder); then the lower channel (or call) id; then the lower talker session.
     /// With no candidate the target stays. IFB routes and listen-only channels are never targets.
     /// A killed session's voice is never mixed.
+    ///
+    /// Shared mixes: listeners whose mix is identical this tick (same listen set, gains and pans,
+    /// same feed listens, levels and pans; no own voice or own feed, no call, no IFB keyed to their
+    /// member, no duck) share one mix and one limiter: [`Mixer::stream`] says which and
+    /// [`Mixer::shared_mix`] has its samples, the same as each of its sessions' `out`. A session
+    /// joins a shared mix only where its downlink stays continuous (see the join rule in the code);
+    /// a session leaving a shared mix takes its limiter state.
     pub fn mix(
         &mut self,
         voice: &HashMap<SessionId, [f32; FRAME]>,
@@ -240,13 +409,201 @@ impl Mixer {
 
         let release = self.release;
         let duck_gain = self.show.duck_gain;
+        let quiet_below = QUIET;
+
+        // Which mix each listener gets, and every listener's reply target (whatever its stream).
+        let groups = &mut self.groups;
+        for g in &mut groups.list {
+            g.members = 0;
+        }
+        for (slot, l) in self.sessions.iter_mut().enumerate() {
+            let member = &self.show.members[l.member];
+            let listen = l.listen & member.listen;
+            if let Some(r) = reply_for(scratch, slot, l, member, listen) {
+                l.reply = Some(r);
+            }
+            let feed_listen = l.feed_listen & member.feeds;
+            let alone = !groups.enabled
+                || l.duck != 1.0
+                // An IFB to its member is keyed: an IFB route or the duck applies.
+                || (member.talent_of != 0
+                    && scratch.keyers.iter().any(|k| k.ifbs & member.talent_of != 0))
+                || scratch.talkers.iter().any(|t| {
+                    let me = t.slot == slot || (l.person.is_some() && l.person == t.person);
+                    (me && t.channels & listen != 0) || t.partners[..t.n_partners].contains(&slot)
+                })
+                || scratch.feeds.iter().any(|f| {
+                    f.bit & feed_listen != 0
+                        && (f.slot == slot || (l.person.is_some() && l.person == f.person))
+                });
+            let target = if alone {
+                None
+            } else {
+                let key = Key::of(
+                    listen,
+                    &l.gain,
+                    &member.pan,
+                    feed_listen,
+                    &l.feed_gain,
+                    &l.feed_pan,
+                );
+                let hash = key.hash();
+                match groups.by_hash.get(&hash) {
+                    // A hash collision with a different key: this listener mixes alone.
+                    Some(&i) => (groups.list[i].key == key).then_some(i),
+                    None => {
+                        let i = groups.list.len();
+                        let id = groups.next_id;
+                        groups.next_id += 1;
+                        groups.list.push(Group {
+                            id,
+                            hash,
+                            key,
+                            limiter: Limiter::new(),
+                            buf: [0.0; 2 * FRAME],
+                            members: 0,
+                            fresh: true,
+                            origin: Origin::New,
+                            quiet: 0,
+                        });
+                        groups.by_hash.insert(hash, i);
+                        Some(i)
+                    }
+                }
+            };
+            let prev = match l.stream {
+                Stream::Shared(id) => groups.index_of(id),
+                Stream::Own => None,
+            };
+            let from = match l.stream {
+                Stream::Shared(id) => Origin::Shared(id),
+                Stream::Own if l.mixed => Origin::Own(l.id),
+                Stream::Own => Origin::New,
+            };
+            // Switching a listener's Opus stream to an encoder that coded different audio clicks,
+            // so a session joins a shared mix only when that is seamless: it stays on its mix; it
+            // starts a new mix (the node continues its encoder there); it comes from the stream a
+            // new mix continues; it has had no stream yet; or both it and the mix were silent
+            // (under -50 dBFS) for the last QUIET_TICKS ticks. Otherwise it mixes alone (cost only).
+            let join = target.filter(|&i| {
+                let g = &groups.list[i];
+                Some(i) == prev
+                    || (g.fresh && g.members == 0)
+                    || (g.fresh && g.origin == from)
+                    || from == Origin::New
+                    || (!g.fresh && l.quiet >= QUIET_TICKS && g.quiet >= QUIET_TICKS)
+            });
+            match join {
+                Some(i) => {
+                    if groups.list[i].fresh && groups.list[i].members == 0 {
+                        // It continues this session's stream: limiter state too.
+                        let lim = match prev {
+                            Some(p) => groups.list[p].limiter,
+                            None => l.limiter,
+                        };
+                        groups.list[i].origin = from;
+                        groups.list[i].limiter = lim;
+                    }
+                    groups.list[i].members += 1;
+                    l.stream = Stream::Shared(groups.list[i].id);
+                }
+                None => {
+                    if let Some(p) = prev {
+                        l.limiter = groups.list[p].limiter;
+                    }
+                    l.stream = Stream::Own;
+                }
+            }
+            l.mixed = true;
+        }
+
+        // The shared mixes: voice with no exclusion and no call or IFB route, then feeds at an
+        // unducked 1.0, exactly as each member's own mix would sum them.
+        for g in groups.list.iter_mut().filter(|g| g.members > 0) {
+            let k = &g.key;
+            let buf = &mut g.buf;
+            buf.fill(0.0);
+            let mut silent = true;
+            for t in &scratch.talkers {
+                let mut gain = 0.0f32;
+                let mut pan = 0.0f32;
+                let mut routed = false;
+                let mut routes = t.channels & k.listen;
+                while routes != 0 {
+                    let i = routes.trailing_zeros() as usize;
+                    routes &= routes - 1;
+                    if !routed || k.gain[i] > gain {
+                        gain = k.gain[i];
+                        pan = k.pan[i];
+                        routed = true;
+                    }
+                }
+                if !routed {
+                    continue;
+                }
+                silent = false;
+                add_panned(buf, &scratch.frames[t.frame], gain, pan);
+            }
+            if k.feeds != 0 {
+                let mut fed = false;
+                let mix = &mut scratch.feed_mix;
+                for f in &scratch.feeds {
+                    if f.bit & k.feeds == 0 {
+                        continue;
+                    }
+                    if !fed {
+                        mix.fill(0.0);
+                        fed = true;
+                    }
+                    add_panned(
+                        mix,
+                        &scratch.feed_frames[f.frame],
+                        k.feed_gain[f.index],
+                        k.feed_pan[f.index],
+                    );
+                }
+                if fed {
+                    silent = false;
+                    for (o, m) in buf
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(mix.as_chunks::<2>().0.iter())
+                    {
+                        o[0] += m[0] * 1.0;
+                        o[1] += m[1] * 1.0;
+                    }
+                }
+            }
+            g.limiter.process(buf, silent, release);
+            g.quiet = if peak(buf) < quiet_below {
+                g.quiet.saturating_add(1)
+            } else {
+                0
+            };
+        }
+
         for (slot, l) in self.sessions.iter_mut().enumerate() {
             let buf = out.entry(l.id).or_insert([0.0; 2 * FRAME]);
+            if let Stream::Shared(id) = l.stream {
+                match groups.list.iter().find(|g| g.id == id) {
+                    Some(g) => {
+                        buf.copy_from_slice(&g.buf);
+                        // Its own history: a session newer than the mix has fewer quiet ticks.
+                        l.quiet = if g.quiet > 0 {
+                            l.quiet.saturating_add(1)
+                        } else {
+                            0
+                        };
+                    }
+                    None => buf.fill(0.0),
+                }
+                continue;
+            }
             buf.fill(0.0);
             let member = &self.show.members[l.member];
             let listen = l.listen & member.listen;
             let mut silent = true;
-            let mut reply: Option<(f32, Reply)> = None;
             for t in &scratch.talkers {
                 // Never self: the same session, or another device of the same person.
                 if t.slot == slot || (l.person.is_some() && l.person == t.person) {
@@ -265,28 +622,8 @@ impl Mixer {
                         pan = member.pan[i];
                         routed = true;
                     }
-                    // Reply: only channels the listener's member may talk on.
-                    if member.talk & (1u128 << i) != 0 {
-                        let r = Reply::Channel {
-                            channel: i as u16 + 1,
-                            from: t.id,
-                        };
-                        if better_reply(l.gain[i], &r, &reply) {
-                            reply = Some((l.gain[i], r));
-                        }
-                    }
                 }
-                let in_call = t.partners[..t.n_partners].iter().position(|&p| p == slot);
-                if let Some(k) = in_call {
-                    let r = Reply::Call {
-                        call: t.calls[k],
-                        from: t.id,
-                    };
-                    if better_reply(1.0, &r, &reply) {
-                        reply = Some((1.0, r));
-                    }
-                }
-                let call = in_call.is_some();
+                let call = t.partners[..t.n_partners].contains(&slot);
                 let ifb = t.ifbs & member.talent_of != 0;
                 if (call || ifb) && (!routed || 1.0 > gain) {
                     gain = 1.0;
@@ -298,9 +635,6 @@ impl Mixer {
                 }
                 silent = false;
                 add_panned(buf, &scratch.frames[t.frame], gain, pan);
-            }
-            if let Some((_, r)) = reply {
-                l.reply = Some(r);
             }
 
             // Feeds, after voice: summed, then ducked on a one-tick ramp. The duck follows the
@@ -354,6 +688,95 @@ impl Mixer {
                 }
             }
             l.limiter.process(buf, silent, release);
+            l.quiet = if peak(buf) < quiet_below {
+                l.quiet.saturating_add(1)
+            } else {
+                0
+            };
+        }
+        groups.retire_unused();
+    }
+
+    /// Which mix `s`'s downlink carries after the last [`Mixer::mix`] (`None` for an unknown
+    /// session; [`Stream::Own`] before its first tick).
+    pub fn stream(&self, s: SessionId) -> Option<Stream> {
+        self.index.get(&s).map(|&slot| self.sessions[slot].stream)
+    }
+
+    /// The shared mixes of the last [`Mixer::mix`]: id, samples and how many sessions are on it.
+    pub fn shared(&self) -> impl Iterator<Item = (u64, &[f32; 2 * FRAME], usize)> {
+        self.groups
+            .list
+            .iter()
+            .filter(|g| g.members > 0)
+            .map(|g| (g.id, &g.buf, g.members))
+    }
+
+    /// The samples of shared mix `id` from the last [`Mixer::mix`].
+    pub fn shared_mix(&self, id: u64) -> Option<&[f32; 2 * FRAME]> {
+        self.groups
+            .list
+            .iter()
+            .find(|g| g.id == id && g.members > 0)
+            .map(|g| &g.buf)
+    }
+
+    /// The stream shared mix `id` continues: the node starts its encoder as a copy of that
+    /// stream's encoder, so the session that started the mix hears no break.
+    pub fn shared_origin(&self, id: u64) -> Option<Origin> {
+        self.groups
+            .list
+            .iter()
+            .find(|g| g.id == id && g.members > 0)
+            .map(|g| g.origin)
+    }
+
+    /// Turns sharing off (every session mixes alone, [`Stream::Own`]) or back on. On by default;
+    /// tests compare both.
+    #[doc(hidden)]
+    pub fn set_sharing(&mut self, on: bool) {
+        self.groups.enabled = on;
+    }
+}
+
+/// The reply candidate a listener gets this tick from the talkers (see [`Mixer::mix`]).
+fn reply_for(
+    scratch: &Scratch,
+    slot: usize,
+    l: &Session,
+    member: &MemberTable,
+    listen: Mask,
+) -> Option<Reply> {
+    let mut reply: Option<(f32, Reply)> = None;
+    for t in &scratch.talkers {
+        if t.slot == slot || (l.person.is_some() && l.person == t.person) {
+            continue;
+        }
+        let mut routes = t.channels & listen & member.talk;
+        while routes != 0 {
+            let i = routes.trailing_zeros() as usize;
+            routes &= routes - 1;
+            let r = Reply::Channel {
+                channel: i as u16 + 1,
+                from: t.id,
+            };
+            if better_reply(l.gain[i], &r, &reply) {
+                reply = Some((l.gain[i], r));
+            }
+        }
+        if let Some(k) = t.partners[..t.n_partners].iter().position(|&p| p == slot) {
+            let r = Reply::Call {
+                call: t.calls[k],
+                from: t.id,
+            };
+            if better_reply(1.0, &r, &reply) {
+                reply = Some((1.0, r));
+            }
         }
     }
+    reply.map(|(_, r)| r)
+}
+
+fn peak(buf: &[f32; 2 * FRAME]) -> f32 {
+    buf.iter().fold(0.0f32, |a, s| a.max(s.abs()))
 }

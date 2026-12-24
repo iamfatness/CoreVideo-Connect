@@ -8,6 +8,10 @@
 //! connect-load teardown --harness <url> --codes <codes.json> [--org o_...]
 //!
 //! step options: --step 20  --max 1000  --settle-s 10  --window-s 120
+//!               --limit-pct 0.1  (overruns a step may reach; the capacity verdict is 0.1)
+//!               --require <n>    (exit 1 unless a step of at least n clients passed: CI smoke)
+//!               --distinct-mixes (every client listens at its own level: one encode per client,
+//!                                 the worst case; default: listeners share one mix)
 //! ```
 //!
 //! Secrets come from the environment only: `CONNECT_LOAD_NODE_SECRET` (the node secret, for the
@@ -264,7 +268,17 @@ async fn run(mut a: Args) -> Result<()> {
         max: a.num("--max", 1000)? as usize,
         settle: Duration::from_secs(a.num("--settle-s", 10)?),
         window: Duration::from_secs(a.num("--window-s", 120)?),
+        limit: match a.opt("--limit-pct")? {
+            Some(v) => v.parse::<f64>().context("--limit-pct: not a number")? / 100.0,
+            None => OVERRUN_LIMIT,
+        },
+        distinct: a.flag("--distinct-mixes"),
     };
+    let require = a
+        .opt("--require")?
+        .map(|v| v.parse::<usize>())
+        .transpose()
+        .context("--require")?;
     a.done()?;
     let secret = env_secret("CONNECT_LOAD_NODE_SECRET")?;
     let (joins, stats) = match (node, test_key, worker, codes) {
@@ -302,12 +316,12 @@ async fn run(mut a: Args) -> Result<()> {
         plan.max,
         plan.settle.as_secs(),
         plan.window.as_secs(),
-        OVERRUN_LIMIT * 100.0,
+        plan.limit * 100.0,
         MEMBERS_PER_SHOW
     );
     let steps = measure(&joins, &stats, &secret, &plan, |s| {
         eprintln!(
-            "{:>5} clients ({:>3} talking): {:>7} ticks, {:>5} overruns ({:.3}%), lost {}, min listener rx {:.1} pkt/s, node sessions {}",
+            "{:>5} clients ({:>3} talking): {:>7} ticks, {:>5} overruns ({:.3}%), lost {}, min listener rx {:.1} pkt/s, node sessions {}, encodes/tick {:.1}",
             s.clients,
             s.talkers,
             s.ticks,
@@ -315,7 +329,8 @@ async fn run(mut a: Args) -> Result<()> {
             s.overrun_ratio() * 100.0,
             s.lost,
             s.min_rx_pps,
-            s.node_sessions
+            s.node_sessions,
+            s.encodes_per_tick
         );
         println!(
             "{}",
@@ -323,19 +338,23 @@ async fn run(mut a: Args) -> Result<()> {
                 "clients": s.clients, "talkers": s.talkers, "ticks": s.ticks,
                 "overruns": s.overruns, "overrun_ratio": s.overrun_ratio(), "lost": s.lost,
                 "min_rx_pps": s.min_rx_pps, "node_sessions": s.node_sessions,
+                "encodes_per_tick": s.encodes_per_tick,
             })
         );
     })
     .await?;
-    match capacity(&steps) {
+    let cap = capacity(&steps, plan.limit);
+    match cap {
         Some(n) => eprintln!("capacity: {n} members (last step at or under the limit)"),
         None => eprintln!("capacity: below the first step ({})", plan.step),
     }
-    if steps
-        .last()
-        .is_some_and(|s| s.overrun_ratio() <= OVERRUN_LIMIT && s.lost == 0)
-    {
+    if steps.last().is_some_and(|s| s.passes(plan.limit)) {
         eprintln!("note: stopped at --max before the limit was reached");
+    }
+    if let Some(need) = require
+        && cap.is_none_or(|n| n < need)
+    {
+        bail!("required {need} members at the limit; the node held {cap:?}");
     }
     Ok(())
 }

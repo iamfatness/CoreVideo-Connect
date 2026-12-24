@@ -4,7 +4,7 @@
 //! - [`set_thread_role`]: per-thread scheduling. Linux: the media and `udp-rx` threads run
 //!   `SCHED_FIFO`, which an unprivileged process may use up to its `RLIMIT_RTPRIO` (cloud nodes run
 //!   the container with `--ulimit rtprio=60`; `CAP_SYS_NICE` also works), the media thread with
-//!   a 1 µs timer slack; encode workers stay `SCHED_OTHER`. Windows: media and `udp-rx` at
+//!   a 1 µs timer slack; encode workers are set to `SCHED_OTHER` (not inherited). Windows: media and `udp-rx` at
 //!   time-critical priority, encode workers one step below. When the OS refuses, the thread keeps
 //!   its default scheduling and one warning is logged; [`rt_state`] reports which applies.
 //! - [`Sleeper`]: sleeps to an absolute deadline and spins only the margin the OS has recently
@@ -102,7 +102,21 @@ pub fn set_thread_role(role: Role) {
     let prio = match role {
         Role::Media => FIFO_MEDIA,
         Role::UdpRx => FIFO_UDP_RX,
-        Role::Encode => return,
+        Role::Encode => {
+            // A thread inherits its creator's policy, and the pool starts lazily on a media
+            // thread's first tick: set SCHED_OTHER explicitly, so encodes never hold a core away
+            // from the tokio control threads.
+            let param = libc::sched_param { sched_priority: 0 };
+            // SAFETY: pid 0 is the calling thread; `param` outlives the call.
+            let r = unsafe { libc::sched_setscheduler(0, libc::SCHED_OTHER, &param) };
+            if r != 0 {
+                tracing::warn!(
+                    "encode worker SCHED_OTHER: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+            return;
+        }
     };
     if role == Role::Media {
         // SAFETY: prctl with an integer argument; affects only the calling thread.
@@ -147,12 +161,11 @@ pub fn set_thread_role(role: Role) {
 #[cfg(not(any(target_os = "linux", windows)))]
 pub fn set_thread_role(_role: Role) {}
 
-/// Encode workers: one per core but one, leaving a core to the media and socket threads.
+/// Encode workers: one per core. A media thread hands its encodes to the pool and blocks until
+/// they are done (`ThreadPool::install`), so it needs no core of its own while they run; with one
+/// worker fewer than cores, a 2-vCPU node encoded on one core and left the other idle.
 pub fn encode_threads() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .saturating_sub(1)
-        .max(1)
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 /// Least spin margin.

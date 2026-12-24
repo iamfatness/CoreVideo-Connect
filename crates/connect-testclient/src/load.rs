@@ -223,6 +223,8 @@ pub struct NodeStats {
     pub ticks: u64,
     pub overruns: u64,
     pub sessions: u64,
+    /// Opus encodes run (0 from a node that does not report them).
+    pub encodes: u64,
 }
 
 /// Reads `GET /internal/stats` with the node secret.
@@ -246,6 +248,7 @@ pub async fn node_stats(http: &reqwest::Client, url: &Url, secret: &str) -> Resu
         ticks: n("ticks")?,
         overruns: n("overruns")?,
         sessions: n("sessions")?,
+        encodes: v["encodes"].as_u64().unwrap_or(0),
     })
 }
 
@@ -344,10 +347,13 @@ fn local_ip_towards(ip: IpAddr) -> Result<IpAddr> {
 
 impl LoadClient {
     /// Joins at `ws` with `token`; a talker latches its first talk channel once media is up.
+    /// `listen_db` sets the listen level on [`LOAD_CHANNEL`] (a level no other client uses gives
+    /// this client a mix of its own: the worst case for the node's shared encoders).
     pub async fn join(
         ws: &Url,
         token: &str,
         talker: bool,
+        listen_db: Option<f32>,
         tls: &Arc<rustls::ClientConfig>,
     ) -> Result<LoadClient> {
         str0m::crypto::from_feature_flags().install_process_default();
@@ -455,6 +461,16 @@ impl LoadClient {
             sink.send(Message::Text(serde_json::to_string(&key)?.into()))
                 .await
                 .context("send Key")?;
+        }
+        if let Some(level_db) = listen_db {
+            let listen = ClientMsg::Listen {
+                channel: LOAD_CHANNEL,
+                on: true,
+                level_db,
+            };
+            sink.send(Message::Text(serde_json::to_string(&listen)?.into()))
+                .await
+                .context("send Listen")?;
         }
         Ok(LoadClient {
             shared,
@@ -597,9 +613,16 @@ pub struct Step {
     /// Lowest personal-mix packet rate any listener saw, per second (100 when nothing is lost).
     pub min_rx_pps: f64,
     pub node_sessions: u64,
+    /// Opus encodes per tick (one per distinct mix).
+    pub encodes_per_tick: f64,
 }
 
 impl Step {
+    /// Overruns at or under `limit` and no client lost.
+    pub fn passes(&self, limit: f64) -> bool {
+        self.overrun_ratio() <= limit && self.lost == 0
+    }
+
     pub fn overrun_ratio(&self) -> f64 {
         if self.ticks == 0 {
             0.0
@@ -618,9 +641,19 @@ pub struct Plan {
     pub max: usize,
     pub settle: Duration,
     pub window: Duration,
+    /// Overrun ratio a step may reach and pass ([`OVERRUN_LIMIT`] for the capacity verdict).
+    pub limit: f64,
+    /// Every client listens at its own level ([`distinct_level`]): one mix, so one encode, per
+    /// client. Off: the load shape's listeners all share one mix.
+    pub distinct: bool,
 }
 
-/// Steps the client count by `plan.step` until overruns pass [`OVERRUN_LIMIT`] over a window,
+/// Client `k`'s listen level when every client gets its own mix: 0.0, -0.1, ... -59.9 dB.
+pub fn distinct_level(k: usize) -> f32 {
+    -((k % 600) as f32) / 10.0
+}
+
+/// Steps the client count by `plan.step` until overruns pass `plan.limit` over a window,
 /// a client is lost, or `plan.max` is reached. `on_step` sees each step as it finishes. Returns
 /// every step; the capacity is the last passing step's client count.
 pub async fn measure(
@@ -647,7 +680,8 @@ pub async fn measure(
             {
                 bail!("client {k} was placed on {ws}, not on the node being measured ({stats})");
             }
-            let c = LoadClient::join(&ws, &token, is_talker(k), &tls)
+            let level = plan.distinct.then(|| distinct_level(k));
+            let c = LoadClient::join(&ws, &token, is_talker(k), level, &tls)
                 .await
                 .with_context(|| format!("client {k}"))?;
             clients.push(c);
@@ -678,9 +712,14 @@ pub async fn measure(
                 0.0
             },
             node_sessions: s1.sessions,
+            encodes_per_tick: if s1.ticks > s0.ticks {
+                (s1.encodes - s0.encodes) as f64 / (s1.ticks - s0.ticks) as f64
+            } else {
+                0.0
+            },
         };
         on_step(&step);
-        let done = step.overrun_ratio() > OVERRUN_LIMIT || step.lost > 0;
+        let done = !step.passes(plan.limit);
         steps.push(step);
         if done {
             break;
@@ -689,11 +728,11 @@ pub async fn measure(
     Ok(steps)
 }
 
-/// The capacity the steps show: the largest client count whose step passed, if any.
-pub fn capacity(steps: &[Step]) -> Option<usize> {
+/// The capacity the steps show: the largest client count whose step passed `limit`, if any.
+pub fn capacity(steps: &[Step], limit: f64) -> Option<usize> {
     steps
         .iter()
-        .filter(|s| s.overrun_ratio() <= OVERRUN_LIMIT && s.lost == 0)
+        .filter(|s| s.passes(limit))
         .map(|s| s.clients)
         .max()
 }

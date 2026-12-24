@@ -33,12 +33,13 @@ use connect_proto::{
 
 pub use calls::MAX_CALLS;
 pub use limiter::{CEILING, RELEASE_S};
+pub use mix::{Origin, QUIET_TICKS, Stream};
 
 use calls::Calls;
 use feeds::Publishers;
 use ifb::ifb_bit;
 use limiter::Release;
-use mix::Scratch;
+use mix::{Groups, Scratch};
 use state::{Session, Show, bit, clamp_level, db_to_gain};
 
 /// Sample rate, Hz.
@@ -73,6 +74,7 @@ pub struct Mixer {
     publishers: Publishers,
     release: Release,
     scratch: Scratch,
+    groups: Groups,
 }
 
 impl Mixer {
@@ -85,6 +87,7 @@ impl Mixer {
             publishers: Publishers::new(),
             release: Release::new(),
             scratch: Scratch::new(),
+            groups: Groups::new(),
         }
     }
 

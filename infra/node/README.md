@@ -56,7 +56,7 @@ copied by `turn-certs.sh`; renewals reach it by SIGUSR2 without dropping allocat
 ### Real time
 
 The media and `udp-rx` threads ask for `SCHED_FIFO` (50 and 51), the media thread also sets a 1 µs
-timer slack, and the encode pool (one worker per core but one) stays `SCHED_OTHER`
+timer slack, and the encode pool (one worker per core) is set to `SCHED_OTHER`
 (`crates/connect-server/src/media/clock.rs`). The image runs as a non-root user, and a non-root
 process may use `SCHED_FIFO` up to its `RLIMIT_RTPRIO`, so the unit runs the container with
 `--ulimit rtprio=60` (Docker gives non-root container processes no effective capabilities, so the
@@ -74,7 +74,11 @@ aws ec2 get-console-output --latest --instance-id <i-...> --query Output --outpu
 ```
 
 `GET https://n-<id>.connect.corevideo.io/internal/stats` with `Authorization: Bearer <node secret>`
-answers `{ticks, overruns, sessions, shows, rt}`. The node secret is
+answers `{ticks, overruns, sessions, shows, rt, encodes, max_jitter_extra, phase_ns}`:
+`max_jitter_extra` is the largest server jitter-buffer extra delay seen (frames of 10 ms, 0-3); `encodes` counts Opus encodes
+(one per distinct mix per tick) and `phase_ns` the time spent in each tick phase (`decode`, `mix`,
+`encode`, `send`, `rest`, and `input`: packets and commands handled between ticks), all shows,
+nanoseconds; difference two reads to see where a tick goes. The node secret is
 `base64url(HMAC-SHA256(NODE_SECRET_KEY, "corevideo-connect node secret v1:<id>"))`:
 
 ```sh
@@ -161,6 +165,24 @@ need the AMI, but replacing one from the template does.
 `connect-load` (`crates/connect-testclient`) joins listeners in steps of 20 (one in ten latches the
 talk channel and sends Opus every 10 ms) and reads the node's tick and overrun counters
 (`/internal/stats`) over a 2-minute window per step, stopping when overruns pass 0.1% of ticks.
+Each step also prints the node's Opus encodes per tick (one per distinct mix: in the load shape,
+one per talker plus one shared by every listener). `--limit-pct <p>` changes the overrun limit a
+step may reach and `--require <n>` exits 1 unless a step of at least `n` clients passed (the CI
+`node capacity smoke` job). `--distinct-mixes` makes every client listen at its own level, so no
+two mixes match: one encode per client, the worst case.
+
+**Capacity depends on mix diversity.** The node encodes once per distinct mix (listeners with the
+same listen set, levels and pans share one encoder; talkers, IFB talent, feed publishers and
+ducked listeners mix alone), and encoding is most of a tick. Measured 2026-12-24 in a Docker
+container limited to 2 CPUs (desktop i7-14700K; a c7i.large encodes 2-3x slower, so expect less):
+
+| Show shape | Members at <= 0.1% overruns |
+|---|---|
+| Load shape: one channel, 1 in 10 talking, listeners share one mix (11 encodes per 100 members) | a full 100-member show; 400 per node as 4 shows (500: CPU saturated) |
+| Every mix distinct (`--distinct-mixes`, one encode per member) | 140 per node (100 in one show) |
+
+CI gates on a 2-CPU-pinned runner at 1% overruns: 100 members in the load shape and 60 with
+distinct mixes. Re-measure on a c7i.large before changing `servers settings --capacity`.
 
 Against a cloud node (plan Task 11 step 3; run from a second instance in the same region): Connect
 has no admin HTTP API, so the load shows (one channel, 100 guest members each, no guest slots) are

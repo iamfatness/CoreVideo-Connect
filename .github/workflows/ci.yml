@@ -136,3 +136,48 @@ jobs:
         run: infra/node/test/boot-test.sh
       - name: Boot unit retry under systemd (Upholds starts the dependents)
         run: infra/node/test/systemd-test.sh
+
+  # Capacity regression gate on a local node pinned to 2 CPUs (a c7i.large has 2 vCPUs), clients on
+  # the other CPUs; each step must keep tick overruns at or under 1% (runner noise; the capacity
+  # verdict itself is 0.1%). Best case: one 100-member load show (one channel, 1 in 10 talking),
+  # whose listeners share one mix (11 encodes per tick). Before the shared encoders and the all-core
+  # encode pool this shape ran 100 encodes per tick on one thread and collapsed (10% overruns on a
+  # fast desktop, 96% on c7i.large). Worst case: 60 clients that each listen at their own level, so
+  # every mix is distinct (60 encodes per tick); see infra/node/README.md "Measuring capacity".
+  capacity:
+    name: node capacity smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the load node and connect-load (release)
+        run: |
+          cargo build --release --locked -p connect-server --example load-node
+          cargo build --release --locked -p connect-testclient --bin connect-load
+      - name: 100 members on 2 CPUs
+        env:
+          CONNECT_LOAD_NODE_SECRET: ci-capacity-smoke-secret
+          CONNECT_LOAD_SHOWS: "1"
+        run: |
+          nproc
+          taskset -c 0,1 target/release/examples/load-node > load-node.log 2>&1 &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:18080/healthz >/dev/null && break; sleep 0.2; done
+          taskset -c 2-$(( $(nproc) - 1 )) target/release/connect-load run \
+            --node ws://127.0.0.1:18080/ws --test-key \
+            --step 100 --max 100 --settle-s 5 --window-s 30 --limit-pct 1 --require 100
+          kill %1 && wait || true
+      - name: 60 members with distinct mixes on 2 CPUs (worst case)
+        env:
+          CONNECT_LOAD_NODE_SECRET: ci-capacity-smoke-secret
+          CONNECT_LOAD_SHOWS: "1"
+        run: |
+          taskset -c 0,1 target/release/examples/load-node >> load-node.log 2>&1 &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:18080/healthz >/dev/null && break; sleep 0.2; done
+          taskset -c 2-$(( $(nproc) - 1 )) target/release/connect-load run \
+            --node ws://127.0.0.1:18080/ws --test-key --distinct-mixes \
+            --step 60 --max 60 --settle-s 5 --window-s 30 --limit-pct 1 --require 60
+      - name: Node log
+        if: always()
+        run: cat load-node.log || true
