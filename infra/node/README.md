@@ -164,6 +164,10 @@ need the AMI, but replacing one from the template does.
 `connect-load` (`crates/connect-testclient`) joins listeners in steps of 20 (one in ten latches the
 talk channel and sends Opus every 10 ms) and reads the node's tick and overrun counters
 (`/internal/stats`) over a 2-minute window per step, stopping when overruns pass 0.1% of ticks.
+Each step also prints the node's Opus encodes per tick (one per distinct mix: in the load shape,
+one per talker plus one shared by every listener). `--limit-pct <p>` changes the overrun limit a
+step may reach and `--require <n>` exits 1 unless a step of at least `n` clients passed (the CI
+`node capacity smoke` job).
 
 Against a cloud node (plan Task 11 step 3; run from a second instance in the same region):
 

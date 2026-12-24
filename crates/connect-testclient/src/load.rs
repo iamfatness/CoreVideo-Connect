@@ -223,6 +223,8 @@ pub struct NodeStats {
     pub ticks: u64,
     pub overruns: u64,
     pub sessions: u64,
+    /// Opus encodes run (0 from a node that does not report them).
+    pub encodes: u64,
 }
 
 /// Reads `GET /internal/stats` with the node secret.
@@ -246,6 +248,7 @@ pub async fn node_stats(http: &reqwest::Client, url: &Url, secret: &str) -> Resu
         ticks: n("ticks")?,
         overruns: n("overruns")?,
         sessions: n("sessions")?,
+        encodes: v["encodes"].as_u64().unwrap_or(0),
     })
 }
 
@@ -597,9 +600,16 @@ pub struct Step {
     /// Lowest personal-mix packet rate any listener saw, per second (100 when nothing is lost).
     pub min_rx_pps: f64,
     pub node_sessions: u64,
+    /// Opus encodes per tick (one per distinct mix).
+    pub encodes_per_tick: f64,
 }
 
 impl Step {
+    /// Overruns at or under `limit` and no client lost.
+    pub fn passes(&self, limit: f64) -> bool {
+        self.overrun_ratio() <= limit && self.lost == 0
+    }
+
     pub fn overrun_ratio(&self) -> f64 {
         if self.ticks == 0 {
             0.0
@@ -618,9 +628,11 @@ pub struct Plan {
     pub max: usize,
     pub settle: Duration,
     pub window: Duration,
+    /// Overrun ratio a step may reach and pass ([`OVERRUN_LIMIT`] for the capacity verdict).
+    pub limit: f64,
 }
 
-/// Steps the client count by `plan.step` until overruns pass [`OVERRUN_LIMIT`] over a window,
+/// Steps the client count by `plan.step` until overruns pass `plan.limit` over a window,
 /// a client is lost, or `plan.max` is reached. `on_step` sees each step as it finishes. Returns
 /// every step; the capacity is the last passing step's client count.
 pub async fn measure(
@@ -678,9 +690,14 @@ pub async fn measure(
                 0.0
             },
             node_sessions: s1.sessions,
+            encodes_per_tick: if s1.ticks > s0.ticks {
+                (s1.encodes - s0.encodes) as f64 / (s1.ticks - s0.ticks) as f64
+            } else {
+                0.0
+            },
         };
         on_step(&step);
-        let done = step.overrun_ratio() > OVERRUN_LIMIT || step.lost > 0;
+        let done = !step.passes(plan.limit);
         steps.push(step);
         if done {
             break;
@@ -689,11 +706,11 @@ pub async fn measure(
     Ok(steps)
 }
 
-/// The capacity the steps show: the largest client count whose step passed, if any.
-pub fn capacity(steps: &[Step]) -> Option<usize> {
+/// The capacity the steps show: the largest client count whose step passed `limit`, if any.
+pub fn capacity(steps: &[Step], limit: f64) -> Option<usize> {
     steps
         .iter()
-        .filter(|s| s.overrun_ratio() <= OVERRUN_LIMIT && s.lost == 0)
+        .filter(|s| s.passes(limit))
         .map(|s| s.clients)
         .max()
 }
