@@ -152,7 +152,8 @@ need the AMI, but replacing one from the template does.
 - `infra/node/test/boot-test.sh` (Docker, no cloud; CI job `node image`): `boot.sh` and
   `turn-certs.sh` in Amazon Linux 2023 against a fake IMDSv2 and Worker (first boot, stop/start with
   new IPs and a spent code, a spent code on a fresh disk, a damaged `node.env`), then coturn on the
-  rendered config: it relays with a credential minted as the Worker mints it, refuses another node's
+  rendered config (each check runs once, after coturn answers STUN and the test peer's socket is
+  bound; bounded polls, no fixed sleeps): it relays with a credential minted as the Worker mints it, refuses another node's
   or an expired credential and any peer but the mixer, loads the certificate and reloads it on
   SIGUSR2.
 - `infra/node/test/systemd-test.sh` (Docker `--privileged`; CI job `node image`): every unit passes

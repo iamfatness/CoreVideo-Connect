@@ -105,26 +105,49 @@ ip=$(hostname -i | cut -d" " -f1)
 sed -e "s/@PUBLIC_IP@/$ip/g; s/@PRIVATE_IP@/$ip/g; s/@HOST@/turn.test/g; s/@REALM@/connect.test/g" \
     -e "s/@TURN_SECRET@/TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT_/g" -e "s|/etc/coturn/tls/|/w/tls/|"     /w/turnserver.conf.in >/tmp/turnserver.conf
 exec turnserver -c /tmp/turnserver.conf' >/dev/null
-sleep 3
-# REST credentials exactly as services/connect/src/turn.ts mints them.
+# REST credentials exactly as services/connect/src/turn.ts mints them. Each check runs once, after
+# coturn and the peer are ready: coturn answers a STUN binding request on 3478 and the peer's UDP
+# socket is bound (a check sent before coturn listens fails at once with "recv: Connection
+# refused", which a fixed sleep after `docker run` let happen on a slow runner).
 docker exec connect-turn-test sh -c '
 ip=$(hostname -i | cut -d" " -f1)
+fail() { echo "FAIL: $*"; exit 1; }
+ready() { # ready <what> <seconds> <command...>: polls the command until it succeeds or time runs out.
+  what=$1; limit=$2; shift 2; start=$(date +%s)
+  until "$@" >/dev/null 2>&1; do
+    [ $(( $(date +%s) - start )) -lt "$limit" ] || fail "$what not ready after ${limit} s"
+    sleep 0.1
+  done
+  echo "$what ready after $(( $(date +%s) - start )) s"
+}
+ready coturn 30 turnutils_stunclient -t 200 $ip
 turnutils_peer -L $ip -p 3480 >/dev/null 2>&1 &
-sleep 1
+ready peer 10 grep -qi ":0D98 " /proc/net/udp
 secret=TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT_
 cred() { printf %s "$1" | openssl dgst -sha1 -hmac "$2" -binary | base64; }
-relay() { timeout 15 turnutils_uclient -e "$1" -r 3480 -n 20 -m 1 -u "$2" -w "$3" $ip 2>&1 | grep -c "tot_recv_msgs=40" || true; }
-fail() { echo "FAIL: $*"; exit 1; }
+# Counts the runs that got all 40 echoes back; on a miss, what uclient said goes to stderr.
+relay() {
+  out=$(timeout 15 turnutils_uclient -e "$1" -r 3480 -n 20 -m 1 -u "$2" -w "$3" $ip 2>&1)
+  n=$(printf "%s
+" "$out" | grep -c "tot_recv_msgs=40" || true)
+  [ "$n" = "$4" ] || printf "%s
+" "$out" | tail -8 >&2
+  echo "$n"
+}
 u="$(( $(date +%s) + 86400 )):mb_abcdefghijklmnop"
-[ "$(relay $ip "$u" "$(cred "$u" $secret)")" = 1 ] || fail "minted credential relays to the mixer"
-[ "$(relay $ip "$u" "$(cred "$u" other-secret)")" = 0 ] || fail "another node'"'"'s credential is refused"
+[ "$(relay $ip "$u" "$(cred "$u" $secret)" 1)" = 1 ] || fail "minted credential relays to the mixer"
+[ "$(relay $ip "$u" "$(cred "$u" other-secret)" 0)" = 0 ] || fail "another node'"'"'s credential is refused"
 old="$(( $(date +%s) - 10 )):mb_abcdefghijklmnop"
-[ "$(relay $ip "$old" "$(cred "$old" $secret)")" = 0 ] || fail "an expired credential is refused"
-[ "$(relay 169.254.169.254 "$u" "$(cred "$u" $secret)")" = 0 ] || fail "no relay to the metadata service"
-[ "$(relay 10.1.2.3 "$u" "$(cred "$u" $secret)")" = 0 ] || fail "no relay into the VPC"
+[ "$(relay $ip "$old" "$(cred "$old" $secret)" 0)" = 0 ] || fail "an expired credential is refused"
+[ "$(relay 169.254.169.254 "$u" "$(cred "$u" $secret)" 0)" = 0 ] || fail "no relay to the metadata service"
+[ "$(relay 10.1.2.3 "$u" "$(cred "$u" $secret)" 0)" = 0 ] || fail "no relay into the VPC"
 echo "turn auth ok"'
 docker kill --signal=USR2 connect-turn-test >/dev/null
-sleep 2
+# Wait (bounded) for the reload to be logged rather than a fixed time.
+for _ in $(seq 100); do
+	docker logs connect-turn-test 2>&1 | grep -qi "Reloading TLS certificates" && break
+	sleep 0.1
+done
 logs=$(docker logs connect-turn-test 2>&1)
 [[ "$(docker inspect -f '{{.State.Running}}' connect-turn-test)" == true ]] || {
 	echo "$logs" | tail -20
