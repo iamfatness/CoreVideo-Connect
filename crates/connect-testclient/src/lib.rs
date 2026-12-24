@@ -897,7 +897,9 @@ fn net_loop(
             let now = Instant::now();
             let time = f.rtp as u32;
             if f.pad_before {
-                // Padding only: the next sequence number, the previous packet's RTP time.
+                // Padding only: the next sequence number and, as Chrome does, the RTP time of the
+                // packet sent before it on this uplink (a probe's first padding packet included);
+                // only before the uplink's very first packet is it one frame before this frame.
                 let prev = up.last_time.unwrap_or(time.wrapping_sub(FRAME as u32));
                 stream.write_rtp(RtpWrite::new(p, up.seq.into(), prev, now, Vec::new()));
                 up.seq += 1;

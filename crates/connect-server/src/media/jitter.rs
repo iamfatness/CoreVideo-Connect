@@ -9,7 +9,11 @@
 //! loss concealment. A sequence number that never arrives while the next packet present continues
 //! the RTP time without a gap (RTP padding: Chrome probes with padding-only packets on the audio
 //! SSRC when transport-cc is negotiated, and the node drops them before the buffer) held no audio:
-//! it is skipped, never concealed. A standing depth above `target + 2` is cut back to `target` by
+//! it is skipped, never concealed. A lost frame next to padding numbers is still rebuilt from the
+//! FEC of the packet that follows it in RTP time. A padding run is only skipped while the packet
+//! after it is within the ring ([`SLOTS`], 64 sequence numbers) of the play point; a longer run
+//! makes that packet "too far ahead" and the stream re-anchors after about 100 ms of concealment
+//! (Chrome sends 3 per probe on audio). A standing depth above `target + 2` is cut back to `target` by
 //! dropping the oldest frames, so a burst never builds lasting delay.
 //!
 //! The buffer never decodes; [`JitterBuffer::tick`] says what to decode. It allocates nothing once
@@ -23,7 +27,9 @@ pub const MAX_EXTRA: usize = 3;
 pub const DRAIN_TICKS: u32 = 50;
 /// Ticks of concealment after a stream stops before the buffer forgets it and goes idle (100 ms).
 pub const IDLE_AFTER_TICKS: u32 = 10;
-/// Samples (RTP time units at 48 kHz) in one 10 ms frame.
+/// Samples (RTP time units at 48 kHz) in one 10 ms frame. Every input is assumed to send 10 ms
+/// frames (the answer carries `a=ptime:10`): a sender of 20 ms frames steps its RTP time by 960, so
+/// its padding gaps are not recognised and are concealed as before.
 pub const FRAME: usize = 480;
 /// Ring size. Sequence numbers further ahead than this of the play point are refused.
 const SLOTS: usize = 64;
@@ -210,13 +216,15 @@ impl JitterBuffer {
             self.target -= 1;
             self.since_underrun = 0;
             // Drop one standing frame so the lower target is the real delay.
+            // The oldest held packet goes, even when `next` itself is a padding number or lost.
             if let State::Playing { next } = self.state
                 && self.len > self.target
-                && self.take(next).is_some()
+                && let Some(oldest) = self.oldest_from(next)
+                && self.take(oldest).is_some()
             {
                 self.dropped += 1;
                 self.state = State::Playing {
-                    next: next.wrapping_add(1),
+                    next: oldest.wrapping_add(1),
                 };
             }
         }
@@ -285,11 +293,16 @@ impl JitterBuffer {
             };
             return Play::Plc;
         }
-        if !self.has(next)
-            && let Some(last) = self.played
-            && let Some(present) = self.oldest_from(next)
-            && let Some(t) = self.time_of(present)
-            && t.wrapping_sub(last) as i32 <= FRAME as i32
+        // `next` missing: frames of RTP time between the last played frame and the next packet held.
+        let ahead = match (self.has(next), self.played) {
+            (false, Some(last)) => self
+                .oldest_from(next)
+                .and_then(|present| Some((present, self.time_of(present)?)))
+                .map(|(present, t)| (present, t.wrapping_sub(last) as i32)),
+            _ => None,
+        };
+        if let Some((present, gap)) = ahead
+            && gap <= FRAME as i32
         {
             // The missing numbers carried no audio (padding): the RTP time runs on without a gap.
             next = present;
@@ -298,14 +311,21 @@ impl JitterBuffer {
             next: next.wrapping_add(1),
         };
         if let Some(d) = self.take(next) {
-            Play::Packet(d)
-        } else {
-            // A lost frame: concealed, one frame on in RTP time.
-            self.played = self.played.map(|t| t.wrapping_add(FRAME as u32));
-            match self.peek(next.wrapping_add(1)) {
-                Some(d) => Play::Fec(d),
-                None => Play::Plc,
-            }
+            return Play::Packet(d);
+        }
+        // A lost frame: concealed, one frame on in RTP time.
+        self.played = self.played.map(|t| t.wrapping_add(FRAME as u32));
+        let fec_from = match ahead {
+            // The next packet held is the frame right after the lost one (padding numbers may sit
+            // between them, before or after the loss): its FEC rebuilds it.
+            Some((present, gap)) if gap == 2 * FRAME as i32 => Some(present),
+            Some(_) => None,
+            // No RTP time to go by: the packet with the next sequence number.
+            None => Some(next.wrapping_add(1)),
+        };
+        match fec_from.and_then(|s| self.peek(s)) {
+            Some(d) => Play::Fec(d),
+            None => Play::Plc,
         }
     }
 

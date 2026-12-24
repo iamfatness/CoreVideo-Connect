@@ -308,3 +308,70 @@ fn lost_frame_with_time_gap_still_uses_fec() {
     assert!(matches!(j.tick(), Play::Fec(d) if seq_of(&d) == 11));
     assert_eq!(packet(&j.tick()), Some(11));
 }
+
+/// A padding number then a lost frame (N played, N+1 padding, N+2 lost, N+3 the frame after the
+/// lost one): the lost frame is rebuilt from N+3's FEC, then N+3 plays.
+#[test]
+fn padding_then_loss_rebuilds_from_fec() {
+    let mut j = JitterBuffer::new();
+    for i in 0..10u16 {
+        j.push(i, t(i), p(i));
+        assert_eq!(packet(&j.tick()), Some(i));
+    }
+    // 10: padding (RTP time of 9); 11: lost (frame 10); 12: frame 11.
+    j.push(12, t(11), p(12));
+    j.push(13, t(12), p(13));
+    assert!(matches!(j.tick(), Play::Fec(d) if seq_of(&d) == 12));
+    assert_eq!(packet(&j.tick()), Some(12));
+    assert_eq!(packet(&j.tick()), Some(13));
+}
+
+/// A lost frame then a padding number (N played, N+1 lost, N+2 padding, N+3 the frame after the
+/// lost one): the lost frame is rebuilt from N+3's FEC, then N+3 plays.
+#[test]
+fn loss_then_padding_rebuilds_from_fec() {
+    let mut j = JitterBuffer::new();
+    for i in 0..10u16 {
+        j.push(i, t(i), p(i));
+        assert_eq!(packet(&j.tick()), Some(i));
+    }
+    // 10: lost (frame 10); 11: padding (RTP time of frame 10); 12: frame 11.
+    j.push(12, t(11), p(12));
+    j.push(13, t(12), p(13));
+    assert!(matches!(j.tick(), Play::Fec(d) if seq_of(&d) == 12));
+    assert_eq!(packet(&j.tick()), Some(12));
+    assert_eq!(packet(&j.tick()), Some(13));
+}
+
+/// The drain drops the oldest standing frame even when the number due is a padding number: the
+/// delay really comes back down to "play at the first tick after arrival".
+#[test]
+fn drain_drops_a_frame_when_next_is_padding() {
+    let mut j = JitterBuffer::new();
+    // Every frame is followed by a padding number: frame k has sequence number 2k.
+    let seq = |k: u16| 2 * k;
+    let time = |k: u16| u32::from(k) * FRAME as u32;
+    for k in 0..5u16 {
+        j.push(seq(k), time(k), p(seq(k)));
+        assert_eq!(packet(&j.tick()), Some(seq(k)));
+    }
+    // One frame late: an underrun, one frame of extra delay.
+    assert_eq!(j.tick(), Play::Plc);
+    assert_eq!(j.extra(), 1);
+    let mut k = 5u16;
+    j.push(seq(k), time(k), p(seq(k)));
+    k += 1;
+    for _ in 0..DRAIN_TICKS + 5 {
+        j.push(seq(k), time(k), p(seq(k)));
+        k += 1;
+        j.tick();
+    }
+    assert_eq!(j.extra(), 0, "drained");
+    // The standing frame is gone: each frame plays at the first tick after it arrives.
+    for _ in 0..5 {
+        j.push(seq(k), time(k), p(seq(k)));
+        assert_eq!(packet(&j.tick()), Some(seq(k)));
+        assert_eq!(j.depth(), 0);
+        k += 1;
+    }
+}
