@@ -231,7 +231,7 @@ pub mod test_hooks {
     }
 }
 
-/// The pool every show's parallel encodes run on: one worker per core but one
+/// The pool every show's parallel encodes run on: one worker per core
 /// ([`clock::encode_threads`]), scheduled below the media threads ([`clock::Role::Encode`]).
 fn encode_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();

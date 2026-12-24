@@ -56,7 +56,7 @@ copied by `turn-certs.sh`; renewals reach it by SIGUSR2 without dropping allocat
 ### Real time
 
 The media and `udp-rx` threads ask for `SCHED_FIFO` (50 and 51), the media thread also sets a 1 µs
-timer slack, and the encode pool (one worker per core but one) stays `SCHED_OTHER`
+timer slack, and the encode pool (one worker per core) is set to `SCHED_OTHER`
 (`crates/connect-server/src/media/clock.rs`). The image runs as a non-root user, and a non-root
 process may use `SCHED_FIFO` up to its `RLIMIT_RTPRIO`, so the unit runs the container with
 `--ulimit rtprio=60` (Docker gives non-root container processes no effective capabilities, so the

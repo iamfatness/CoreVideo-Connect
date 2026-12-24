@@ -193,8 +193,8 @@ REST shared secret, relays only to the node's own mixer, user-quota 48 / total-q
 `test/boot-test.sh` (Docker only; CI job `node image`). TURN credentials for join answers: `src/turn.ts`
 in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConnection`
 (`web/src/net/session.ts` `peerConfig`). Real-time scheduling: `crates/connect-server/src/media/clock.rs`
-(Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` sized
-cores-1; Windows time-critical, encode pool one step below; refused -> one warning, `rt` in
+(Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` (set, not inherited) sized
+one per core (a media thread blocks while its encodes run); Windows time-critical, encode pool one step below; refused -> one warning, `rt` in
 `/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,
 20-300 µs). Capacity: `connect-load` (`crates/connect-testclient/src/bin/connect-load.rs`, `load.rs`)
 and the local node `cargo run -p connect-server --example load-node` (trusts the test key; examples
