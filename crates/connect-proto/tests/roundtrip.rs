@@ -251,19 +251,19 @@ fn validate_rejects_duplicate_channel_ids() {
 }
 
 #[test]
-fn validate_rejects_129_channels_and_101_members() {
+fn validate_rejects_129_channels_and_too_many_members() {
     // 129 channels: ids cannot all be in 1..=128 and unique, but the count check comes first.
     let cfg = show((1..=129).map(|i| channel(i as ChannelId)).collect(), vec![]);
     assert_eq!(validate(&cfg), Err(ConfigError::TooManyChannels));
 
-    let members = (0..101)
+    let members = (0..MAX_MEMBERS + 1)
         .map(|i| member(&format!("mb_{i:016}"), vec![]))
         .collect();
     let cfg = show(vec![channel(1)], members);
     assert_eq!(validate(&cfg), Err(ConfigError::TooManyMembers));
 
     // The limits themselves are allowed.
-    let members = (0..100)
+    let members = (0..MAX_MEMBERS)
         .map(|i| member(&format!("mb_{i:016}"), vec![assign(1)]))
         .collect();
     let cfg = show((1..=128).map(channel).collect(), members);

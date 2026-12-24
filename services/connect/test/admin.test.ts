@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
+import { MAX_MEMBERS } from "../src/validate";
 import { ADMIN, call, createLink, memberId, NODE, orgId, personId, post, put, seedShow, showId, testDeps } from "./helpers";
 
 const version = async (show: string) =>
@@ -177,10 +178,10 @@ describe("admin writes", () => {
     expect(res.status).toBe(400);
   });
 
-  it("member_count_capped_at_100", async () => {
+  it("member_count_capped_at_max_members", async () => {
     const deps = testDeps();
     const s = await seedShow(deps); // 2 members
-    const ids = Array.from({ length: 98 }, () => memberId());
+    const ids = Array.from({ length: MAX_MEMBERS - 2 }, () => memberId());
     for (const id of ids) expect((await put(deps, `/api/admin/shows/${s.show}/members/${id}`, member())).status).toBe(200);
     expect((await put(deps, `/api/admin/shows/${s.show}/members/${memberId()}`, member())).status).toBe(400);
     // Updating an existing member at the cap is still allowed.

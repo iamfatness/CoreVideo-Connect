@@ -99,7 +99,12 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   disabled, still hears), `latency` (30 bursts A to B, p50/p95 to `test-results/latency.json`, reported not
   gated), `a11y` (axe on join, Starting, Show full and the panel idle, talking, in a call, connection lost and audio
   did not connect, light and dark: no serious or critical violations; screenshots in
-  `target/e2e-browser/shots/`)
+  `target/e2e-browser/shots/`), `coldstart` (remote mode only: Join on a stopped node to first audio).
+  **Remote mode** (live proof against a deployed Worker): `CONNECT_E2E_ORIGIN=https://connect.corevideo.io`
+  and `CONNECT_E2E_SEED=<file>` from `remote-seed.ts` (a test show of its own, seeded through the admin
+  CLI) start nothing local; the e2e build is served for the origin's pages, `/api` and the nodes are
+  real; the spent-link counter sits beside the seed file. `CONNECT_E2E_RELAY=b` (comma list) forces those
+  members to `iceTransportPolicy: "relay"` and asserts the selected path is TURN. Results: `docs/latency.md`
 - `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it
   trusts the committed test key (examples build with dev-dependencies) and refuses a non-loopback Worker
   or a `CONNECT_NODE_ID`. Never a node build; the `connect-server` binary still refuses the test key
@@ -163,7 +168,9 @@ cores-1; Windows time-critical, encode pool one step below; refused -> one warni
 `/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,
 20-300 µs). Capacity: `connect-load` (`crates/connect-testclient/src/bin/connect-load.rs`, `load.rs`)
 and the local node `cargo run -p connect-server --example load-node` (trusts the test key; examples
-build with dev-dependencies).
+build with dev-dependencies). Production measurement and its limits: `docs/capacity.md` (`setup --first`
+picks the load show index; load shows take the maximum guest slots so each is placed alone on an empty
+node; `run --start` skips the low steps).
 
 ## Build and test
 
@@ -197,6 +204,9 @@ npm run typecheck -w web
 npm test -w web                        # vitest: reducer, SDP munging, join flow
 npm run build -w web                   # web/dist, served by the Worker
 cd tests/e2e-browser && npx playwright test   # about 3 minutes
+# live proof against production (owner yes; keep the seed file under target/):
+CONNECT_URL=https://connect.corevideo.io CONNECT_ADMIN_KEY=... node tests/e2e-browser/remote-seed.ts --out target/e2e-remote/seed.json
+CONNECT_E2E_ORIGIN=https://connect.corevideo.io CONNECT_E2E_SEED=../../target/e2e-remote/seed.json npx playwright test isolation latency
 ```
 
 After changing `services/connect/wrangler.jsonc`, regenerate `worker-configuration.d.ts` with
@@ -220,7 +230,9 @@ Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Ac
 - Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 0-30 ms extra (floor = play at the
   first tick after arrival); client 20-60 ms. Server SDP answer carries `a=ptime:10`; padding-only RTP
   packets are dropped before decode. LAN gate 75 ms p95 wired native (spike: docs/spikes/2026-12-latency-budget.md).
-- Up to 128 channels and 100 members per show.
+- Up to 128 channels and 28 members per show: floor(70% of the measured node capacity, 40 members on
+  `c7i.large`; `docs/capacity.md`). Re-measure and raise both limits together (`connect-proto`
+  `MAX_MEMBERS`, the Worker's `validate.ts`).
 - WebRTC DTLS-SRTP on every media path, WSS on control; **no unencrypted mode exists** (local dev uses
   `ws://localhost` only; the server refuses non-loopback plain WS).
 - Channel access is enforced in the mixer from show config, **never from client claims**.

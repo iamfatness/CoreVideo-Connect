@@ -42,7 +42,7 @@ use crate::{FRAME, RATE, UP_BITRATE, UP_LOSS_PERC, sign_test_token, test_claims}
 /// Organisation of the load-test shows.
 pub const LOAD_ORG: &str = "o_connectloadtest0";
 /// Members per load show (the per-show limit).
-pub const MEMBERS_PER_SHOW: usize = 100;
+pub const MEMBERS_PER_SHOW: usize = connect_proto::MAX_MEMBERS;
 /// One client in this many talks.
 pub const TALKER_EVERY: usize = 10;
 /// The channel everyone in a load show talks and listens on.
@@ -605,6 +605,8 @@ pub const OVERRUN_LIMIT: f64 = 0.001;
 
 /// Measurement settings.
 pub struct Plan {
+    /// The first step's client count (the earlier counts are skipped, not measured).
+    pub start: usize,
     pub step: usize,
     pub max: usize,
     pub settle: Duration,
@@ -629,7 +631,12 @@ pub async fn measure(
     let mut steps = Vec::new();
     let mut target = 0;
     while target < plan.max {
-        target = (target + plan.step).min(plan.max);
+        target = if target == 0 {
+            plan.start.max(1)
+        } else {
+            target + plan.step
+        }
+        .min(plan.max);
         while clients.len() < target {
             let k = clients.len();
             let (ws, token) = joins.join(k).await?;
@@ -741,8 +748,8 @@ mod tests {
     fn one_in_ten_talks_and_shows_fill_in_order() {
         assert_eq!((0..100).filter(|k| is_talker(*k)).count(), 10);
         assert_eq!(slot(0), (0, 0));
-        assert_eq!(slot(99), (0, 99));
-        assert_eq!(slot(100), (1, 0));
+        assert_eq!(slot(MEMBERS_PER_SHOW - 1), (0, MEMBERS_PER_SHOW - 1));
+        assert_eq!(slot(MEMBERS_PER_SHOW), (1, 0));
     }
 
     #[test]

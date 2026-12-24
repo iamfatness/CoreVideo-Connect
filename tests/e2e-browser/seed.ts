@@ -11,7 +11,15 @@
 //    reconnects inside a page rejoin without spending, which `rejoin.spec.ts` proves).
 //
 // Everything lives under target/e2e-browser/ (gitignored). The returned teardown stops both
-// processes. Tests read target/e2e-browser/seed.json and CONNECT_E2E_ORIGIN.
+// processes. Tests read target/e2e-browser/seed.json.
+//
+// Remote mode (live proof against a deployed Worker): with CONNECT_E2E_ORIGIN (for example
+// https://connect.corevideo.io) and CONNECT_E2E_SEED (a seed file written by remote-seed.ts for a
+// test show of its own), nothing local is started. The e2e web build (chirp mic, PCM recorder) is
+// served to the browser for that origin's pages (helpers.ts routes them), so the Worker, the
+// capacity manager, the node, TURN and the network are all the real ones; only the page code is the
+// test build. CONNECT_E2E_RELAY=b (comma-separated members) forces those members' peers to
+// iceTransportPolicy "relay" (TURN on the node only).
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -36,7 +44,14 @@ export type Seed = {
   origin: string;
   show: string;
   members: Record<"a" | "b" | "c" | "d", { id: string; name: string; codes: string[] }>;
+  /** Remote mode: the e2e web build served for the origin's pages. */
+  web?: string;
+  /** Remote mode: the spent-link counter, kept beside the seed file so later runs skip spent links. */
+  used?: string;
 };
+
+/** The e2e web build (`npm run build:e2e -w web`). */
+export const E2E_WEB = join(ROOT, "target", "e2e-web", "dist");
 
 const SHOW = "s_e2eshow000000000";
 const ORG = "o_e2eorg0000000000";
@@ -46,7 +61,7 @@ const ADMIN_KEY = "e2e-admin-key-not-a-secret-0123456789ab";
 const NODE_SECRET = "e2e-node-secret-not-a-secret-0123456789";
 
 /** Direction A's show: 12 channels. */
-const CHANNELS = [
+export const CHANNELS = [
   [1, "Production", "#e8606f"],
   [2, "Director", "#ef8a4c"],
   [3, "Cameras", "#d9a326"],
@@ -66,7 +81,7 @@ const a = (channel: number, talk: boolean, listen: boolean): Assign => ({ channe
 
 // A: the talker. B: listens on 1 (the mockup's Camera 3 panel). C: listens on 2 only, never 1.
 // D: joins without a mic, talk and listen on 1.
-const MEMBERS = {
+export const MEMBERS = {
   a: { id: "mb_aaaaaaaaaaaaaaaa", name: "Kim Hale", assigns: [a(1, true, true), a(2, true, true), a(3, true, true)] },
   b: {
     id: "mb_bbbbbbbbbbbbbbbb",
@@ -92,7 +107,7 @@ function freePort(): Promise<number> {
   });
 }
 
-function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string {
+export function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string {
   // npm/npx/cargo are .cmd shims on Windows (a shell is needed); their arguments never hold spaces.
   const shell = WIN && cmd !== "node";
   const r = spawnSync(cmd, args, { cwd: opts.cwd ?? ROOT, env: opts.env ?? withCargoPath(), shell, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -137,9 +152,22 @@ async function waitFor(url: string, what: string, ms: number, proc: ChildProcess
   throw new Error(`${what} not up at ${url} within ${ms} ms; see logs in ${SCRATCH}`);
 }
 
+/** Remote mode: no local stack; the seed file names the deployed origin and its test show. */
+function remoteSetup(origin: string): () => Promise<void> {
+  const file = process.env.CONNECT_E2E_SEED;
+  if (!file) throw new Error("CONNECT_E2E_ORIGIN needs CONNECT_E2E_SEED (a seed file from remote-seed.ts)");
+  const seed = JSON.parse(readFileSync(file, "utf8")) as Seed;
+  if (seed.origin !== origin) throw new Error(`seed file is for ${seed.origin}, not ${origin}`);
+  run("npm", ["run", "build:e2e", "-w", "web"]);
+  run("cargo", ["build", "-p", "chirp", "--bin", "chirp"]);
+  writeFileSync(SEED_FILE, JSON.stringify({ ...seed, web: E2E_WEB, used: `${file}.used.json` } satisfies Seed, null, 2));
+  return async () => {};
+}
+
 export default async function globalSetup(): Promise<() => Promise<void>> {
   rmSync(SCRATCH, { recursive: true, force: true });
   mkdirSync(SCRATCH, { recursive: true });
+  if (process.env.CONNECT_E2E_ORIGIN) return remoteSetup(process.env.CONNECT_E2E_ORIGIN);
 
   run("npm", ["run", "build:e2e", "-w", "web"]);
   run("cargo", ["build", "-p", "connect-server", "--example", "devnode", "-p", "chirp", "--bin", "chirp"]);
@@ -178,7 +206,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       "--port", String(workerPort),
       "--persist-to", persist,
       "--env-file", envFile,
-      "--assets", join(ROOT, "target", "e2e-web", "dist"),
+      "--assets", E2E_WEB,
       "--show-interactive-dev-session=false",
       "--log-level", "warn",
     ],
@@ -236,7 +264,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     }
     const seed: Seed = { origin, show: SHOW, members };
     writeFileSync(SEED_FILE, JSON.stringify(seed, null, 2));
-    process.env.CONNECT_E2E_ORIGIN = origin;
   } catch (e) {
     await teardown();
     throw e;

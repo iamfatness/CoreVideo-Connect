@@ -10,7 +10,7 @@ use crate::{ChannelId, MemberId, ShowId};
 /// Most channels a show may have.
 pub const MAX_CHANNELS: usize = 128;
 /// Most members a show may have.
-pub const MAX_MEMBERS: usize = 100;
+pub const MAX_MEMBERS: usize = 28;
 /// Lowest valid channel id.
 pub const MIN_CHANNEL_ID: ChannelId = 1;
 /// Highest valid channel id.
@@ -74,7 +74,7 @@ pub enum ConfigError {
     DuplicateChannelId,
     #[error("more than 128 channels")]
     TooManyChannels,
-    #[error("more than 100 members")]
+    #[error("more than {} members", MAX_MEMBERS)]
     TooManyMembers,
     #[error("duplicate member id")]
     DuplicateMemberId,
@@ -87,7 +87,7 @@ pub enum ConfigError {
 }
 
 /// Checks a show config before anything uses it: ids unique, channel ids `1..=128`,
-/// at most 128 channels and 100 members, levels and pans in range, and every assign
+/// at most 128 channels and [`MAX_MEMBERS`] members, levels and pans in range, and every assign
 /// referencing a channel the show has. NaN levels and pans are rejected.
 pub fn validate(cfg: &ShowConfig) -> Result<(), ConfigError> {
     if cfg.channels.len() > MAX_CHANNELS {

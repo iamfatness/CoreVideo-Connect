@@ -13,7 +13,7 @@ import { MEMBER_ID, ORG_ID, SHOW_ID } from "./sign";
 
 // connect-proto constants.
 export const MAX_CHANNELS = 128;
-export const MAX_MEMBERS = 100;
+export const MAX_MEMBERS = 28;
 export const MIN_CHANNEL_ID = 1;
 export const MAX_CHANNEL_ID = 128;
 export const MIN_LEVEL_DB = -60;

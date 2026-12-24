@@ -4,7 +4,7 @@
 import { expect, test } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join as joinPath } from "node:path";
-import { heard, join, latch, match, percentile } from "./helpers";
+import { heard, iceRoute, join, latch, match, percentile, seed } from "./helpers";
 
 const BURSTS = 30;
 const OUT = joinPath(import.meta.dirname, "test-results", "latency.json");
@@ -29,6 +29,8 @@ test("latency: A to B, 30 bursts", async ({ browser }) => {
     min_ms: Number(Math.min(...ms).toFixed(1)),
     max_ms: Number(Math.max(...ms).toFixed(1)),
     samples_ms: ms.map((x) => Number(x.toFixed(1))),
+    // Remote mode: each page's ICE path (host/srflx direct, or relay through TURN on the node).
+    ...(seed().web ? { origin: seed().origin, ice: { a: await iceRoute(a), b: await iceRoute(b) } } : {}),
     definition: "emit = probe onset on the talker page's audio clock; receive = onset in the listener's recorded remote mix; both mapped to wall clock via getOutputTimestamp; device I/O excluded",
   };
   mkdirSync(dirname(OUT), { recursive: true });

@@ -4,10 +4,11 @@
 //! ```text
 //! connect-load run   --node <ws-url> --test-key            [step options]   local node (trusts the test key)
 //! connect-load run   --worker <url> --codes <codes.json>   [step options]   production: guest links
-//! connect-load setup --worker <url> --shows <K> --out <codes.json> [--org o_...] [--expires-days 2]
+//! connect-load setup --worker <url> --shows <K> [--first 0] --out <codes.json> [--org o_...] [--expires-days 2]
 //! connect-load teardown --worker <url> --codes <codes.json>
 //!
-//! step options: --step 20  --max 1000  --settle-s 10  --window-s 120
+//! step options: --start <step>  --step 20  --max 1000  --settle-s 10  --window-s 120
+//! (`--start` is the first step's client count; the default is one step)
 //! ```
 //!
 //! Secrets come from the environment only: `CONNECT_LOAD_NODE_SECRET` (the node secret, for the
@@ -72,6 +73,9 @@ impl Args {
     }
 }
 
+/// Guest slots of a load show: the Worker's maximum (`MAX_GUEST_SLOTS`), above 70% of any node.
+const LOAD_GUEST_SLOTS: usize = 100;
+
 fn env_secret(name: &str) -> Result<String> {
     let v = std::env::var(name).with_context(|| format!("set {name}"))?;
     if v.trim().is_empty() {
@@ -112,10 +116,14 @@ async fn admin(
     Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
 }
 
-/// Creates `shows` load shows (one channel, 100 guest-link members each, no guest slots) and one
-/// guest link per member, and writes the codes.
+/// Creates `shows` load shows from index `--first` (one channel, [`MEMBERS_PER_SHOW`] guest-link
+/// members each) and one guest link per member, and writes the codes. Guest-link members are not
+/// crew, so a show's placement reserves only its guest slots: each load show sets the most the
+/// Worker allows, so it is placed alone on an empty node (the node being measured) instead of as
+/// one slot on whichever running node is fullest.
 async fn setup(mut a: Args) -> Result<()> {
     let worker = a.url("--worker")?.context("--worker")?;
+    let first = a.num("--first", 0)? as usize;
     let shows = a.num("--shows", 2)? as usize;
     let out = a.opt("--out")?.context("--out")?;
     let org = a.opt("--org")?.unwrap_or_else(|| LOAD_ORG.into());
@@ -127,7 +135,7 @@ async fn setup(mut a: Args) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     let mut codes = Vec::new();
-    for i in 0..shows {
+    for i in first..first + shows {
         let cfg = load_show(i);
         let show = &cfg.show;
         let base = worker.join(&format!("api/admin/shows/{show}"))?;
@@ -136,7 +144,9 @@ async fn setup(mut a: Args) -> Result<()> {
             &key,
             reqwest::Method::PUT,
             base.clone(),
-            Some(serde_json::json!({ "org": org, "name": cfg.name, "guest_slots": 0 })),
+            Some(serde_json::json!({
+                "org": org, "name": cfg.name, "guest_slots": LOAD_GUEST_SLOTS,
+            })),
         )
         .await?;
         admin(
@@ -216,8 +226,10 @@ async fn run(mut a: Args) -> Result<()> {
     let test_key = a.flag("--test-key");
     let worker = a.url("--worker")?;
     let codes = a.opt("--codes")?;
+    let step = a.num("--step", 20)?.max(1) as usize;
     let plan = Plan {
-        step: a.num("--step", 20)?.max(1) as usize,
+        start: a.num("--start", step as u64)? as usize,
+        step,
         max: a.num("--max", 1000)? as usize,
         settle: Duration::from_secs(a.num("--settle-s", 10)?),
         window: Duration::from_secs(a.num("--window-s", 120)?),

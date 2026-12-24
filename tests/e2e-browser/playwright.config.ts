@@ -23,6 +23,8 @@ export default defineConfig({
         // The node's ICE candidate is 127.0.0.1.
         "--allow-loopback-in-peer-connection",
         "--use-fake-ui-for-media-stream",
+        // CONNECT_E2E_NETLOG=<file>: Chrome's net log (DNS answers, sockets) for a failing remote run.
+        ...(process.env.CONNECT_E2E_NETLOG ? [`--log-net-log=${process.env.CONNECT_E2E_NETLOG}`, "--net-log-capture-mode=Default"] : []),
       ],
     },
   },
