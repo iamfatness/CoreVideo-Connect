@@ -382,7 +382,7 @@ impl ShowHandle {
 }
 
 /// Polls the show's config version every 2 s while it runs; a newer valid config goes to the mixer
-/// and to the tally follower (a version bump resubscribes; the last PIN removed unsubscribes).
+/// and to the tally follower (a slug change resubscribes; the last PIN removed unsubscribes).
 async fn poll_config(node: Arc<Node>, show: ShowId, rt: Arc<ShowRuntime>) {
     let mut every = tokio::time::interval(CONFIG_POLL);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

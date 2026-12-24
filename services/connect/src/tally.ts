@@ -9,8 +9,14 @@
 // only for a show live on that node; the static NODE_SECRET only while STATIC_NODE_URL is set).
 // Then: WebSocket upgrade only (426), unknown show 404, archived show 409. The stream is opened
 // under the show's platform slug as stored now (the tally show name is the slug, case-sensitive, no
-// trailing slash), so a re-slugged show's next relay follows the new slug; the slug change also
-// bumps the config version, on which the node reconnects.
+// trailing slash), so a re-slugged show's next relay follows the new slug. The node learns the slug
+// from the show config (`slug`) and reconnects only when it changes.
+//
+// Sockets are authorized at the upgrade only: the 101 is passed through and the Worker plays no
+// further part in the stream. A node whose placement ends, or a show archived mid-run, keeps its open
+// stream until the node closes it: the same show it was authorized for a moment ago, never another
+// one. The node closes it when its last PIN-bound member or the show itself goes, and any reconnect
+// is authorized afresh (403 or 409, after which the node backs off slowly).
 //
 // Upstream: the TALLY service binding. TALLY_DEV_URL (the dev harness's fake tally, local dev and
 // Playwright, where the binding stays unresolved) is used instead only with ALLOW_TEST_KEY = "1";

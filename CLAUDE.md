@@ -17,7 +17,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 
 - `crates/connect-proto/` wire messages and show config types (serde), TypeScript export (ts-rs).
   `PROTOCOL_VERSION = 2` (feeds, IFBs, roles view, tally, pro-key messages). The v2 config fields
-  (`feeds`, `ifbs`, `ifb_duck_db`, member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
+  (`feeds`, `ifbs`, `ifb_duck_db`, `slug` (the platform show slug, tally show name; absent = `None`), member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
   default to nothing granted (duck -12 dB) when absent, so a pre-v2 config parses and grants the same.
   The Worker serves them resolved from role templates and member overrides (`services/connect/src/roles.ts`); the
   node acts on every v2 client message (see `connect-server` below).
@@ -109,12 +109,14 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `Program` / `Preview` / `Clear`), re-evaluated on each feed message, join or config change and at
   least every 100 ms, sent only on change; a member without a PIN gets `Tally { state: None }` once.
   Per running show `tally::follow` subscribes only while some member has a PIN (closed when the last
-  is removed), resubscribes on every config version bump (a slug change bumps it; the node never
-  sees the slug), and after a source ends. `HttpTallySource` holds one WebSocket per show to the
+  is removed), resubscribes only when the show's `slug` (`ShowConfig.slug`, its tally show name)
+  changes (on every config version bump when an older Worker sends no slug), and after a source ends. `HttpTallySource` holds one WebSocket per show to the
   Worker's `GET /internal/shows/:id/tally` with the node secret (wss with rustls/aws-lc-rs, webpki
   roots), checks every message against the tally contract (bad message: logged, `NoSignal`),
   reconnects with backoff 0.5, 1, 2, 4, 5 s, waits a 429's `retry-after` (the tally service allows
-  16 internal sockets per show), asks `state` after 4 s quiet and reconnects after 10 s;
+  16 internal sockets per show), backs off 30 s then 60 s after a lasting refusal (any other 4xx,
+  500, 502; warned once, then debug while it repeats), asks `state` after 4 s quiet and reconnects
+  after 10 s (only tally text counts as liveness, never ping, pong or binary);
   `StaticTallySource` (`publish`, `silence`) drives tests (`tests/tally.rs`, which also runs a fake
   Worker relay). `start`/`run` take the tally source; `main.rs` and `devnode` build `HttpTallySource`
   from `CONNECT_WORKER_URL` and the node secret. Sessions are removed (keys and
@@ -208,7 +210,9 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   (`src/tally.ts`, `GET /internal/shows/:id/tally`: same node-secret rule, WebSocket upgrade only
   (426), unknown show 404, archived 409; passes through the `TALLY` binding's
   (`corevideo-tally`, entrypoint `TallyInternal`) `/<slug>/watch-all` stream untouched under the slug
-  stored now; a 429 is passed on with its retry-after; `TALLY_DEV_URL` (the dev harness fake) replaces
+  stored now; authorized at the upgrade only: the 101 is passed through, so a node whose placement
+  ends or whose show is archived mid-run keeps its open stream (that same show) until it closes it
+  itself, when its last PIN-bound member or the show goes; a 429 is passed on with its retry-after; `TALLY_DEV_URL` (the dev harness fake) replaces
   the binding only with `ALLOW_TEST_KEY = "1"`, else 500 misconfigured; in vitest the binding is
   `test/stubs/tally.js`, which serves the fixture and names the path it was asked in `x-stub-path`;
   `tests/fixtures/tally-watch-all.json` is a verbatim copy of cvp-platform-core

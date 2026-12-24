@@ -12,7 +12,8 @@ use common::*;
 use connect_proto::{ServerMsg, ShowConfig, TallyState};
 use connect_server::session::CONFIG_POLL;
 use connect_server::tally::{
-    HttpTallySource, StaticTallySource, TALLY_STALE, TallyFeed, TallySource, tally_state,
+    HttpTallySource, REFUSED_BACKOFF, StaticTallySource, TALLY_STALE, TallyFeed, TallySource,
+    tally_state,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
@@ -308,8 +309,8 @@ struct RelayState {
     auths: Vec<String>,
     /// Sent on connect and on "state".
     initial: Option<String>,
-    /// Answer upgrades 429 with retry-after 30.
-    reject: bool,
+    /// Refuse upgrades with this status (429 carries retry-after 30).
+    reject: Option<u16>,
     conns: Vec<tokio::sync::mpsc::UnboundedSender<Option<String>>>,
 }
 
@@ -371,12 +372,12 @@ async fn serve_relay(tcp: tokio::net::TcpStream, st: Arc<Mutex<RelayState>>) {
                 .unwrap_or("")
                 .to_string(),
         );
-        if s.reject {
-            let mut r = ErrorResponse::new(Some(
-                "{\"error\":\"too many internal sockets for this show\"}".into(),
-            ));
-            *r.status_mut() = StatusCode::TOO_MANY_REQUESTS;
-            r.headers_mut().insert("retry-after", "30".parse().unwrap());
+        if let Some(code) = s.reject {
+            let mut r = ErrorResponse::new(Some("{\"error\":\"refused\"}".into()));
+            *r.status_mut() = StatusCode::from_u16(code).unwrap();
+            if code == 429 {
+                r.headers_mut().insert("retry-after", "30".parse().unwrap());
+            }
             return Err(r);
         }
         Ok(resp)
@@ -484,9 +485,9 @@ async fn node_subscribes_to_tally_only_with_a_bound_pin() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn slug_change_moves_tally_subscription() {
-    // The node never sees the slug: the Worker opens the tally stream under the slug current when
-    // the relay connects. A slug change bumps the show's config version, and the node reconnects on
-    // every version bump while subscribed, so the new relay follows the new slug.
+    // The Worker opens the tally stream under the slug current when the relay connects, and serves
+    // the slug in the show config: when it changes the node reconnects, so the new relay follows
+    // the new slug.
     let relay = FakeRelay::start(Some(msg("live", &[1685], &[], &[1685]))).await;
     let shows = Arc::new(connect_server::StaticShowSource::new(vec![pins(
         1,
@@ -497,14 +498,14 @@ async fn slug_change_moves_tally_subscription() {
     let mut alice = join(s.ws(), ALICE).await;
     tally_until(&mut alice.ws, RECV_TIMEOUT, Some(TallyState::Program)).await;
     relay.with(|r| assert_eq!(r.opened, 1));
-    let mut renamed = pins(2, Some(1685), None);
-    renamed.name = "Re-slugged show".into();
-    shows.set(renamed);
+    let mut reslugged = pins(2, Some(1685), None);
+    reslugged.slug = Some("late-show".into());
+    shows.set(reslugged);
     assert!(
         wait_for(CONFIG_POLL + Duration::from_secs(2), || relay
             .with(|r| r.opened == 2 && r.open == 1))
         .await,
-        "a new relay connection replaces the old one after the version bump: {:?}",
+        "a new relay connection replaces the old one after the slug change: {:?}",
         relay.with(|r| (r.opened, r.open))
     );
     // Still bound, still on air; no colour flicker on the way.
@@ -515,11 +516,86 @@ async fn slug_change_moves_tally_subscription() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn config_change_without_slug_change_keeps_tally_socket() {
+    // Admin edits during a show (a rename, another member's PIN, a version bump) never reopen the
+    // tally relay: only a slug change does.
+    let relay = FakeRelay::start(Some(msg("live", &[1685], &[], &[1685]))).await;
+    let shows = Arc::new(connect_server::StaticShowSource::new(vec![pins(
+        1,
+        Some(1685),
+        None,
+    )]));
+    let s = server_with_tally(test_config(), shows.clone(), relay.source()).await;
+    let mut alice = join(s.ws(), ALICE).await;
+    tally_until(&mut alice.ws, RECV_TIMEOUT, Some(TallyState::Program)).await;
+    let mut renamed = pins(2, Some(1685), Some(2201));
+    renamed.name = "Renamed show".into();
+    shows.set(renamed);
+    let mut again = pins(3, Some(1685), None);
+    again.name = "Renamed again".into();
+    tokio::time::sleep(CONFIG_POLL + Duration::from_millis(500)).await;
+    shows.set(again);
+    tokio::time::sleep(CONFIG_POLL + Duration::from_secs(1)).await;
+    relay.with(|r| assert_eq!((r.opened, r.open), (1, 1), "one relay socket throughout"));
+    // Still on air.
+    for c in relay.with(|r| r.conns.clone()) {
+        let _ = c.send(Some(msg("live", &[], &[1685], &[1685])));
+    }
+    assert_eq!(
+        next_tally(&mut alice.ws, RECV_TIMEOUT).await,
+        Some(TallyState::Preview)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_lasting_refusal_backs_off_slowly() {
+    // A refusal retrying will not fix soon (4xx but 429, 500, 502: wrong secret, show no longer
+    // placed here, misconfigured Worker) waits 30 s, then 60 s, instead of the 0.5 s backoff.
+    assert_eq!(
+        REFUSED_BACKOFF,
+        [Duration::from_secs(30), Duration::from_secs(60)]
+    );
+    let mut runs = Vec::new();
+    for code in [401u16, 403, 404, 500, 502] {
+        runs.push(tokio::spawn(async move {
+            let relay = FakeRelay::start(Some(msg("live", &[1685], &[], &[1685]))).await;
+            relay.with(|r| r.reject = Some(code));
+            let s = server_tally(pins(1, Some(1685), None), relay.source()).await;
+            let mut alice = join(s.ws(), ALICE).await;
+            assert!(
+                wait_for(Duration::from_secs(3), || relay.with(|r| r.attempts == 1)).await,
+                "{code}: first attempt"
+            );
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            relay.with(|r| assert_eq!(r.attempts, 1, "{code}: no fast retry"));
+            assert!(
+                tallies(&drain_for(&mut alice.ws, Duration::from_millis(200)).await)
+                    .iter()
+                    .all(|t| *t == Some(TallyState::NoSignal)),
+                "{code}: never a colour"
+            );
+        }));
+    }
+    for r in runs {
+        r.await.unwrap();
+    }
+    // A 503 (transient) still retries on the fast backoff.
+    let relay = FakeRelay::start(Some(msg("live", &[1685], &[], &[1685]))).await;
+    relay.with(|r| r.reject = Some(503));
+    let s = server_tally(pins(1, Some(1685), None), relay.source()).await;
+    let _alice = join(s.ws(), ALICE).await;
+    assert!(
+        wait_for(Duration::from_secs(4), || relay.with(|r| r.attempts >= 3)).await,
+        "503 retried on the 0.5/1/2 s backoff"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn relay_429_waits_retry_after() {
     // The tally service allows 16 internal sockets per show; a 429 says retry after 30 s, which
     // the node honours instead of its 0.5 s backoff.
     let relay = FakeRelay::start(Some(msg("live", &[1685], &[], &[1685]))).await;
-    relay.with(|r| r.reject = true);
+    relay.with(|r| r.reject = Some(429));
     let s = server_tally(pins(1, Some(1685), None), relay.source()).await;
     let mut alice = join(s.ws(), ALICE).await;
     assert!(wait_for(Duration::from_secs(3), || relay.with(|r| r.attempts == 1)).await);

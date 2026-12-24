@@ -100,6 +100,7 @@ pub fn show_config_for(show: &str, version: u64) -> ShowConfig {
         feeds: vec![],
         ifbs: vec![],
         ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
+        slug: Some("test-show".into()),
     }
 }
 
@@ -157,6 +158,7 @@ pub fn pro_config(version: u64) -> ShowConfig {
             talent: TALENT.into(),
         }],
         ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
+        slug: None,
     }
 }
 

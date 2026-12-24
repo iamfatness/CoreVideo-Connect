@@ -75,7 +75,7 @@ describe("roles", () => {
       resolveMember(row({ id: `mb_${"cdefghijklmnopqr"[i]!.repeat(16)}`, person: `p_${String.fromCharCode(66 + i).repeat(16)}`, role: r.id, tally_pin: i === 3 ? 12 : null }), r, NONE, { feeds, ifbs }),
     );
     members.push(resolveMember(row({ id: pub, kind: "guest_link", person: null, name: "Talent", role: "talent" }), SEED_ROLES.find((r) => r.id === "talent")!, NONE, { feeds, ifbs }));
-    const cfg: ShowConfig = { show: "s_AAAAAAAAAAAAAAAA", org: "o_AAAAAAAAAAAAAAAA", name: "Show", version: 1, channels, members, feeds, ifbs, ifb_duck_db: -12 };
+    const cfg: ShowConfig = { show: "s_AAAAAAAAAAAAAAAA", org: "o_AAAAAAAAAAAAAAAA", name: "Show", version: 1, channels, members, feeds, ifbs, ifb_duck_db: -12, slug: "show" };
     expect(validateShowConfig(cfg)).toBeNull();
     // Display names, never ids, go to the panel.
     expect(members.map((m) => m.role)).toEqual(["Producer", "Director", "TD", "Camera", "Talent", "A1", "Stage", "Talent"]);
@@ -108,6 +108,7 @@ describe("validateShowConfig (connect-proto v2 rules, same order)", () => {
     feeds: [{ id: 1, name: "PGM", color: "#ffffff", publisher: a }],
     ifbs: [{ id: 1, name: "IFB", talent: a }],
     ifb_duck_db: -12,
+    slug: "show",
   });
   const cases: [string, (c: ShowConfig) => void][] = [
     ["too_many_feeds", (c) => (c.feeds = Array.from({ length: 65 }, (_, i) => ({ id: i + 1, name: "F", color: "#000000", publisher: a })))],

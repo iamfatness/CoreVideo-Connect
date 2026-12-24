@@ -13,8 +13,8 @@
 //!   `retry-after`; quiet for 4 s it asks `state`, quiet for 10 s it reconnects) and closes it when
 //!   the last receiver is dropped. [`StaticTallySource`] is the tests' stand-in.
 //! - [`follow`]: per running show, subscribes only while a member of the show has a `tally_pin`,
-//!   resubscribes on every config version bump (a slug change bumps it; the node never sees the
-//!   slug), and hands each feed message to the media thread ([`Cmd::Tally`]).
+//!   resubscribes when the show's slug (its tally show name, `ShowConfig::slug`) changes (or on
+//!   every config version bump when an older Worker sends no slug), and hands each feed message to the media thread ([`Cmd::Tally`]).
 //! - [`tally_state`]: the node tally rule. The media thread re-evaluates every session on each feed
 //!   message and at least every 100 ms, and sends `Tally` only on change; a member without a PIN is
 //!   sent `Tally { state: None }` once.
@@ -54,6 +54,9 @@ const ASK_AFTER: Duration = Duration::from_secs(4);
 /// Quiet this long, the relay counts as dead and is reconnected.
 const DEAD_AFTER: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Reconnect waits after a refusal that will not fix itself soon (a 4xx other than 429, a 500 or a
+/// 502: wrong secret, show no longer placed here, misconfigured Worker): 30 s, then 60 s each time.
+pub const REFUSED_BACKOFF: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(60)];
 /// A `retry-after` is honoured up to this (the tally service says 30 s).
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
 /// After a source ended (or refused a watch), wait this long before subscribing again.
@@ -237,6 +240,15 @@ struct Ended {
     heard: bool,
     /// The Worker said when to come back (429).
     retry_after: Option<Duration>,
+    /// The handshake was refused in a way retrying soon will not fix (see [`REFUSED_BACKOFF`]).
+    refused: Option<StatusCode>,
+}
+
+/// Whether a handshake refusal is one retrying soon will not fix: any 4xx but 429, a 500, a 502.
+fn lasting_refusal(status: StatusCode) -> bool {
+    (status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS)
+        || status == StatusCode::INTERNAL_SERVER_ERROR
+        || status == StatusCode::BAD_GATEWAY
 }
 
 /// Keeps one relay connection up for `show` until every receiver is gone.
@@ -248,6 +260,8 @@ async fn relay_loop(
     tx: watch::Sender<Option<TallyFeed>>,
 ) {
     let mut failures = 0usize;
+    // Consecutive lasting refusals: warned once, then logged at debug while they repeat.
+    let mut refusals = 0usize;
     loop {
         let ended = tokio::select! {
             _ = tx.closed() => return,
@@ -256,9 +270,21 @@ async fn relay_loop(
         if ended.heard {
             failures = 0;
         }
-        let wait = match ended.retry_after {
-            Some(d) => d,
-            None => BACKOFF[failures.min(BACKOFF.len() - 1)],
+        let wait = if let Some(status) = ended.refused {
+            let wait = REFUSED_BACKOFF[refusals.min(REFUSED_BACKOFF.len() - 1)];
+            if refusals == 0 {
+                tracing::warn!(%show, %status, ?wait, "tally relay refused; retrying slowly (repeats logged at debug)");
+            } else {
+                tracing::debug!(%show, %status, ?wait, refusals, "tally relay still refused");
+            }
+            refusals += 1;
+            wait
+        } else {
+            refusals = 0;
+            match ended.retry_after {
+                Some(d) => d,
+                None => BACKOFF[failures.min(BACKOFF.len() - 1)],
+            }
         };
         failures += 1;
         tokio::select! {
@@ -287,6 +313,7 @@ async fn relay_once(
     let mut ended = Ended {
         heard: false,
         retry_after: None,
+        refused: None,
     };
     let mut req = match url.as_str().into_client_request() {
         Ok(r) => r,
@@ -312,6 +339,10 @@ async fn relay_once(
             let wait = retry_after(&res);
             tracing::warn!(%show, ?wait, "tally relay refused (429: too many sockets for the show); waiting");
             ended.retry_after = Some(wait);
+            return ended;
+        }
+        Ok(Err(tungstenite::Error::Http(res))) if lasting_refusal(res.status()) => {
+            ended.refused = Some(res.status());
             return ended;
         }
         Ok(Err(tungstenite::Error::Http(res))) => {
@@ -359,6 +390,9 @@ async fn relay_once(
                 }
             }
             Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) => break,
+            // Ping, Pong and Binary deliberately do not count as liveness: only a tally message
+            // (text) proves the stream behind the relay is alive. A relay that only answers pings
+            // is asked `state` at 4 s and dropped at 10 s like a silent one.
             Ok(Some(Ok(_))) => {}
         }
     }
@@ -416,24 +450,36 @@ impl TallySource for StaticTallySource {
 
 // ---- per show ----
 
-/// What [`follow`] needs from a show's config: its version, and whether any member has a PIN.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What [`follow`] needs from a show's config: whether any member has a PIN, and which stream
+/// the relay opens (the slug; the version when the Worker sends no slug).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TallyNeed {
-    pub version: u64,
     pub bound: bool,
+    pub stream: TallyStream,
+}
+
+/// Identifies the tally stream a relay connection carries: a new value means reconnect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TallyStream {
+    Slug(String),
+    /// An older Worker sends no slug: every config version may have moved it.
+    Version(u64),
 }
 
 impl TallyNeed {
     pub fn of(cfg: &ShowConfig) -> TallyNeed {
         TallyNeed {
-            version: cfg.version,
             bound: cfg.members.iter().any(|m| m.tally_pin.is_some()),
+            stream: match &cfg.slug {
+                Some(s) => TallyStream::Slug(s.clone()),
+                None => TallyStream::Version(cfg.version),
+            },
         }
     }
 }
 
 /// Feeds one running show's media thread from `source`: subscribed only while a member has a
-/// PIN, again on every config version bump, and again (after a pause) when the source ends.
+/// PIN, again when the show's tally stream (its slug) changes, and again (after a pause) when the source ends.
 /// Removing the last PIN drops the subscription and clears the media thread's feed.
 pub async fn follow(
     source: Arc<dyn TallySource>,
@@ -443,10 +489,10 @@ pub async fn follow(
     stop: CancellationToken,
 ) {
     loop {
-        let version = loop {
-            let n = *need.borrow_and_update();
+        let stream = loop {
+            let n = need.borrow_and_update().clone();
             if n.bound {
-                break n.version;
+                break n.stream;
             }
             tokio::select! {
                 _ = stop.cancelled() => return,
@@ -463,7 +509,7 @@ pub async fn follow(
                 }
             }
         };
-        tracing::info!(%show, version, "tally subscribed");
+        tracing::info!(%show, ?stream, "tally subscribed");
         let first = feed.borrow_and_update().clone();
         if first.is_some() && cmd.send(Cmd::Tally(first)).is_err() {
             return;
@@ -488,7 +534,7 @@ pub async fn follow(
                     if r.is_err() {
                         return;
                     }
-                    let n = *need.borrow();
+                    let n = need.borrow().clone();
                     if !n.bound {
                         tracing::info!(%show, "no member bound to tally; unsubscribed");
                         if cmd.send(Cmd::Tally(None)).is_err() {
@@ -496,7 +542,8 @@ pub async fn follow(
                         }
                         break;
                     }
-                    if n.version != version {
+                    if n.stream != stream {
+                        tracing::info!(%show, "tally stream moved (slug changed); resubscribing");
                         break;
                     }
                 }
@@ -525,6 +572,22 @@ mod tests {
         );
         assert!(s.url(&"../x".into()).is_err());
         assert!(HttpTallySource::new("http://w.example".parse().unwrap(), "x".into()).is_err());
+    }
+
+    #[test]
+    fn lasting_refusals() {
+        for code in [400, 401, 403, 404, 409, 426, 500, 502] {
+            assert!(
+                lasting_refusal(StatusCode::from_u16(code).unwrap()),
+                "{code}"
+            );
+        }
+        for code in [429, 503, 504] {
+            assert!(
+                !lasting_refusal(StatusCode::from_u16(code).unwrap()),
+                "{code}"
+            );
+        }
     }
 
     #[test]

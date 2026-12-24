@@ -146,6 +146,7 @@ export function resolveConfig(m: Model): ShowConfig {
     feeds: m.feeds,
     ifbs: m.ifbs,
     ifb_duck_db: m.row.ifb_duck_db,
+    slug: m.row.slug,
   };
 }
 

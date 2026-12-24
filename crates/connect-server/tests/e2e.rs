@@ -115,6 +115,7 @@ fn show() -> ShowConfig {
         feeds: vec![],
         ifbs: vec![],
         ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
+        slug: None,
     }
 }
 
@@ -564,6 +565,7 @@ fn pro_show() -> ShowConfig {
             talent: T.into(),
         }],
         ifb_duck_db: DUCK_DB as f32,
+        slug: None,
     }
 }
 
