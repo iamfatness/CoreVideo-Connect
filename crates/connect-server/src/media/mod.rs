@@ -888,7 +888,7 @@ impl Show {
     /// Opus stream continuous: a new shared mix's encoder starts as a copy of the encoder of the
     /// stream it continues ([`Mixer::shared_origin`]), and a session leaving a shared mix continues
     /// from that mix's encoder. The mixer moves a session onto a shared mix already in use only
-    /// after both were silent for two ticks, so no switch is heard.
+    /// after both were silent for `connect_mixer::QUIET_TICKS` ticks, so no switch is heard.
     fn follow_streams(&mut self) {
         for g in self.shared.values_mut() {
             g.used = false;

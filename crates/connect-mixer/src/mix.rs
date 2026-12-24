@@ -39,7 +39,10 @@ pub enum Origin {
 /// Peak under -50 dBFS counts as silent for the stream-switch rule.
 const QUIET: f32 = 0.003_162_278;
 /// Ticks of silence (both sides) before a session may switch onto a shared mix already in use.
-pub const QUIET_TICKS: u8 = 2;
+/// Measured (connect-server `codec::tests::switch_click_report`, speech-like signal): after 2
+/// silent ticks the decoded switch still differs by -23 dBFS peak (the decoder's output lags the
+/// input), after 3 by -41 dBFS, after 5 by -90 dBFS (nothing).
+pub const QUIET_TICKS: u8 = 5;
 
 /// Everything that decides a listener's mix when nothing of its own reaches it.
 #[derive(Clone, PartialEq)]
@@ -481,7 +484,7 @@ impl Mixer {
             // so a session joins a shared mix only when that is seamless: it stays on its mix; it
             // starts a new mix (the node continues its encoder there); it comes from the stream a
             // new mix continues; it has had no stream yet; or both it and the mix were silent
-            // (under -50 dBFS) for the last two ticks. Otherwise it mixes alone (cost only).
+            // (under -50 dBFS) for the last QUIET_TICKS ticks. Otherwise it mixes alone (cost only).
             let join = target.filter(|&i| {
                 let g = &groups.list[i];
                 Some(i) == prev

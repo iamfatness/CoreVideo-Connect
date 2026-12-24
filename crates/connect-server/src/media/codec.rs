@@ -274,4 +274,103 @@ mod tests {
             (DOWN_BITRATE, COMPLEXITY, true, DOWN_LOSS_PERC, false)
         );
     }
+
+    /// Speech-like test signal: low-passed noise under a syllable-rate envelope, `on` while true.
+    struct Speech {
+        seed: u32,
+        lp: f32,
+        rate: f32,
+        phase: f32,
+    }
+
+    impl Speech {
+        fn new(seed: u32, rate: f32) -> Speech {
+            Speech {
+                seed,
+                lp: 0.0,
+                rate,
+                phase: 0.0,
+            }
+        }
+        fn next(&mut self) -> f32 {
+            self.seed = self
+                .seed
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            let noise = (self.seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+            self.lp += 0.15 * (noise - self.lp);
+            self.phase += self.rate / RATE as f32;
+            let env = (0.5 + 0.5 * (std::f32::consts::TAU * self.phase).sin()).powi(2);
+            3.0 * self.lp * env
+        }
+    }
+
+    fn dbfs(x: f32) -> f32 {
+        20.0 * x.max(1e-9).log10()
+    }
+
+    /// What a stream switch does to a listener (controller ruling: switch only in silence). A
+    /// talker stops; its own mix (everyone else) and the shared mix (everyone, it included) now
+    /// carry the same samples, but the shared encoder coded its voice until 200 ms ago. The
+    /// talker's decoder moves from its own stream to the shared one at the switch: printed is the
+    /// error against staying on its own stream, over the 50 ms after the switch, for a switch
+    /// after 0-20 silent ticks of both mixes (the mixer requires `QUIET_TICKS`).
+    /// `cargo test -p connect-server --release --lib switch_click -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn switch_click_report() {
+        for silent_ticks in [0usize, 2, 3, 5, 10, 20] {
+            let mut own = encoder().unwrap();
+            let mut shared = encoder().unwrap();
+            let mut dec_stay = decoder_stereo();
+            let mut dec_switch = decoder_stereo();
+            let (mut me, mut them) = (Speech::new(1, 3.7), Speech::new(7, 4.3));
+            let switch_at = 100usize;
+            let (mut peak_err, mut sum_err, mut n_err, mut peak_sig) = (0f32, 0f64, 0usize, 0f32);
+            let mut pkt = [0u8; MAX_PACKET];
+            let mut pkt2 = [0u8; MAX_PACKET];
+            for f in 0..switch_at + 5 {
+                let mut own_pcm = [0f32; 2 * FRAME];
+                let mut shared_pcm = [0f32; 2 * FRAME];
+                for i in 0..FRAME {
+                    let m = if f + 20 < switch_at { me.next() } else { 0.0 };
+                    let silent_tail = f + silent_ticks >= switch_at;
+                    let o = if silent_tail { 0.0 } else { them.next() };
+                    own_pcm[2 * i] = o;
+                    own_pcm[2 * i + 1] = o;
+                    shared_pcm[2 * i] = o + m;
+                    shared_pcm[2 * i + 1] = o + m;
+                }
+                let n_own = encode(&mut own, &own_pcm, &mut pkt);
+                let n_sh = encode(&mut shared, &shared_pcm, &mut pkt2);
+                let mut a = [0f32; 2 * FRAME];
+                let mut b = [0f32; 2 * FRAME];
+                dec_stay.decode_float(&pkt[..n_own], &mut a, false).unwrap();
+                let p = if f >= switch_at {
+                    &pkt2[..n_sh]
+                } else {
+                    &pkt[..n_own]
+                };
+                dec_switch.decode_float(p, &mut b, false).unwrap();
+                if f >= switch_at {
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        peak_err = peak_err.max((x - y).abs());
+                        sum_err += ((x - y) * (x - y)) as f64;
+                        n_err += 1;
+                        peak_sig = peak_sig.max(x.abs());
+                    }
+                }
+            }
+            println!(
+                "switch after {silent_ticks:>2} silent ticks: error peak {:.1} dBFS, RMS {:.1} dBFS over 50 ms (signal peak {:.1} dBFS)",
+                dbfs(peak_err),
+                dbfs((sum_err / n_err as f64).sqrt() as f32),
+                dbfs(peak_sig)
+            );
+        }
+    }
+
+    fn decoder_stereo() -> opus::Decoder {
+        opus::Decoder::new(RATE, opus::Channels::Stereo).unwrap()
+    }
 }

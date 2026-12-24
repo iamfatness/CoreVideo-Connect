@@ -7,7 +7,7 @@
 //!   the limiter gain may differ: every sample is still silent exactly when it is without sharing;
 //! - the sessions on one shared mix carry exactly that mix's samples;
 //! - a session's stream never switches onto a shared mix in use unless both its own output and the
-//!   mix were under -50 dBFS for the previous two ticks, and a new shared mix only takes sessions
+//!   mix were under -50 dBFS for the previous `QUIET_TICKS` ticks, and a new shared mix only takes sessions
 //!   whose stream it continues (or that had none).
 
 mod common;
@@ -319,7 +319,7 @@ fn load_shape_needs_one_mix_per_talker_plus_one() {
 }
 
 /// A talker that stops while others still talk keeps its own mix (joining would switch its stream
-/// under live audio); once the mix and its own output are silent for two ticks it joins.
+/// under live audio); once the mix and its own output are silent for `QUIET_TICKS` ticks it joins.
 #[test]
 fn a_session_joins_a_busy_mix_only_in_silence() {
     let members = (0..4)
@@ -341,11 +341,12 @@ fn a_session_joins_a_busy_mix_only_in_silence() {
         tick(&mut m, &[(0, 0.3), (3, 0.3)]);
         assert_eq!(m.stream(3), Some(Stream::Own));
     }
-    // 0 stops: two silent ticks, then 3 joins.
+    // 0 stops: QUIET_TICKS silent ticks, then 3 joins.
     m.key(0, 1, KeyAction::Unlatch).unwrap();
-    tick(&mut m, &[]);
-    tick(&mut m, &[]);
-    assert_eq!(m.stream(3), Some(Stream::Own));
+    for _ in 0..QUIET_TICKS {
+        tick(&mut m, &[]);
+        assert_eq!(m.stream(3), Some(Stream::Own));
+    }
     tick(&mut m, &[]);
     assert_eq!(m.stream(3), busy);
 }

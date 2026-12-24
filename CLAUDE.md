@@ -54,7 +54,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   levels and pans; no own voice or feed, no call, no IFB keyed to their member, no duck) share one mix
   and limiter (`Stream::Shared(id)`, `Mixer::shared_mix`, `shared_origin`; spec 6), so the node
   encodes once per distinct mix. A session joins a shared mix already in use only after its own
-  output and the mix were both under -50 dBFS for two ticks (else it stays on its own mix: a stream
+  output and the mix were both under -50 dBFS for 5 ticks (`QUIET_TICKS`; after 2 the decoded switch
+  still differs by -23 dBFS, after 5 by -90 dBFS; else it stays on its own mix: a stream
   switch clicks); a new shared mix continues one stream's encoder. `tests/shared.rs` proves sharing
   changes no sample and no reply target (while limiting, only the limiter gain) and the switch rule;
   `tests/isolation.rs` also counts listeners that heard through a shared mix.
