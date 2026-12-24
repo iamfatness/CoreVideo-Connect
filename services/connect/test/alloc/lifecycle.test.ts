@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { DNS_TTL_S } from "../../src/alloc/dns";
+import { DNS_SETTLE_S } from "../../src/alloc/dns";
 import { HttpNodeClient, nodeSecret } from "../../src/alloc/nodes";
 import {
   alerts,
@@ -296,7 +296,7 @@ describe("lifecycle", () => {
     expect((await nodeRow(n.id)).public_ip).toBe(ip);
     // Resolvers may still hold the last boot's address for one TTL.
     expect((await h.core.place(s, 5, h.clock.now)).state).toBe("starting");
-    h.clock.now += DNS_TTL_S;
+    h.clock.now += DNS_SETTLE_S;
     await report(h, n.id);
     expect(await h.core.place(s, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
   });
@@ -321,13 +321,13 @@ describe("lifecycle", () => {
     expect((await h.core.place(other, 5, h.clock.now)).state).toBe("starting");
     expect((await livePlacement(other))!.node_id).toBe(n.id);
     expect(h.cloud.ops("launch")).toEqual([]);
-    for (const dt of [10, 20, 30, 40, 50, DNS_TTL_S - 1]) {
+    for (const dt of [10, 20, 30, 40, 50, DNS_SETTLE_S - 1]) {
       h.clock.now = written + dt;
       await report(h, n.id);
       expect((await h.core.place(s, 5, h.clock.now)).state).toBe("starting");
       expect((await h.core.place(other, 5, h.clock.now)).state).toBe("starting");
     }
-    h.clock.now = written + DNS_TTL_S;
+    h.clock.now = written + DNS_SETTLE_S;
     await report(h, n.id);
     expect(await h.core.place(s, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
     expect(await h.core.place(other, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
@@ -376,14 +376,14 @@ describe("lifecycle", () => {
     expect(before).toEqual({ state: "starting", retry_after_s: 15 }); // still booting
     await boot(h, n.id);
     const written = h.clock.now;
-    expect(await h.core.place(s, 5, written)).toEqual({ state: "starting", retry_after_s: DNS_TTL_S });
+    expect(await h.core.place(s, 5, written)).toEqual({ state: "starting", retry_after_s: DNS_SETTLE_S });
     await report(h, n.id);
-    expect(await h.core.place(s, 5, written + 20)).toEqual({ state: "starting", retry_after_s: DNS_TTL_S - 20 });
+    expect(await h.core.place(s, 5, written + 20)).toEqual({ state: "starting", retry_after_s: DNS_SETTLE_S - 20 });
     h.clock.now = written + 25;
     await report(h, n.id);
     const other = await seedShowRow();
-    expect(await h.core.place(other, 5, h.clock.now)).toEqual({ state: "starting", retry_after_s: DNS_TTL_S - 25 });
-    h.clock.now = written + DNS_TTL_S - 1;
+    expect(await h.core.place(other, 5, h.clock.now)).toEqual({ state: "starting", retry_after_s: DNS_SETTLE_S - 25 });
+    h.clock.now = written + DNS_SETTLE_S - 1;
     await report(h, n.id);
     expect(await h.core.place(s, 5, h.clock.now)).toEqual({ state: "starting", retry_after_s: 1 });
   });

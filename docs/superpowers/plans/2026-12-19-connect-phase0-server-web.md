@@ -630,7 +630,7 @@ Spec section 5 "Cloud capacity". Every number below is in Global Constraints.
     (`FakeCloud` throws `InsufficientInstanceCapacity`); `ready_waits_for_dns_ttl_after_ip_change`,
     `ready_not_delayed_when_ip_unchanged`, `retry_after_reflects_remaining_dns_wait` (cold-start DNS
     race found by the Task 11 proof: `ready` only once the record was written this boot and, if its
-    address changed, `DNS_TTL_S` (60) has passed; `migrations/0004_dns_settle.sql`).
+    address changed, `DNS_SETTLE_S` (TTL 60 + 10) has passed; `migrations/0004_dns_settle.sql`).
   - nodes: `bootstrap_code_single_use_and_expires_10_min`; `node_secret_reads_only_its_own_shows`;
     `secrets_and_codes_stored_hashed_only`; `admin_stop_409_while_sessions`.
   - aws: `run_instances_uses_launch_template_only_and_tags` (snapshot of the signed EC2 query: no

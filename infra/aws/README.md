@@ -61,7 +61,7 @@ the same change. `RunInstances` from the Worker sends only:
 ## DNS
 
 Each node is `n-<id>.connect.corevideo.io`, an A record (DNS only, TTL 60) the Worker rewrites when the
-node's public IP changes on start. A started node whose address changed is answered `ready` only 60 s
-(the TTL) after that write, so nobody is sent to an old cached address; joins meanwhile get `starting`
+node's public IP changes on start. A started node whose address changed is answered `ready` only 70 s
+(the TTL plus 10 s for propagation) after that write, so nobody is sent to an old cached address; joins meanwhile get `starting`
 with the remaining wait as `retry_after_s`. Worker secret `CF_DNS_TOKEN` is a Cloudflare API token with DNS edit
 on that zone only; var `CF_ZONE_ID` is the zone id. The Worker refuses to write any other name.

@@ -5,9 +5,16 @@
 /**
  * TTL of every node record, in seconds. After a record's address changes, a resolver or browser may
  * keep answering the old address for this long, so a node whose address changed is handed to
- * clients only once this much time has passed since the write (allocator `dnsWaitS`).
+ * clients only once this much time has passed since the write (allocator `dnsWaitS`, with margin: DNS_SETTLE_S).
  */
 export const DNS_TTL_S = 60;
+
+/**
+ * How long after a record's address changed a node waits before `ready`: the TTL plus 10 s, because
+ * dns_changed_at is stamped with the handler's `now` (taken before the cloud listing and the
+ * Cloudflare GET/PUT) and the authoritative servers served a new record ~4 s after the write.
+ */
+export const DNS_SETTLE_S = DNS_TTL_S + 10;
 
 export interface Dns {
   setA(name: string, ip: string): Promise<void>;

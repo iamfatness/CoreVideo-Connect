@@ -26,7 +26,7 @@ import type { Placement } from "../placer";
 import { SHOW_ID } from "../sign";
 import { AwsCloud } from "./aws";
 import { CloudConfigError, type Cloud, type Instance } from "./cloud";
-import { CloudflareDns, DNS_TTL_S, DnsConfigError, type Dns } from "./dns";
+import { CloudflareDns, DNS_SETTLE_S, DnsConfigError, type Dns } from "./dns";
 import { BOOTSTRAP_TTL_S, HttpNodeClient, NODE_ID, nodeSecret, type DrainAnswer, type NodeClient, type NodeRef, type NodeReport } from "./nodes";
 
 export type { NodeReport } from "./nodes";
@@ -145,10 +145,10 @@ const fresh = (n: NodeRow, now: number) => n.last_report_at !== null && now - n.
 /** True once the node has reported since it was last launched or started. */
 const reportedThisBoot = (n: NodeRow) => n.last_report_at !== null && n.billed_since !== null && n.last_report_at >= n.billed_since;
 /**
- * Seconds until every resolver has dropped the record's previous address: DNS_TTL_S after the
- * record's address changed, 0 when it did not change (a warm node, an elastic IP, a first record).
+ * Seconds until every resolver has dropped the record's previous address: DNS_SETTLE_S (TTL plus
+ * margin) after the record's address changed, 0 when it did not change (a warm node, an elastic IP, a first record).
  */
-const dnsWaitS = (n: NodeRow, now: number) => (n.dns_changed_at === null ? 0 : Math.max(0, n.dns_changed_at + DNS_TTL_S - now));
+const dnsWaitS = (n: NodeRow, now: number) => (n.dns_changed_at === null ? 0 : Math.max(0, n.dns_changed_at + DNS_SETTLE_S - now));
 /**
  * A node may be handed to clients (`ready`) only when it reported this boot, its record was written
  * for this boot (public_ip is cleared on every start) and that record has settled (dnsWaitS 0).
@@ -544,7 +544,7 @@ export class AllocatorCore implements AllocatorApi {
   /**
    * Points each node's name at its instance's current public IP, then records the IP. When the
    * record's address changed (and it is not the first record of a node that never reported, which
-   * nobody can have resolved), dns_changed_at starts the DNS_TTL_S wait before `ready`.
+   * nobody can have resolved), dns_changed_at starts the DNS_SETTLE_S wait before `ready`.
    */
   private async syncDns(nodes: NodeRow[], instances: Instance[] | null, now: number): Promise<void> {
     let list = instances;
