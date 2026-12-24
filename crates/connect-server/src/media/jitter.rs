@@ -7,7 +7,10 @@
 //! so the latency really comes down. A stream that stops (concealed for [`IDLE_AFTER_TICKS`], then
 //! idle) gives back the frame its final underrun added: its end was no late packet, and keeping
 //! that frame would start the next stream a frame late and have the drain cut a frame of its audio
-//! (a burst onset, in the e2e feed gate). Per tick: the next packet present is played; missing but the
+//! (a burst onset, in the e2e feed gate); the drain clock goes back to the earlier underrun too.
+//! The buffer cannot tell a stopped stream from an outage of [`IDLE_AFTER_TICKS`] (100 ms) or more,
+//! so such an outage no longer grows the delay either: intended, as no 30 ms buffer bridges it.
+//! Per tick: the next packet present is played; missing but the
 //! one after present, the lost frame is rebuilt from that packet's in-band FEC; otherwise packet
 //! loss concealment. A sequence number that never arrives while the next packet present continues
 //! the RTP time without a gap (RTP padding: Chrome probes with padding-only packets on the audio
@@ -58,12 +61,14 @@ enum State {
     /// Playing; `next` is the sequence number due at the next tick.
     Playing { next: u16 },
     /// Underrun: waiting for `1 + target` frames, concealing meanwhile. Packets up to `last` are late.
-    /// `before` is the extra delay before this underrun: restored if the stream turns out to have
-    /// stopped rather than run late.
+    /// `before` is the extra delay before this underrun and `since_before` the ticks since the
+    /// underrun before it: both restored if the stream turns out to have stopped rather than run
+    /// late (the drain then counts from the earlier, real underrun).
     Rebuffering {
         last: u16,
         ticks: u32,
         before: usize,
+        since_before: u32,
     },
 }
 
@@ -253,6 +258,7 @@ impl JitterBuffer {
                 last,
                 ticks,
                 before,
+                since_before,
             } => {
                 if self.len > self.target {
                     let first = self
@@ -267,6 +273,7 @@ impl JitterBuffer {
                     // would start a frame late and the drain would cut a frame of its audio.
                     self.state = State::Idle { anchor: None };
                     self.target = before;
+                    self.since_underrun = since_before.saturating_add(ticks);
                     self.clear();
                     return Play::Silence;
                 }
@@ -274,6 +281,7 @@ impl JitterBuffer {
                     last,
                     ticks: ticks + 1,
                     before,
+                    since_before,
                 };
                 Play::Plc
             }
@@ -301,6 +309,7 @@ impl JitterBuffer {
         if self.len == 0 {
             // Underrun: conceal, grow the delay by one frame and wait for the stream to refill.
             self.underruns += 1;
+            let since_before = self.since_underrun;
             self.since_underrun = 0;
             let before = self.target;
             self.target = (self.target + 1).min(MAX_EXTRA);
@@ -309,6 +318,7 @@ impl JitterBuffer {
                 last: next.wrapping_sub(1),
                 ticks: 1,
                 before,
+                since_before,
             };
             return Play::Plc;
         }
