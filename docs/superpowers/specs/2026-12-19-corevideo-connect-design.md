@@ -195,6 +195,9 @@ capacity manager.
   it has sessions), Keep on (exempt from idle stop), and the maximum node count. Built in the platform
   repo in Connect phase 1 against the Worker's admin API; phase 0 has the same actions in the admin CLI.
   "Keep on" across the fleet turns this into always-on servers with no code change.
+  **Amended 2026-12-24 (owner 2026-12-23, "wire it all into Manage"):** the page calls the Connect
+  Worker over a Cloudflare service binding (`ConnectAdmin` RPC entrypoint), not an HTTP admin API;
+  the phase 0 admin key and `/api/admin/*` routes are deleted in phase 1.
 - **Shows bigger than one node (later).** The box-to-cloud link (section 9) reused between two cloud
   nodes: one show spans both, everyone still hears one mix, members on the second node gain one hop.
   Built only when a show actually nears node capacity.
@@ -263,6 +266,14 @@ Model (stored per show in the Connect Worker):
   owner per client, using mockups, before each client is built.
 - **Admin page** (web, org admins): channels, roles, members, feeds, hardware ports, cloud link,
   tally bindings, guest links. Org, people and seats stay in manage.corevideo.io.
+  **Amended 2026-12-24 (owner 2026-12-23, "wire it all into Manage"):** there is no Connect-hosted
+  admin page. These settings live on the show in manage.corevideo.io (org admins), which calls the
+  Connect Worker over the `ConnectAdmin` service binding; Connect re-checks the caller's org and role.
+  The show's crew is the platform's: active members of the show's organisation with the `connect`
+  product whose show allow-list permits the show (platform spec call 2: the allow-list lives on the
+  membership). Phase 1 binds tally by **panelist number (PIN)**, the only source identity the CVP
+  tally service publishes (a local CVP input gets one through a panelist link); tally's show name is
+  the platform show's slug (platform spec 9.5).
 
 ## 8. Clients
 
