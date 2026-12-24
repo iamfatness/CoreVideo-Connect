@@ -202,6 +202,25 @@ capacity manager.
   **Amended 2026-12-24 (owner 2026-12-23, "wire it all into Manage"):** the page calls the Connect
   Worker over a Cloudflare service binding (`ConnectAdmin` RPC entrypoint), not an HTTP admin API;
   the phase 0 admin key and `/api/admin/*` routes are deleted in phase 1.
+- **Customer AWS accounts (phase 4a; owner 2026-12-24).** An org can run its servers in its own AWS
+  account instead of CoreVideo's. AWS offers no third-party sign-in that grants access, so the org
+  admin connects the account: Manage → Servers → "Use my AWS account" picks a region and opens a
+  CloudFormation quick-create link in the customer's own AWS console. The stack creates a security
+  group, a launch template on the Connect node image (shared to that account) and an IAM role that
+  only CoreVideo's AWS principal can assume, with a per-org external ID, and only with the node
+  permissions CoreVideo's own fleet uses (run, start, stop, terminate and describe instances tagged
+  for Connect, from that launch template, on the allowed instance types). CoreVideo never holds the
+  customer's AWS credentials; the Worker assumes the role (short-lived STS credentials) for each
+  action. Manage detects the finished stack and shows the account as connected. From then on that
+  org's shows are placed only on nodes in its account: the same capacity manager rules (placement,
+  start/stop, drain, spare, health, never on air) run per account, with the customer's own node cap.
+  Disconnecting is deleting the stack in AWS, which ends access at once; Manage then marks the
+  account disconnected and refuses new show starts until it is reconnected or the org returns to
+  CoreVideo's servers (live shows are not cut by anything CoreVideo does). The customer pays AWS
+  directly for instances and data; seats are still charged per seat (any discount is a pricing
+  decision). CoreVideo takes on sharing each new node image to connected accounts, surfacing the
+  customer's AWS errors (quotas, service control policies, missing image) plainly on the Servers
+  page, and a support path for them. Crew see no difference.
 - **Shows bigger than one node (later).** The box-to-cloud link (section 9) reused between two cloud
   nodes: one show spans both, everyone still hears one mix, members on the second node gain one hop.
   Built only when a show actually nears node capacity.
@@ -403,6 +422,7 @@ task follows the platform spec section 12.1 table.
 | 2 | `connect-core` + iPhone | iPhone member with headset meets latency target, keeps working with the screen off |
 | 3 | Mac | Global PTT hotkey, device choice, tally bridge (ATEM/vMix/OBS) |
 | 4 | Windows | Same as Mac, PTT works while CVP has focus |
+| 4a | Customer AWS accounts (section 5, "Customer AWS accounts"): CloudFormation quick-create stack, cross-account role with external ID, node image sharing, per-account capacity manager, Manage connect/disconnect | An org connects its own AWS account from Manage, a show starts a node in that account and nowhere else, and deleting the stack stops new starts without cutting a live show |
 | 5 | Local box (Windows, Mac), hardware ports, offline joins, cloud link (everything crosses), failover | Venue show with a 4-wire port and Dante, linked to a remote producer who IFBs venue talent; survives an internet pull (new crew still join) and a box kill (clients fail over) |
 | 6 | Seats, event pass, Stripe, security review, website, first customer release | Section 12 gates pass on all clients |
 | Later | Shows spanning two cloud nodes (cloud-to-cloud link) | When a show nears node capacity |
