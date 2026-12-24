@@ -3,7 +3,8 @@
 //! Threads and channels:
 //!
 //! - A tokio runtime runs the HTTP listener (`/ws`, `/healthz`, `/internal/*`), one task per
-//!   WebSocket, one config poller per running show, the JWKS refresher and the node report loop.
+//!   WebSocket, one config poller and one tally follower ([`tally::follow`]) per running show, the
+//!   JWKS refresher and the node report loop.
 //! - One shared non-blocking UDP socket. Its reader (`udp-rx`, its own thread) routes each datagram
 //!   to the owning show by ICE ufrag, then by remote address ([`media::rtc::Demux`]), through a
 //!   bounded crossbeam channel.
@@ -19,6 +20,7 @@ pub mod media;
 pub mod nodeagent;
 pub mod session;
 pub mod showsource;
+pub mod tally;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 pub use config::ServerConfig;
 pub use media::Stats;
 pub use showsource::{HttpShowSource, ShowSource, StaticShowSource};
+pub use tally::{HttpTallySource, StaticTallySource, TallySource};
 
 use media::rtc::{self, Demux};
 use media::{MediaEnv, clock};
@@ -47,10 +50,11 @@ pub struct Started {
 }
 
 /// Binds and starts everything, returning once the node accepts connections. Cancelling
-/// `shutdown` stops it.
+/// `shutdown` stops it. `tally` feeds members bound to a tally PIN.
 pub async fn start(
     cfg: ServerConfig,
     shows: Arc<dyn ShowSource>,
+    tally: Arc<dyn TallySource>,
     verifier: Verifier,
     shutdown: CancellationToken,
 ) -> Result<Started> {
@@ -75,7 +79,14 @@ pub async fn start(
         stats: stats.clone(),
     };
     let node_id = cfg.node_id.clone();
-    let node = Arc::new(Node::new(cfg, shows, verifier, env, shutdown.clone()));
+    let node = Arc::new(Node::new(
+        cfg,
+        shows,
+        tally,
+        verifier,
+        env,
+        shutdown.clone(),
+    ));
 
     tokio::spawn(refresh_jwks_loop(node.clone()));
     if let Some(id) = node_id {
@@ -109,10 +120,11 @@ pub async fn start(
 pub async fn run(
     cfg: ServerConfig,
     shows: Arc<dyn ShowSource>,
+    tally: Arc<dyn TallySource>,
     verifier: Verifier,
     shutdown: CancellationToken,
 ) -> Result<()> {
-    let started = start(cfg, shows, verifier, shutdown).await?;
+    let started = start(cfg, shows, tally, verifier, shutdown).await?;
     started.done.await.context("server task")?;
     Ok(())
 }
@@ -141,8 +153,9 @@ impl Drop for TestNode {
     }
 }
 
-/// An in-process node on loopback ephemeral ports (tests). It runs until the returned [`TestNode`]
-/// is dropped (or the runtime it was started on ends).
+/// An in-process node on loopback ephemeral ports (tests), with a tally source that never
+/// publishes (bound members see `NoSignal`). It runs until the returned [`TestNode`] is dropped (or
+/// the runtime it was started on ends).
 pub async fn run_for_test(shows: Arc<dyn ShowSource>, verifier: Verifier) -> TestNode {
     let cfg = ServerConfig {
         http_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -158,7 +171,8 @@ pub async fn run_for_test(shows: Arc<dyn ShowSource>, verifier: Verifier) -> Tes
         node_id: None,
     };
     let shutdown = CancellationToken::new();
-    let s = start(cfg, shows, verifier, shutdown.clone())
+    let tally = Arc::new(StaticTallySource::default());
+    let s = start(cfg, shows, tally, verifier, shutdown.clone())
         .await
         .expect("test server starts");
     TestNode {

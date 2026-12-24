@@ -12,5 +12,9 @@
   "compatibility_date": "2026-12-18",
   "workers_dev": false,
   "preview_urls": false,
-  "services": [{ "binding": "CONNECT", "service": "corevideo-connect", "entrypoint": "ConnectAdmin" }]
+  "services": [{ "binding": "CONNECT", "service": "corevideo-connect", "entrypoint": "ConnectAdmin" }],
+  // The fake CVP tally (src/fakeTally.ts): one object per show name. Connect's relay reaches it
+  // through TALLY_DEV_URL=http://127.0.0.1:<this port>/tally (local dev and Playwright only).
+  "durable_objects": { "bindings": [{ "name": "FAKE_TALLY", "class_name": "FakeTallyShow" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FakeTallyShow"] }]
 }

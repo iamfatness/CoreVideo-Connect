@@ -34,6 +34,11 @@ serde_json.workspace = true
 # Frame-mode WebRTC. aws-lc-rs crypto (the latency spike's measured build); no example deps.
 str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# The tally relay WebSocket to the Connect Worker (src/tally.rs): wss with an explicit rustls config
+# (aws-lc-rs, the crypto str0m already links; bundled webpki roots).
+tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1.0.12"
 tokio-util = "0.7.16"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
@@ -59,4 +64,3 @@ base64.workspace = true
 chirp = { path = "../chirp" }
 connect-testclient = { path = "../connect-testclient" }
 p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
-tokio-tungstenite = "0.28.0"

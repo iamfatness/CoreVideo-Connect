@@ -527,6 +527,7 @@ dependencies = [
  "p256",
  "rayon",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "str0m",
@@ -536,6 +537,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "webpki-roots 1.0.12",
  "windows-sys 0.61.2",
 ]
 

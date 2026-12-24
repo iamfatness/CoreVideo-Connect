@@ -11,3 +11,6 @@ NODE_SECRET_KEY=dev-node-secret-key-at-least-32-characters
 AWS_ACCESS_KEY_ID=AKIDLOCALDEVNOTREAL0
 AWS_SECRET_ACCESS_KEY=local-dev-not-a-real-aws-secret-key-000
 CF_DNS_TOKEN=local-dev-not-a-real-dns-token-000000
+# The dev harness's fake tally (tests/dev-harness, port 8788): the TALLY binding stays unresolved
+# under wrangler dev. Honoured only with ALLOW_TEST_KEY=1.
+TALLY_DEV_URL=http://127.0.0.1:8788/tally

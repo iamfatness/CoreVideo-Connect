@@ -78,9 +78,10 @@ describe("dev harness", () => {
     expect(h.route).toBeUndefined();
     expect(h.workers_dev).toBe(false);
     expect(h.preview_urls).toBe(false);
-    // No custom domains, no triggers, no other bindings than the one entrypoint.
-    for (const k of ["triggers", "d1_databases", "kv_namespaces", "r2_buckets", "durable_objects", "account_id"]) expect(h[k], k).toBeUndefined();
+    // No custom domains, no triggers, no other bindings than the one entrypoint and the fake tally.
+    for (const k of ["triggers", "d1_databases", "kv_namespaces", "r2_buckets", "account_id"]) expect(h[k], k).toBeUndefined();
     expect(h.services).toEqual([{ binding: "CONNECT", service: "corevideo-connect", entrypoint: "ConnectAdmin" }]);
+    expect(h.durable_objects).toEqual({ bindings: [{ name: "FAKE_TALLY", class_name: "FakeTallyShow" }] });
     // Connect's own config never binds or names the harness Worker (comments aside).
     expect(JSON.stringify(connectConfig())).not.toContain("dev-harness");
   });
@@ -109,5 +110,36 @@ describe("dev harness", () => {
     expect(res.status).toBe(405);
     expect((await h("http://localhost:9000/rpc/getShow", body({ caller: c, args: "x" }))).status).toBe(400);
     expect(calls).toHaveLength(1);
+  });
+
+  it("harness_fake_tally_follows_the_contract", async () => {
+    const h = (path: string, init: RequestInit = {}, host = "127.0.0.1:8788") => env.TEST_HARNESS.fetch(`http://${host}${path}`, init);
+    const show = `Fake_${crypto.randomUUID().slice(0, 8)}`;
+    // Loopback only, like the rest of the harness.
+    expect((await h(`/tally/${show}/watch-all`, { headers: { upgrade: "websocket" } }, "connect.corevideo.io")).status).toBe(404);
+    // Show names as the tally service takes them; no trailing slash; methods; upgrade.
+    expect((await h(`/tally/bad.name/watch-all`, { headers: { upgrade: "websocket" } })).status).toBe(404);
+    expect((await h(`/tally/${show}/watch-all/`, { headers: { upgrade: "websocket" } })).status).toBe(404);
+    expect((await h(`/tally/${show}/watch-all`)).status).toBe(426);
+    expect((await h(`/tally/${show}/publish`)).status).toBe(405);
+    // Publish: only messages inside the contract (lists only while live, ascending).
+    const pub = (m: unknown) => h(`/tally/${show}/publish`, { method: "POST", body: JSON.stringify(m) });
+    expect((await pub({ v: 1, status: "live", program: [7, 3], preview: [], known: [3, 7], ageMs: 0 })).status).toBe(400);
+    expect((await pub({ v: 1, status: "no-core", program: [3], preview: [], known: [3], ageMs: 0 })).status).toBe(400);
+    expect((await pub({ v: 1, status: "live", program: [3], preview: [], known: [3] })).status).toBe(400);
+    const live = { v: 1, status: "live", program: [3], preview: [7], known: [3, 7, 12], ageMs: 0 };
+    expect((await pub(live)).status).toBe(200);
+    // A new socket gets the last message, its age moved on.
+    const res = await h(`/tally/${show}/watch-all`, { headers: { upgrade: "websocket" } });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    const first = await new Promise<string>((resolve) => {
+      ws.addEventListener("message", (e) => resolve(e.data as string), { once: true });
+      ws.accept();
+    });
+    const m = JSON.parse(first) as typeof live;
+    expect({ ...m, ageMs: 0 }).toEqual(live);
+    expect(m.ageMs).toBeGreaterThanOrEqual(0);
+    ws.close();
   });
 });

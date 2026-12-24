@@ -13,7 +13,10 @@
 //! pool; frames go to each `Rtc`. Then liveness (3 s without audio while keyed, a dead `Rtc`, media
 //! never connected; a feed with no audio for 3 s stops publishing, the session stays) and the
 //! status messages: `Talking`, `FeedState` (each at most every 100 ms, only on change, filtered to
-//! what the member may see) and `ReplyTarget` (per session, at most every 100 ms, only on change).
+//! what the member may see), `ReplyTarget` (per session, at most every 100 ms, only on change) and
+//! `Tally` (every session re-evaluated on each tally feed message and at least every 100 ms by
+//! [`crate::tally::tally_state`] for its member's PIN; sent only on change, so a member without a
+//! PIN is told `None` once).
 
 pub mod clock;
 pub mod codec;
@@ -31,7 +34,7 @@ use anyhow::Result;
 use connect_mixer::{FRAME, MixError, Mixer, Origin, Stream};
 use connect_proto::{
     CallId, CallState, ChannelId, ErrorCode, FeedId, IfbId, KeyAction, MemberId, Reply, ServerMsg,
-    SessionId, ShowConfig, ShowId, ShowView,
+    SessionId, ShowConfig, ShowId, ShowView, TallyState,
 };
 use crossbeam_channel::{Receiver, Sender, select};
 use rayon::prelude::*;
@@ -44,6 +47,8 @@ use tokio_util::sync::CancellationToken;
 use feed::{FeedInput, FeedTrack};
 use jitter::JitterBuffer;
 use rtc::{Demux, PACKET_QUEUE, Packet};
+
+use crate::tally::{TallyFeed, tally_state};
 
 /// Tick period.
 pub const TICK: Duration = Duration::from_millis(10);
@@ -240,6 +245,8 @@ pub enum Cmd {
     },
     /// A newer, validated show config.
     ApplyConfig(Box<ShowConfig>),
+    /// A tally feed message for the show (`None`: no member is bound any more).
+    Tally(Option<TallyFeed>),
     Stop,
 }
 
@@ -331,6 +338,10 @@ pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHand
         feeds_sent: None,
         live: Vec::new(),
         ifb_talents: ifb_talents(cfg),
+        pins: tally_pins(cfg),
+        tally: None,
+        tally_dirty: false,
+        tally_eval: None,
         signals: HashMap::new(),
         dropped: Vec::new(),
         shared: HashMap::new(),
@@ -350,6 +361,14 @@ pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHand
 /// Every IFB with its talent member.
 fn ifb_talents(cfg: &ShowConfig) -> Vec<(IfbId, MemberId)> {
     cfg.ifbs.iter().map(|i| (i.id, i.talent.clone())).collect()
+}
+
+/// Every member bound to a tally PIN, with its PIN.
+fn tally_pins(cfg: &ShowConfig) -> HashMap<MemberId, u32> {
+    cfg.members
+        .iter()
+        .filter_map(|m| m.tally_pin.map(|p| (m.id.clone(), p)))
+        .collect()
 }
 
 struct Session {
@@ -397,6 +416,8 @@ struct Session {
     killed_at: Option<Instant>,
     /// The controller session of that last kill (named again when a guarded press is dropped).
     killed_by: SessionId,
+    /// The `Tally` state it was last sent (`None`: nothing sent yet).
+    tally_sent: Option<Option<TallyState>>,
 }
 
 impl Session {
@@ -447,6 +468,13 @@ struct Show {
     live: Vec<FeedId>,
     /// Every IFB with its talent member (current config).
     ifb_talents: Vec<(IfbId, MemberId)>,
+    /// Members bound to a tally PIN (current config).
+    pins: HashMap<MemberId, u32>,
+    /// The show's latest tally feed message.
+    tally: Option<TallyFeed>,
+    /// A feed message, a join or a config change since `Tally` was last evaluated.
+    tally_dirty: bool,
+    tally_eval: Option<Instant>,
     /// Last call signal per member (spec 7 rate limit).
     signals: HashMap<MemberId, Instant>,
     /// Sessions whose queue overflowed or that must go; removed after the current step.
@@ -1012,6 +1040,10 @@ impl Show {
                 }
             }
             Cmd::ApplyConfig(cfg) => self.apply_config(&cfg),
+            Cmd::Tally(feed) => {
+                self.tally = feed;
+                self.tally_dirty = true;
+            }
             Cmd::Stop => return Flow::Stop,
         }
         Flow::Go
@@ -1191,6 +1223,7 @@ impl Show {
             reply_sent: None,
             killed_at: None,
             killed_by: 0,
+            tally_sent: None,
         };
         s.set_view(&view, &self.ifb_talents);
         let welcome = ServerMsg::Welcome {
@@ -1213,8 +1246,9 @@ impl Show {
         self.out.insert(session, [0.0; 2 * FRAME]);
         self.env.demux.add(ufrag, session, self.pkt_tx.clone());
         self.talking_dirty = true;
-        // A newcomer learns which of its feeds are live already.
+        // A newcomer learns which of its feeds are live already, and its tally.
         self.feeds_dirty = true;
+        self.tally_dirty = true;
         let i = self.sessions.len() - 1;
         self.drain(i, now);
         Ok(())
@@ -1236,6 +1270,8 @@ impl Show {
             );
         }
         self.ifb_talents = ifb_talents(cfg);
+        self.pins = tally_pins(cfg);
+        self.tally_dirty = true;
         self.signals
             .retain(|m, _| cfg.members.iter().any(|c| &c.id == m));
         let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
@@ -1509,14 +1545,16 @@ impl Show {
             self.reap();
         }
 
-        // 6. Status: Talking, FeedState, ReplyTarget.
+        // 6. Status: Talking, FeedState, ReplyTarget, Tally.
         self.status(now);
         stats.add_phase(Phase::Rest, t);
     }
 
     /// Sends what changed, filtered to what each member may see: `Talking` (channels in its view;
     /// IFBs it may key or is the talent of) and `FeedState` (feeds in its view), each at most every
-    /// [`TALKING_EVERY`] per show; `ReplyTarget` at most every [`TALKING_EVERY`] per session.
+    /// [`TALKING_EVERY`] per show; `ReplyTarget` at most every [`TALKING_EVERY`] per session;
+    /// `Tally` on change, every session evaluated on each feed message, join or config change and
+    /// at least every [`TALKING_EVERY`] (so a feed going stale shows `NoSignal` on time).
     fn status(&mut self, now: Instant) {
         let due =
             |sent: Option<Instant>| sent.is_none_or(|t| now.duration_since(t) >= TALKING_EVERY);
@@ -1570,6 +1608,20 @@ impl Show {
                 s.reply = target.clone();
                 s.reply_sent = Some(now);
                 sends.push((s.id, ServerMsg::ReplyTarget { target }));
+            }
+        }
+        if self.tally_dirty || due(self.tally_eval) {
+            self.tally_dirty = false;
+            self.tally_eval = Some(now);
+            for s in &mut self.sessions {
+                let state = self
+                    .pins
+                    .get(&s.member)
+                    .map(|&pin| tally_state(self.tally.as_ref(), pin, now));
+                if s.tally_sent != Some(state) {
+                    s.tally_sent = Some(state);
+                    sends.push((s.id, ServerMsg::Tally { state }));
+                }
             }
         }
         for (id, m) in sends {

@@ -5,13 +5,17 @@
 // and this handler answers 404 to any host that is not loopback before reading anything.
 //
 //   POST /rpc/<method>  {caller, args}  ->  CONNECT.<method>(caller, ...args) as JSON (RpcResult)
+//   GET  /tally/<show>/watch-all          the fake CVP tally's internal stream (src/fakeTally.ts)
+//   POST /tally/<show>/publish            one internal tally message for that show
 //
-// <method> must be one of ConnectAdmin's methods (HARNESS_METHODS). The fake tally (phase 1 Task 6)
-// will be served here too.
+// <method> must be one of ConnectAdmin's methods (HARNESS_METHODS). Connect's TALLY binding stays
+// unresolved under `wrangler dev`; with TALLY_DEV_URL=http://127.0.0.1:<harness port>/tally (and
+// ALLOW_TEST_KEY = "1") its relay opens this fake instead.
 
 import type { ConnectAdminApi } from "../../../services/connect/src/adminApi";
+import { FakeTallyShow, handleFakeTally } from "./fakeTally";
 
-export type HarnessEnv = { CONNECT: ConnectAdminApi };
+export type HarnessEnv = { CONNECT: ConnectAdminApi; FAKE_TALLY?: DurableObjectNamespace<FakeTallyShow> };
 
 /** Exactly ConnectAdmin's methods (services/connect/test/harness.test.ts checks the two agree). */
 export const HARNESS_METHODS: ReadonlySet<string> = new Set([
@@ -41,6 +45,8 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 export async function handleHarness(req: Request, env: HarnessEnv): Promise<Response> {
   const url = new URL(req.url);
   if (!LOOPBACK.has(url.hostname)) return json(404, { error: "not_found" });
+  const t = /^\/tally\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+  if (t) return env.FAKE_TALLY ? handleFakeTally(req, env.FAKE_TALLY, t[1]!, t[2]!) : json(404, { error: "not_found" });
   const m = /^\/rpc\/([A-Za-z]+)$/.exec(url.pathname);
   if (!m || !HARNESS_METHODS.has(m[1]!)) return json(404, { error: "not_found" });
   if (req.method !== "POST") return json(405, { error: "method_not_allowed" });
@@ -57,6 +63,8 @@ export async function handleHarness(req: Request, env: HarnessEnv): Promise<Resp
   const connect = env.CONNECT as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
   return json(200, await connect[m[1]!]!(caller, ...args));
 }
+
+export { FakeTallyShow };
 
 export default {
   fetch: (req: Request, env: HarnessEnv) => handleHarness(req, env),

@@ -1,4 +1,5 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
+import { buildSync } from "esbuild";
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import { parseJsonc } from "./test/jsonc.ts";
@@ -27,6 +28,19 @@ const TEST_SECRETS = {
 Object.assign(process.env, TEST_SECRETS);
 
 const migrations = await readD1Migrations("./migrations");
+
+// The dev harness Worker (tests/dev-harness), bundled to one ES module, runs as an auxiliary worker
+// so the fake tally (its Durable Object) is the relay's upstream in tally.test.ts. Its CONNECT
+// binding is left unbound here: those tests call the harness's tally paths only.
+const harnessBundle = buildSync({
+  entryPoints: ["../../tests/dev-harness/src/index.ts"],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  target: "es2022",
+  external: ["cloudflare:workers"],
+  write: false,
+}).outputFiles[0]!.text;
 const wranglerConfig = parseJsonc(wranglerText) as { compatibility_date: string };
 
 export default defineConfig({
@@ -45,7 +59,9 @@ export default defineConfig({
           TEST_ADMIN_API_SRC: readFileSync("./src/adminApi.ts", "utf8"),
           TEST_WRANGLER_JSONC: wranglerText,
           TEST_HARNESS_WRANGLER_JSONC: readFileSync("../../tests/dev-harness/wrangler.jsonc", "utf8"),
+          TEST_TALLY_FIXTURE: readFileSync(`${fixtures}/tally-watch-all.json`, "utf8"),
         },
+        serviceBindings: { TEST_HARNESS: "corevideo-connect-dev-harness" },
         // The TALLY binding (corevideo-tally, entrypoint TallyInternal) resolves to a stub serving the
         // committed fixture messages. Under `wrangler dev` it stays unresolved (TALLY_DEV_URL is used).
         workers: [
@@ -55,6 +71,12 @@ export default defineConfig({
             scriptPath: "./test/stubs/tally.js",
             compatibilityDate: wranglerConfig.compatibility_date,
             bindings: { FIXTURE: readFileSync(`${fixtures}/tally-watch-all.json`, "utf8") },
+          },
+          {
+            name: "corevideo-connect-dev-harness",
+            modules: [{ type: "ESModule", path: "harness.mjs", contents: harnessBundle }],
+            compatibilityDate: wranglerConfig.compatibility_date,
+            durableObjects: { FAKE_TALLY: "FakeTallyShow" },
           },
         ],
       },

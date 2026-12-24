@@ -15,6 +15,7 @@ use connect_proto::{
     Assign, Channel, ChannelId, ClientMsg, Feed, FeedAssign, FeedId, Ifb, IfbId, MemberConfig,
     MemberKind, PROTOCOL_VERSION, ServerMsg, SessionId, ShowConfig, ShowView,
 };
+use connect_server::tally::{StaticTallySource, TallySource};
 use connect_server::{ServerConfig, ShowSource, Started, StaticShowSource};
 use futures_util::{SinkExt, StreamExt};
 use p256::ecdsa::signature::Signer as _;
@@ -288,9 +289,18 @@ impl Drop for Server {
 }
 
 pub async fn server_with(cfg: ServerConfig, shows: Arc<StaticShowSource>) -> Server {
+    server_with_tally(cfg, shows, Arc::new(StaticTallySource::default())).await
+}
+
+/// [`server_with`] with this tally source.
+pub async fn server_with_tally(
+    cfg: ServerConfig,
+    shows: Arc<StaticShowSource>,
+    tally: Arc<dyn TallySource>,
+) -> Server {
     let shutdown = CancellationToken::new();
     let src: Arc<dyn ShowSource> = shows.clone();
-    let started = connect_server::start(cfg, src, verifier(), shutdown.clone())
+    let started = connect_server::start(cfg, src, tally, verifier(), shutdown.clone())
         .await
         .expect("server starts");
     Server {
