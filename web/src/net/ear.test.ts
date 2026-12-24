@@ -196,6 +196,15 @@ describe("EarRouter", () => {
     expect(f.log).not.toContain("out-sink:hp-1");
   });
 
+  it("leaves_the_default_output_alone", async () => {
+    const f = fakes({ ctxSink: true });
+    const r = new EarRouter(f.deps);
+    r.attach(f.stream, f.element);
+    r.setEar("left");
+    await r.setSink("");
+    expect(f.log.some((x) => x.startsWith("ctx-sink:"))).toBe(false);
+  });
+
   it("falls_back_to_an_audio_element_for_the_output_when_the_context_cannot_pick_one", async () => {
     const f = fakes({ ctxSink: false });
     const r = new EarRouter(f.deps);

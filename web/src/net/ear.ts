@@ -69,7 +69,7 @@ export function saveEar(ear: Ear, store: Store | null = local()): void {
 export type EarContext = Pick<
   AudioContext,
   "state" | "currentTime" | "destination" | "resume" | "close" | "addEventListener" | "createMediaStreamSource" | "createChannelMerger" | "createMediaStreamDestination" | "createGain"
-> & { setSinkId?: (id: string) => Promise<void> };
+> & { setSinkId?: (id: string) => Promise<void>; sinkId?: string | object };
 /** The fallback output element (browsers whose AudioContext has no setSinkId). */
 export type EarOutput = { srcObject: MediaProvider | null; play: () => Promise<void>; pause: () => void; setSinkId?: (id: string) => Promise<void> };
 /** The panel's own <audio> element (the Both path). */
@@ -215,7 +215,12 @@ export class EarRouter {
     const ctx = this.ctx;
     if (!ctx) return;
     try {
-      if (typeof ctx.setSinkId === "function") await ctx.setSinkId(this.sink);
+      if (typeof ctx.setSinkId === "function") {
+        // Only a real change: re-opening the default output can leave the context suspended (CI).
+        const now = typeof ctx.sinkId === "string" ? ctx.sinkId : "";
+        if (now !== this.sink) await ctx.setSinkId(this.sink);
+        if (ctx.state !== "running") await ctx.resume();
+      }
       else if (this.out) {
         // The device first, then play: the fold never starts on the wrong output.
         if (this.out.setSinkId) await this.out.setSinkId(this.sink);
