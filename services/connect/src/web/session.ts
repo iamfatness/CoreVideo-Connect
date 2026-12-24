@@ -4,11 +4,12 @@
 // included, from setting or shadowing it). D1 `web_sessions` keeps SHA-256(id) and the grant plus
 // person tokens sealed under HKDF(id) (src/web/seal.ts): neither the table nor a log of it is a
 // credential. A session ends after 12 h idle or at min(created + 7 days, grant expiry), whichever is
-// first; a load past either, or of a row that will not unseal, deletes the row. The id is always
+// first; a load past either, or of a row that will not unseal, deletes the row. The blob's AES-GCM
+// AAD is the row's id hash, person and expiry, so relabelling a row in D1 makes it unreadable. The id is always
 // fresh from crypto.getRandomValues at sign-in: a value the browser arrives with is never adopted.
 
 import type { SsoGranted, SsoOrgToken } from "../ssoApi";
-import { b64urlEncode, seal, unseal, type SessionPayload } from "./seal";
+import { b64urlEncode, seal, sessionAad, unseal, type SessionPayload } from "./seal";
 
 export const SESSION_COOKIE = "__Host-cc_session";
 export const LOGIN_COOKIE = "__Host-cc_login";
@@ -70,9 +71,10 @@ export async function createWebSession(db: D1Database, g: SsoGranted, nowS: numb
   const expiresAt = Math.min(nowS + SESSION_ABSOLUTE_S, g.grant_expires_at);
   if (!(expiresAt > nowS)) throw new Error("grant already expired");
   const payload: SessionPayload = { grant: g.grant, grant_expires_at: g.grant_expires_at, person_name: g.person.name, orgs: g.orgs };
+  const idHash = await sha256Hex(id);
   await db
     .prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(await sha256Hex(id), g.person.id, await seal(id, payload), nowS, nowS, expiresAt)
+    .bind(idHash, g.person.id, await seal(id, payload, sessionAad(idHash, g.person.id, expiresAt)), nowS, nowS, expiresAt)
     .run();
   return { cookie: cookieLine(SESSION_COOKIE, id, expiresAt - nowS) };
 }
@@ -93,7 +95,7 @@ export async function loadWebSession(req: Request, db: D1Database, nowS: number)
     await endWebSession(db, idHash);
     return null;
   }
-  const payload = await unseal(id, row.sealed);
+  const payload = await unseal(id, row.sealed, sessionAad(idHash, row.person, row.expires_at));
   if (!payload) {
     console.error(JSON.stringify({ msg: "web session would not unseal; ended" }));
     await endWebSession(db, idHash);
@@ -110,7 +112,7 @@ export async function saveOrgs(db: D1Database, s: WebSession, orgs: SsoOrgToken[
   const payload: SessionPayload = { ...s.payload, orgs };
   await db
     .prepare("UPDATE web_sessions SET sealed = ?, last_seen_at = MAX(last_seen_at, ?) WHERE id_hash = ?")
-    .bind(await seal(s.id, payload), nowS, s.idHash)
+    .bind(await seal(s.id, payload, sessionAad(s.idHash, s.person, s.expiresAt)), nowS, s.idHash)
     .run();
   s.payload = payload;
 }

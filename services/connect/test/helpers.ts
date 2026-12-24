@@ -15,7 +15,7 @@ export const JSON_HDR = { "content-type": "application/json" };
 /** Base test clock (Unix seconds); tests move it with `clock.now = ...`. */
 export const T0 = 1_900_000_000;
 
-export type TestDeps = Deps & { clock: { now: number }; sso: FakePlatform };
+export type TestDeps = Deps & { clock: { now: number }; sso: FakePlatform; pending: Promise<unknown>[] };
 
 /** What a FakePlatform method answers: a result, an Error (thrown: platform unavailable), or a function of the args. */
 export type FakeAnswer<A, T> = SsoResult<T> | Error | ((a: A) => SsoResult<T> | Promise<SsoResult<T>>);
@@ -59,7 +59,10 @@ export class FakePlatform implements PlatformSso {
 export function testDeps(over: Omit<Partial<Deps>, "platform"> & { platform?: Jwks; sso?: FakePlatform; clock?: { now: number } } = {}): TestDeps {
   const clock = over.clock ?? { now: T0 };
   const sso = over.sso ?? new FakePlatform();
+  const pending: Promise<unknown>[] = [];
   return {
+    pending,
+    waitUntil: over.waitUntil ?? ((p) => void pending.push(p)),
     platform: sso,
     sso,
     placer: over.placer ?? new StaticPlacer(env.STATIC_NODE_URL),

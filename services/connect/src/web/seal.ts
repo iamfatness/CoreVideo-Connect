@@ -44,21 +44,23 @@ function b64urlDecode(s: string): Uint8Array | null {
   }
 }
 
-async function sealText(secret: string, salt: string, info: string, text: string): Promise<string> {
+async function sealText(secret: string, salt: string, info: string, text: string, aad: string): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(secret, salt, info), enc.encode(text)));
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(aad) }, await aesKey(secret, salt, info), enc.encode(text)),
+  );
   const out = new Uint8Array(IV_BYTES + ct.byteLength);
   out.set(iv);
   out.set(ct, IV_BYTES);
   return b64urlEncode(out);
 }
 
-async function unsealText(secret: string, salt: string, info: string, sealed: string): Promise<string | null> {
-  if (typeof secret !== "string" || secret.length === 0 || typeof sealed !== "string") return null;
+async function unsealText(secret: string, salt: string, info: string, sealed: string, aad: string): Promise<string | null> {
+  if (typeof secret !== "string" || secret.length === 0 || typeof sealed !== "string" || typeof aad !== "string") return null;
   const bytes = b64urlDecode(sealed);
   if (!bytes || bytes.byteLength < IV_BYTES + TAG_BYTES) return null;
   try {
-    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, IV_BYTES) }, await aesKey(secret, salt, info), bytes.slice(IV_BYTES));
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, IV_BYTES), additionalData: enc.encode(aad) }, await aesKey(secret, salt, info), bytes.slice(IV_BYTES));
     return new TextDecoder("utf-8", { fatal: true }).decode(pt);
   } catch {
     return null;
@@ -96,12 +98,17 @@ function payloadOf(v: unknown): SessionPayload | null {
   return { grant: o.grant, grant_expires_at: o.grant_expires_at, person_name: o.person_name, orgs };
 }
 
-export async function seal(id: string, payload: SessionPayload): Promise<string> {
-  return sealText(id, "connect-web-session", "seal", JSON.stringify(payload));
+/**
+ * `aad` (authenticated, not secret) binds the blob to where it is stored: the session row passes
+ * `sessionAad(idHash, person, expiresAt)`, so a blob relabelled to another person or a longer expiry
+ * in D1 does not open. Empty by default.
+ */
+export async function seal(id: string, payload: SessionPayload, aad = ""): Promise<string> {
+  return sealText(id, "connect-web-session", "seal", JSON.stringify(payload), aad);
 }
 
-export async function unseal(id: string, sealed: string): Promise<SessionPayload | null> {
-  const text = await unsealText(id, "connect-web-session", "seal", sealed);
+export async function unseal(id: string, sealed: string, aad = ""): Promise<SessionPayload | null> {
+  const text = await unsealText(id, "connect-web-session", "seal", sealed, aad);
   if (text === null) return null;
   try {
     return payloadOf(JSON.parse(text));
@@ -112,9 +119,14 @@ export async function unseal(id: string, sealed: string): Promise<SessionPayload
 
 /** The PKCE verifier sealed under the sign-in's state (web_logins.verifier). */
 export function sealLogin(state: string, verifier: string): Promise<string> {
-  return sealText(state, "connect-web-login", "verifier", verifier);
+  return sealText(state, "connect-web-login", "verifier", verifier, "");
 }
 
 export function unsealLogin(state: string, sealed: string): Promise<string | null> {
-  return unsealText(state, "connect-web-login", "verifier", sealed);
+  return unsealText(state, "connect-web-login", "verifier", sealed, "");
+}
+
+/** The AAD of a web_sessions row's blob. */
+export function sessionAad(idHash: string, person: string, expiresAt: number): string {
+  return `web_sessions|${idHash}|${person}|${expiresAt}`;
 }

@@ -285,8 +285,9 @@ only its SHA-256 in `guest_rejoins`, bound to link + member + name, 12 h); `POST
 re-mints a token without consuming a use, even on a used-up link, while the link is unrevoked and unexpired
 and its member is still that guest_link member; anything else is 404 like a bad code. Join code sees only `Placer` (`src/placer.ts`):
   `StaticPlacer` while `STATIC_NODE_URL` is set (local dev, e2e; the static `NODE_SECRET` then reads every
-  show), otherwise the capacity placer (`src/alloc/`, Task 12). `/api/guest`, `/api/join`, `/auth/*` and node bootstrap
-  are rate limited per IP (`JOIN_LIMIT`, 1200 a minute). Web sign-in (signed-in joins plan Task 3,
+  show), otherwise the capacity placer (`src/alloc/`, Task 12). `/api/guest`, `/api/join` and node bootstrap
+  are rate limited per IP (`JOIN_LIMIT`, 1200 a minute); `/auth/*` has its own `AUTH_LIMIT` (300 a minute per
+  IP, key `auth:<ip>`, owner 2026-12-24). Web sign-in (signed-in joins plan Task 3,
   `src/web/`): `GET /auth/signin[?provider=google|microsoft]` stores a pending login
   (`web_logins`, `migrations/0006_web_sessions.sql`: SHA-256 of a 256-bit `state`, the PKCE verifier
   sealed under that state, 10 min) and 302s to `${PLATFORM_ISSUER}/sso/authorize` (client `connect`,
@@ -295,14 +296,19 @@ and its member is still that guest_link member; anything else is 404 like a bad 
   `DELETE ... RETURNING` spends its login row, then redeems the code over the `PLATFORM_SSO` binding
   (`corevideo-platform`, entrypoint `PlatformSso`; `src/web/platform.ts`, 5 s timeout, a throw =
   platform unavailable; `src/ssoApi.ts` is a verbatim copy of the platform contract, re-copy never
-  edit), ends and revokes any session already on the request, and sets `__Host-cc_session` (fresh
+  edit), ends any session already on the request (its grant revoked best effort under `waitUntil`, never
+  holding the redirect; if storing the new session then fails, the new grant is revoked too), and sets `__Host-cc_session` (fresh
   256-bit id; HttpOnly, Secure, SameSite=Lax, Path=/) then 303 `/`; any failure 303 `/signin/failed`,
   or `/` when a live session is already there (replay). `web_sessions` keeps SHA-256(id) and the grant
-  plus per-org person tokens AES-GCM-sealed under HKDF(id) (`src/web/seal.ts`), 12 h idle (touched
-  at most every 5 min), absolute min(7 days, grant expiry); expired or unsealable rows are deleted on
+  plus per-org person tokens AES-GCM-sealed under HKDF(id) with AAD = row id hash, person and expiry
+  (`src/web/seal.ts`; a relabelled row does not open and is deleted), 12 h idle (`last_seen_at` is
+  touched at most every 5 min, so a session idle by the clock can end up to 5 min before 12 h of
+  true inactivity), absolute min(7 days, grant expiry); expired or unsealable rows are deleted on
   load and by the minute cron. `POST /auth/signout` needs Origin = `PUBLIC_ORIGIN` (else 403), ends
   the session and revokes the grant best effort (204 either way). Every `/auth/*` answer is
-  `no-store`, `no-referrer`; no code, state, verifier, grant, token or session id in a body or log.
+  `no-store`, `no-referrer`; no code, state, verifier, grant, token or session id in a body or log, and an error this
+  Worker did not raise is logged by class name only (`KNOWN_MESSAGES` in `src/web/auth.ts`). Every
+  failed callback clears `__Host-cc_login`; duplicate or lowercase look-alike cookies are ignored.
   In vitest the binding is `test/stubs/platform.js` (answers set with `testSet`); unit tests use
   `FakePlatform` (`test/helpers.ts`) Config writes validate the whole new `ShowConfig`
   (connect-proto `validate` rules plus Worker-only rules in `src/validate.ts`) and land as one

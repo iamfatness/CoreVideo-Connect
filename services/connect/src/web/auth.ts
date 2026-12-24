@@ -13,9 +13,11 @@
 // The PKCE verifier never leaves the Worker except to Manage over the binding, and sits in D1 only
 // sealed under the state. `redirect_uri` is always `${PUBLIC_ORIGIN}/auth/callback` and the callback
 // always lands on `/`: there is no `next`, so no open redirect. A new session always gets a fresh id
-// (no fixation); a session already on the request is ended and its grant revoked (best effort) first.
+// (no fixation); a session already on the request is ended first and its grant revoked (best effort,
+// under waitUntil). Once a code is redeemed, a failure to store the session revokes the new grant.
 //
-// Logs never carry the code, state, verifier, grant, a token or a session id.
+// Logs never carry the code, state, verifier, grant, a token or a session id, nor the text of an
+// error this Worker did not raise (only its class name; see KNOWN_MESSAGES).
 
 import { fail, secretEquals } from "../http";
 import type { Ctx } from "../index";
@@ -32,7 +34,6 @@ import {
   oneCookie,
   randomId,
   sha256Hex,
-  type WebSession,
 } from "./session";
 
 const CLIENT: SsoClientId = "connect";
@@ -56,8 +57,25 @@ function once(sp: URLSearchParams, name: string): string | null {
   return all.length === 1 ? all[0]! : null;
 }
 
+/**
+ * Messages of our own throws that are safe to log. Anything else thrown (by the platform across the
+ * binding, D1, the runtime) is logged by its class name only: its text might carry a value.
+ */
+const KNOWN_MESSAGES = new Set([
+  "platform redeem timed out",
+  "platform access timed out",
+  "platform revoke timed out",
+  "PLATFORM_SSO service binding missing",
+  "grant already expired",
+]);
+
+function errorLabel(e: unknown): string {
+  if (e instanceof Error) return KNOWN_MESSAGES.has(e.message) ? e.message : e.name || e.constructor?.name || "Error";
+  return `non-error ${typeof e}`;
+}
+
 function logError(msg: string, e?: unknown, extra: Record<string, unknown> = {}): void {
-  const error = e === undefined ? undefined : e instanceof Error ? e.message.slice(0, 200) : "non-error thrown";
+  const error = e === undefined ? undefined : errorLabel(e);
   console.error(JSON.stringify({ msg, ...extra, ...(error === undefined ? {} : { error }) }));
 }
 
@@ -102,14 +120,13 @@ function grantedOf(v: unknown, nowS: number): SsoGranted | null {
   return { person: { id: person.id, name: person.name }, orgs, grant: o.grant, grant_expires_at: o.grant_expires_at };
 }
 
-/** Ends `s` and revokes its grant (best effort: a refusal or throw is logged, the session is gone either way). */
-async function endAndRevoke(c: Ctx, s: WebSession, why: string): Promise<void> {
-  await endWebSession(c.env.DB, s.idHash);
+/** Revokes `grant` at Manage, best effort: a refusal or throw is logged, never thrown. */
+async function revokeGrant(c: Ctx, grant: string, why: string): Promise<void> {
   try {
-    const r = await c.deps.platform.revoke({ client: CLIENT, grant: s.payload.grant });
-    if (!r.ok) logError("sso revoke refused", undefined, { why, error: r.error });
+    const r = await c.deps.platform.revoke({ client: CLIENT, grant });
+    if (!r.ok) logError("sso revoke refused", undefined, { why, error: r.error === "invalid_grant" ? "invalid_grant" : "invalid_request" });
   } catch (e) {
-    logError("sso revoke failed; session ended anyway", e, { why });
+    logError("sso revoke failed", e, { why });
   }
 }
 
@@ -117,9 +134,10 @@ export async function callback(req: Request, c: Ctx): Promise<Response> {
   const db = c.env.DB;
   const now = c.deps.now();
   // A failed callback lands on / when the browser is already signed in (Back button, second tab,
-  // double click), else on the failure page. `spent`: the login row is gone, so its cookie is cleared.
-  const failed = async (spent: boolean): Promise<Response> => {
-    const cookies = spent ? [clearLogin()] : [];
+  // double click), else on the failure page.
+  // Every failure clears the login cookie: a forged callback also cancels the pending sign-in.
+  const failed = async (): Promise<Response> => {
+    const cookies = [clearLogin()];
     try {
       if (await loadWebSession(req, db, now)) return redirect(303, "/", cookies);
     } catch (e) {
@@ -132,8 +150,8 @@ export async function callback(req: Request, c: Ctx): Promise<Response> {
   const code = once(sp, "code");
   const state = once(sp, "state");
   const cookieState = oneCookie(req, LOGIN_COOKIE);
-  if (code === null || !SECRET_RE.test(code) || state === null || !SECRET_RE.test(state) || cookieState === null) return failed(false);
-  if (!(await secretEquals(state, cookieState))) return failed(false);
+  if (code === null || !SECRET_RE.test(code) || state === null || !SECRET_RE.test(state) || cookieState === null) return failed();
+  if (!(await secretEquals(state, cookieState))) return failed();
 
   let granted: SsoGranted | null;
   try {
@@ -141,36 +159,48 @@ export async function callback(req: Request, c: Ctx): Promise<Response> {
       .prepare("DELETE FROM web_logins WHERE state_hash = ? RETURNING verifier, expires_at")
       .bind(await sha256Hex(state))
       .first<{ verifier: string; expires_at: number }>();
-    if (!row || row.expires_at <= now) return failed(true);
+    if (!row || row.expires_at <= now) return failed();
     const verifier = await unsealLogin(state, row.verifier);
     if (verifier === null) {
       logError("login row would not unseal");
-      return failed(true);
+      return failed();
     }
     let r;
     try {
       r = await c.deps.platform.redeem({ client: CLIENT, code, verifier, redirect_uri: redirectUri(c) });
     } catch (e) {
       logError("sso redeem failed: platform unavailable", e);
-      return failed(true);
+      return failed();
     }
     if (!r.ok) {
       logError("sso redeem refused", undefined, { error: r.error === "invalid_grant" ? "invalid_grant" : "invalid_request" });
-      return failed(true);
+      return failed();
     }
     granted = grantedOf(r.value, now);
     if (!granted) {
       logError("sso redeem answer malformed");
-      return failed(true);
+      return failed();
     }
   } catch (e) {
     logError("sso callback failed", e);
-    return failed(true);
+    return failed();
   }
 
-  const old = await loadWebSession(req, db, now);
-  if (old) await endAndRevoke(c, old, "replaced by sign-in");
-  const { cookie } = await createWebSession(db, granted, now);
+  // The code is spent and Manage holds a live grant: from here any failure revokes it before answering.
+  let cookie: string;
+  try {
+    const old = await loadWebSession(req, db, now);
+    if (old) {
+      await endWebSession(db, old.idHash);
+      // The replaced session's grant is unreachable now (its blob is gone); revoking it need not hold the redirect.
+      c.deps.waitUntil(revokeGrant(c, old.payload.grant, "replaced by sign-in"));
+    }
+    ({ cookie } = await createWebSession(db, granted, now));
+  } catch (e) {
+    logError("web session create failed; new grant revoked", e);
+    c.deps.waitUntil(revokeGrant(c, granted.grant, "session create failed"));
+    return failed();
+  }
   return redirect(303, "/", [cookie, clearLogin()]);
 }
 
@@ -178,7 +208,12 @@ export async function signOut(req: Request, c: Ctx): Promise<Response> {
   const origin = req.headers.get("origin");
   if (!c.env.PUBLIC_ORIGIN || origin !== c.env.PUBLIC_ORIGIN) return fail(403, "forbidden");
   const s = await loadWebSession(req, c.env.DB, c.deps.now());
-  if (s) await endAndRevoke(c, s, "sign-out");
+  if (s) {
+    // Ended first: the session is gone even when Manage is down or slow; the revoke is awaited so
+    // the grant ends at once (Review Focus 5), within the 5 s platform timeout.
+    await endWebSession(c.env.DB, s.idHash);
+    await revokeGrant(c, s.payload.grant, "sign-out");
+  }
   const h = new Headers(AUTH_HEADERS);
   h.append("set-cookie", clearCookie());
   return new Response(null, { status: 204, headers: h });

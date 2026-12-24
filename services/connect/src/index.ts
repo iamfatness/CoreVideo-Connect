@@ -53,16 +53,23 @@ export type Deps = {
   tallyDevFetch: (req: Request) => Promise<Response>;
   /** Manage's SSO (the PLATFORM_SSO binding; each call times out after 5 s). */
   platform: PlatformSso;
+  /** Work that may finish after the response (the request's ExecutionContext.waitUntil). */
+  waitUntil: (p: Promise<unknown>) => void;
 };
 
 /** Thrown when the rate-limit binding is missing (answered 500, logged). */
 class LimiterConfigError extends Error {}
 
-/** The JOIN_LIMIT binding as a `limit` function. A limiter that errors lets the request through (logged). */
+/**
+ * The rate-limit bindings as a `limit` function: keys `auth:<ip>` (sign-in, /auth/*) on AUTH_LIMIT
+ * (300 a minute, owner 2026-12-24), every other key on JOIN_LIMIT. A limiter that errors lets the
+ * request through (logged); a missing binding is a misconfiguration (500).
+ */
 export function limiterFrom(env: Env): (key: string) => Promise<boolean> {
   return async (key) => {
-    const rl = env.JOIN_LIMIT;
-    if (!rl || typeof rl.limit !== "function") throw new LimiterConfigError("JOIN_LIMIT rate limit binding missing");
+    const name = key.startsWith("auth:") ? "AUTH_LIMIT" : "JOIN_LIMIT";
+    const rl = name === "AUTH_LIMIT" ? env.AUTH_LIMIT : env.JOIN_LIMIT;
+    if (!rl || typeof rl.limit !== "function") throw new LimiterConfigError(`${name} rate limit binding missing`);
     try {
       return (await rl.limit({ key })).success;
     } catch (e) {
@@ -90,7 +97,7 @@ async function signingKey(env: Env): Promise<SigningKey> {
   return key;
 }
 
-export function defaultDeps(env: Env): Deps {
+export function defaultDeps(env: Env, ctx?: ExecutionContext): Deps {
   let cache = platformCaches.get(env.PLATFORM_JWKS_URL);
   if (!cache) {
     cache = new PlatformJwksCache(env.PLATFORM_JWKS_URL);
@@ -101,7 +108,16 @@ export function defaultDeps(env: Env): Deps {
   const allocator = allocatorFor(env);
   // A static node (local dev, e2e) when STATIC_NODE_URL is set; otherwise the capacity manager.
   const placer = env.STATIC_NODE_URL ? new StaticPlacer(env.STATIC_NODE_URL) : new CapacityPlacer(env.DB, allocator, now);
-  return { placer, platformJwks: () => c.get(), now, allocator, limit: limiterFrom(env), tallyDevFetch: (r) => fetch(r), platform: platformFromEnv(env) };
+  return {
+    placer,
+    platformJwks: () => c.get(),
+    now,
+    allocator,
+    limit: limiterFrom(env), tallyDevFetch: (r) => fetch(r),
+    platform: platformFromEnv(env),
+    // Without a request context (ConnectAdmin RPC) the work is awaited by nobody but still runs.
+    waitUntil: (p) => (ctx ? ctx.waitUntil(p) : void p.catch(() => {})),
+  };
 }
 
 /** 429 when this client address is over its limit for `what` (keyed per endpoint and IP). */
@@ -194,8 +210,8 @@ export { Allocator } from "./alloc/allocator";
 export { ConnectAdmin } from "./rpc";
 
 export default {
-  fetch(req, env) {
-    return handle(req, env, defaultDeps(env));
+  fetch(req, env, ctx) {
+    return handle(req, env, defaultDeps(env, ctx));
   },
   // Every minute: each active region's allocator ticks (scheduled starts, show ends, idle
   // drain-then-stop, spares, health, DNS). Not in static mode, where no allocator runs.

@@ -4,7 +4,7 @@
 // session fixation, cross-site sign-out, secrets in bodies, logs or D1.
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import worker from "../src/index";
+import worker, { limiterFrom } from "../src/index";
 import type { SsoGranted, SsoResult } from "../src/ssoApi";
 import { PLATFORM_TIMEOUT_MS, platformFromEnv } from "../src/web/platform";
 import { LOGIN_COOKIE, SESSION_COOKIE, loadWebSession } from "../src/web/session";
@@ -221,6 +221,13 @@ describe("sign-in", () => {
       expect(res.status).toBe(303);
       expect(res.headers.get("location")).toBe("/signin/failed");
       expect(setCookie(res, SESSION_COOKIE)).toBeNull();
+      // Every failure clears the login cookie (a forged callback also cancels the pending sign-in).
+      expect(attrs(setCookie(res, LOGIN_COOKIE)!).get("max-age")).toBe("0");
+    }
+    // Duplicate login cookies (one planted beside ours) and a lowercase look-alike name are refused.
+    for (const cookie of [`${LOGIN_COOKIE}=${l.state}; ${LOGIN_COOKIE}=${l.state}`, `${LOGIN_COOKIE}=${rand43()}; ${LOGIN_COOKIE}=${l.state}`, `__host-cc_login=${l.state}`]) {
+      const res = await call(deps, `/auth/callback?code=${rand43()}&state=${l.state}`, { headers: { cookie } });
+      expect(res.headers.get("location"), cookie).toBe("/signin/failed");
     }
     // Missing and repeated parameters.
     for (const q of [`?state=${l.state}`, `?code=${rand43()}`, `?code=${rand43()}&code=${rand43()}&state=${l.state}`, `?code=${rand43()}&state=${l.state}&state=${l.state}`]) {
@@ -387,6 +394,62 @@ describe("sign-in", () => {
     }
   });
 
+  it("callback_session_write_fails_revokes_new_grant", async () => {
+    const deps = testDeps();
+    const person = personId();
+    const g = granted(person, T0);
+    const l = await signIn(deps);
+    deps.sso.answers.redeem = ok(g);
+    deps.sso.answers.revoke = { ok: true, value: null };
+    // D1 refuses the session insert after the code was redeemed.
+    const db = new Proxy(env.DB, {
+      get(t, k) {
+        if (k === "prepare")
+          return (sql: string) => {
+            if (sql.startsWith("INSERT INTO web_sessions")) throw new Error("D1_ERROR: disk full");
+            return t.prepare(sql);
+          };
+        const v = Reflect.get(t, k);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await call(deps, `/auth/callback?code=${rand43()}&state=${l.state}`, { headers: { cookie: `${LOGIN_COOKIE}=${l.state}` } }, { DB: db });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/signin/failed");
+    expect(setCookie(res, SESSION_COOKIE)).toBeNull();
+    await Promise.all(deps.pending);
+    expect(deps.sso.calls.filter((c) => c.method === "revoke").map((c) => c.args)).toEqual([{ client: "connect", grant: g.grant }]);
+    expect(await sessionRows(person)).toHaveLength(0);
+  });
+
+  it("platform_error_text_never_logged", async () => {
+    const deps = testDeps();
+    const logs: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+    const l = await signIn(deps);
+    const code = rand43();
+    deps.sso.answers.redeem = new TypeError(`leaked ${code}`);
+    const res = await callback(deps, { code, state: l.state, cookies: { [LOGIN_COOKIE]: l.state } });
+    expect(res.headers.get("location")).toBe("/signin/failed");
+    expect(logs.join(" ")).not.toContain("leaked");
+    expect(logs.join(" ")).toContain("TypeError");
+  });
+
+  it("replaced_grant_revoke_does_not_block_redirect", async () => {
+    const deps = testDeps();
+    const person = personId();
+    const first = await signedIn(deps, granted(person, T0));
+    // Manage never answers the revoke: the callback still answers at once, the revoke runs in waitUntil.
+    deps.sso.answers.revoke = () => new Promise(() => {});
+    const before = deps.pending.length;
+    const second = await signedIn(deps, granted(person, T0), first.session);
+    expect(second.session).not.toBe(first.session);
+    expect(deps.pending.length).toBe(before + 1);
+    expect(deps.sso.calls.filter((c) => c.method === "revoke")).toHaveLength(1);
+    expect(await sessionRows(person)).toHaveLength(1);
+  });
+
   it("auth_methods_are_checked", async () => {
     const deps = testDeps();
     expect((await call(deps, "/auth/signin", { method: "POST" })).status).toBe(405);
@@ -486,6 +549,21 @@ describe("session", () => {
     expect(await sessionRows(person)).toHaveLength(0);
   });
 
+  it("relabelled_row_fails_to_unseal", async () => {
+    const deps = testDeps();
+    // The blob is bound to its row (id hash, person, expiry): moving it to another person or
+    // stretching its expiry in D1 makes it unreadable, and the row is ended.
+    for (const relabel of ["UPDATE web_sessions SET person = ?1 WHERE person = ?2", "UPDATE web_sessions SET expires_at = expires_at + 86400 WHERE person = ?2 OR person = ?1"]) {
+      const person = personId();
+      const { session } = await signedIn(deps, granted(person, T0, { grant_expires_at: T0 + 86400 }));
+      const other = personId();
+      await env.DB.prepare(relabel).bind(other, person).run();
+      expect(await loadWebSession(reqWith(session), env.DB, T0), relabel).toBeNull();
+      expect(await sessionRows(person)).toHaveLength(0);
+      expect(await sessionRows(other)).toHaveLength(0);
+    }
+  });
+
   it("session_cookie_bad_shape_ignored", async () => {
     const deps = testDeps();
     const person = personId();
@@ -497,6 +575,9 @@ describe("session", () => {
     // Two session cookies: refused rather than guessing which one is meant.
     const two = new Request("https://connect.test/", { headers: { cookie: `${SESSION_COOKIE}=${session}; ${SESSION_COOKIE}=${rand43()}` } });
     expect(await loadWebSession(two, env.DB, T0)).toBeNull();
+    // A lowercase look-alike of the prefixed name, and ours beside a planted duplicate.
+    expect(await loadWebSession(new Request("https://connect.test/", { headers: { cookie: `__host-cc_session=${session}` } }), env.DB, T0)).toBeNull();
+    expect(await loadWebSession(new Request("https://connect.test/", { headers: { cookie: `${SESSION_COOKIE}=${session}; ${SESSION_COOKIE}=${session}` } }), env.DB, T0)).toBeNull();
     // No cookie header; another cookie named like it.
     expect(await loadWebSession(new Request("https://connect.test/"), env.DB, T0)).toBeNull();
     const lookalike = new Request("https://connect.test/", { headers: { cookie: `x${SESSION_COOKIE}=${session}` } });
@@ -545,6 +626,40 @@ async function dumpD1(): Promise<string> {
   for (const t of tables) out += JSON.stringify((await env.DB.prepare(`SELECT * FROM "${t}"`).all()).results);
   return out;
 }
+
+describe("auth limit", () => {
+  it("auth_limit_binding_refuses_signin_on_the_auth_key", async () => {
+    const seen: { binding: string; key: string }[] = [];
+    const rl = (binding: string, success: boolean) => ({
+      limit: async ({ key }: { key: string }) => {
+        seen.push({ binding, key });
+        return { success };
+      },
+    });
+    const fakeEnv = { ...env, JOIN_LIMIT: rl("JOIN_LIMIT", true), AUTH_LIMIT: rl("AUTH_LIMIT", false) } as unknown as Env;
+    const limit = limiterFrom(fakeEnv);
+    expect(await limit("join:198.51.100.1")).toBe(true);
+    expect(await limit("auth:198.51.100.1")).toBe(false);
+    expect(seen).toEqual([
+      { binding: "JOIN_LIMIT", key: "join:198.51.100.1" },
+      { binding: "AUTH_LIMIT", key: "auth:198.51.100.1" },
+    ]);
+
+    // Through the router: sign-in is refused on AUTH_LIMIT and writes no login row.
+    const deps = testDeps({ limit });
+    const count = () => env.DB.prepare("SELECT COUNT(*) AS n FROM web_logins").first<number>("n");
+    const before = await count();
+    const res = await call(deps, "/auth/signin", { headers: { "cf-connecting-ip": "198.51.100.1" } });
+    expect(res.status).toBe(429);
+    expect(await count()).toBe(before);
+    expect(seen.at(-1)).toEqual({ binding: "AUTH_LIMIT", key: "auth:198.51.100.1" });
+
+    const cfg = parseJsonc(env.TEST_WRANGLER_JSONC) as { ratelimits: { name: string; namespace_id: string; simple: { limit: number; period: number } }[] };
+    const auth = cfg.ratelimits.find((r) => r.name === "AUTH_LIMIT")!;
+    expect(auth.simple).toEqual({ limit: 300, period: 60 });
+    expect(auth.namespace_id).not.toBe(cfg.ratelimits.find((r) => r.name === "JOIN_LIMIT")!.namespace_id);
+  });
+});
 
 describe("no secrets", () => {
   it("no_secret_in_bodies_logs_or_raw_d1", async () => {

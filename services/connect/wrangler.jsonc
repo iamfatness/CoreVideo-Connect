@@ -95,10 +95,14 @@
   // drain-then-stop, spare upkeep, unhealthy marking and DNS.
   "triggers": { "crons": ["* * * * *"] },
 
-  // Per-IP limits on the unauthenticated join endpoints, sign-in (/auth/*) and node bootstrap (key: endpoint + client
+  // Per-IP limits on the unauthenticated join endpoints and node bootstrap (key: endpoint + client
   // IP). 1200 a minute leaves room for a full show (100 members) behind one venue NAT retrying a
-  // cold start every 15 s (about 400 a minute) with margin.
-  "ratelimits": [{ "name": "JOIN_LIMIT", "namespace_id": "1001", "simple": { "limit": 1200, "period": 60 } }],
+  // cold start every 15 s (about 400 a minute) with margin. Sign-in (/auth/*, key auth:<ip>) has its
+  // own AUTH_LIMIT, 300 a minute per IP (owner 2026-12-24: the per-IP flood guard of the SSO path).
+  "ratelimits": [
+    { "name": "JOIN_LIMIT", "namespace_id": "1001", "simple": { "limit": 1200, "period": 60 } },
+    { "name": "AUTH_LIMIT", "namespace_id": "1002", "simple": { "limit": 300, "period": 60 } }
+  ],
 
   // Join tokens and guest codes never travel in query strings, but strip them from logs anyway. The
   // one URL-borne secret is the 60 s single-use sign-in code on /auth/callback: redacted here too.
