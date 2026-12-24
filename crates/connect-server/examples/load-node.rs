@@ -66,6 +66,7 @@ async fn main() -> Result<()> {
     let started = connect_server::start(
         cfg,
         source,
+        Arc::new(connect_server::StaticTallySource::default()),
         Verifier::new(jwks, CONNECT_ISS),
         shutdown.clone(),
     )

@@ -31,6 +31,7 @@ export function testDeps(over: Partial<Deps> & { platform?: Jwks; clock?: { now:
         throw new Error("this test has no allocator");
       }),
     limit: over.limit ?? (async () => true),
+    tallyDevFetch: over.tallyDevFetch ?? ((r) => fetch(r)),
     clock,
   };
 }

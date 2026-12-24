@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use connect_auth::{Verifier, fetch_jwks};
-use connect_server::{HttpShowSource, ServerConfig};
+use connect_server::{HttpShowSource, HttpTallySource, ServerConfig};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
@@ -38,6 +38,10 @@ async fn main() -> Result<()> {
         cfg.worker_url.clone(),
         cfg.node_secret.clone(),
     )?);
+    let tally = Arc::new(HttpTallySource::new(
+        cfg.worker_url.clone(),
+        cfg.node_secret.clone(),
+    )?);
 
     let shutdown = CancellationToken::new();
     {
@@ -48,7 +52,7 @@ async fn main() -> Result<()> {
             shutdown.cancel();
         });
     }
-    connect_server::run(cfg, shows, verifier, shutdown).await
+    connect_server::run(cfg, shows, tally, verifier, shutdown).await
 }
 
 /// Ctrl-C, or SIGTERM on Unix (`docker stop`, systemd; as a container's PID 1 the process has no

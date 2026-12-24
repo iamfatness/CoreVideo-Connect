@@ -53,6 +53,11 @@ pub struct ShowConfig {
     /// How far an IFB ducks its talent's feeds, `-40.0..=0.0` dB.
     #[serde(default = "default_duck_db")]
     pub ifb_duck_db: f32,
+    /// The platform show's slug, which is also its tally show name. A node reopens its tally relay
+    /// only when this changes (the Worker opens the stream under the slug current at connect).
+    /// Absent from an older Worker: the node then reopens on every config version bump.
+    #[serde(default)]
+    pub slug: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]

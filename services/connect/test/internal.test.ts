@@ -51,6 +51,7 @@ describe("internal node API", () => {
       feeds: [],
       ifbs: [],
       ifb_duck_db: -12,
+      slug: "booth-show",
     };
     expect(cfg).toEqual(expected);
   });

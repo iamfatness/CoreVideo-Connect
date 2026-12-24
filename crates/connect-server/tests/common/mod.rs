@@ -15,6 +15,7 @@ use connect_proto::{
     Assign, Channel, ChannelId, ClientMsg, Feed, FeedAssign, FeedId, Ifb, IfbId, MemberConfig,
     MemberKind, PROTOCOL_VERSION, ServerMsg, SessionId, ShowConfig, ShowView,
 };
+use connect_server::tally::{StaticTallySource, TallySource};
 use connect_server::{ServerConfig, ShowSource, Started, StaticShowSource};
 use futures_util::{SinkExt, StreamExt};
 use p256::ecdsa::signature::Signer as _;
@@ -99,6 +100,7 @@ pub fn show_config_for(show: &str, version: u64) -> ShowConfig {
         feeds: vec![],
         ifbs: vec![],
         ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
+        slug: Some("test-show".into()),
     }
 }
 
@@ -156,6 +158,7 @@ pub fn pro_config(version: u64) -> ShowConfig {
             talent: TALENT.into(),
         }],
         ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
+        slug: None,
     }
 }
 
@@ -288,9 +291,18 @@ impl Drop for Server {
 }
 
 pub async fn server_with(cfg: ServerConfig, shows: Arc<StaticShowSource>) -> Server {
+    server_with_tally(cfg, shows, Arc::new(StaticTallySource::default())).await
+}
+
+/// [`server_with`] with this tally source.
+pub async fn server_with_tally(
+    cfg: ServerConfig,
+    shows: Arc<StaticShowSource>,
+    tally: Arc<dyn TallySource>,
+) -> Server {
     let shutdown = CancellationToken::new();
     let src: Arc<dyn ShowSource> = shows.clone();
-    let started = connect_server::start(cfg, src, verifier(), shutdown.clone())
+    let started = connect_server::start(cfg, src, tally, verifier(), shutdown.clone())
         .await
         .expect("server starts");
     Server {

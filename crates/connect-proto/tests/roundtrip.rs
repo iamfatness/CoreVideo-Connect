@@ -49,6 +49,7 @@ fn show(channels: Vec<Channel>, members: Vec<MemberConfig>) -> ShowConfig {
         feeds: vec![],
         ifbs: vec![],
         ifb_duck_db: DEFAULT_DUCK_DB,
+        slug: None,
     }
 }
 
@@ -529,7 +530,7 @@ fn talking_json_shape() {
     );
 }
 
-/// A phase 0 Worker's config (no feeds, IFBs, duck or member extras) still parses: nothing granted,
+/// A phase 0 Worker's config (no feeds, IFBs, duck, slug or member extras) still parses: nothing granted,
 /// duck at the default.
 #[test]
 fn v1_config_json_parses_with_nothing_granted() {
@@ -540,6 +541,8 @@ fn v1_config_json_parses_with_nothing_granted() {
     let cfg: ShowConfig = serde_json::from_str(json).unwrap();
     assert!(cfg.feeds.is_empty() && cfg.ifbs.is_empty());
     assert_eq!(cfg.ifb_duck_db, DEFAULT_DUCK_DB);
+    // An older Worker sends no slug.
+    assert_eq!(cfg.slug, None);
     let m = &cfg.members[0];
     assert!(m.feeds.is_empty() && m.ifb_talk.is_empty());
     assert!(!m.controller && !m.all_talk);

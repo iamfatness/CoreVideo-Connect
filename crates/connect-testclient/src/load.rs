@@ -106,6 +106,7 @@ pub fn load_show(i: usize) -> ShowConfig {
         feeds: vec![],
         ifbs: vec![],
         ifb_duck_db: DEFAULT_DUCK_DB,
+        slug: None,
     }
 }
 

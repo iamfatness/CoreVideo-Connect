@@ -20,6 +20,24 @@ pub trait ShowSource: Send + Sync {
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+/// `{worker}/internal/shows/{show}/{leaf}`.
+pub(crate) fn internal_url(worker_url: &Url, show: &ShowId, leaf: &str) -> Result<Url> {
+    // Show ids are base64url-shaped (checked in the join token), but never trust that here.
+    if show.is_empty()
+        || !show
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        bail!("bad show id");
+    }
+    let mut u = worker_url.clone();
+    u.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("worker url cannot be a base"))?
+        .pop_if_empty()
+        .extend(["internal", "shows", show.as_str(), leaf]);
+    Ok(u)
+}
+
 /// `GET {worker}/internal/shows/{id}/config` and `/version` with the node secret.
 pub struct HttpShowSource {
     worker_url: Url,
@@ -44,20 +62,7 @@ impl HttpShowSource {
     }
 
     fn url(&self, show: &ShowId, leaf: &str) -> Result<Url> {
-        // Show ids are base64url-shaped (checked in the join token), but never trust that here.
-        if show.is_empty()
-            || !show
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            bail!("bad show id");
-        }
-        let mut u = self.worker_url.clone();
-        u.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("worker url cannot be a base"))?
-            .pop_if_empty()
-            .extend(["internal", "shows", show.as_str(), leaf]);
-        Ok(u)
+        internal_url(&self.worker_url, show, leaf)
     }
 
     async fn get(&self, url: Url) -> Result<Vec<u8>> {

@@ -17,7 +17,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 
 - `crates/connect-proto/` wire messages and show config types (serde), TypeScript export (ts-rs).
   `PROTOCOL_VERSION = 2` (feeds, IFBs, roles view, tally, pro-key messages). The v2 config fields
-  (`feeds`, `ifbs`, `ifb_duck_db`, member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
+  (`feeds`, `ifbs`, `ifb_duck_db`, `slug` (the platform show slug, tally show name; absent = `None`), member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
   default to nothing granted (duck -12 dB) when absent, so a pre-v2 config parses and grants the same.
   The Worker serves them resolved from role templates and member overrides (`services/connect/src/roles.ts`); the
   node acts on every v2 client message (see `connect-server` below).
@@ -103,7 +103,23 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   to IFBs it may key or is the talent of; `FeedState` (feeds with a publisher) to feeds in its view;
   each at most every 100 ms per show, only on change. `ReplyTarget` per session, at most every
   100 ms, only on change (a target naming a session that has left stays until the next talker:
-  replying still keys that channel). Sessions are removed (keys and
+  replying still keys that channel). Tally (`src/tally.rs`): a session whose member has a
+  `tally_pin` gets `Tally { state }` by the node rule (`tally_state`: `NoSignal` unless the show's
+  last tally message is under 6 s old counting its `ageMs`, `live`, and knows the PIN; then
+  `Program` / `Preview` / `Clear`), re-evaluated on each feed message, join or config change and at
+  least every 100 ms, sent only on change; a member without a PIN gets `Tally { state: None }` once.
+  Per running show `tally::follow` subscribes only while some member has a PIN (closed when the last
+  is removed), resubscribes only when the show's `slug` (`ShowConfig.slug`, its tally show name)
+  changes (on every config version bump when an older Worker sends no slug), and after a source ends. `HttpTallySource` holds one WebSocket per show to the
+  Worker's `GET /internal/shows/:id/tally` with the node secret (wss with rustls/aws-lc-rs, webpki
+  roots), checks every message against the tally contract (bad message: logged, `NoSignal`),
+  reconnects with backoff 0.5, 1, 2, 4, 5 s, waits a 429's `retry-after` (the tally service allows
+  16 internal sockets per show), backs off 30 s then 60 s after a lasting refusal (any other 4xx,
+  500, 502; warned once, then debug while it repeats), asks `state` after 4 s quiet and reconnects
+  after 10 s (only tally text counts as liveness, never ping, pong or binary);
+  `StaticTallySource` (`publish`, `silence`) drives tests (`tests/tally.rs`, which also runs a fake
+  Worker relay). `start`/`run` take the tally source; `main.rs` and `devnode` build `HttpTallySource`
+  from `CONNECT_WORKER_URL` and the node secret. Sessions are removed (keys and
   calls released) when the WebSocket closes, the client stops reading (a write stalls 15 s, or its
   queue fills), a keyed session with connected media sends no audio for 3 s, or media never connects
   within 20 s. A publishing session whose feed m-line carries no audio for 3 s stops publishing
@@ -176,8 +192,12 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `target/e2e-browser/shots/`)
 - `tests/dev-harness/` dev-only Worker `corevideo-connect-dev-harness`: `POST /rpc/<method> {caller, args}`
   on loopback to the `ConnectAdmin` entrypoint (allowlist = its methods), for local seeding and the
-  Playwright seed. Never deployed: no routes, `workers_dev: false`, `preview_urls: false`, 404 to any
-  non-loopback host (all pinned by `services/connect/test/harness.test.ts`)
+  Playwright seed, and the fake CVP tally (`src/fakeTally.ts`, Durable Object `FAKE_TALLY` per show
+  name): `GET /tally/<show>/watch-all` (WebSocket, the internal stream contract, 16 sockets then 429
+  retry-after 30) and `POST /tally/<show>/publish` (one internal message as text, schema-checked, sent
+  verbatim; on connect the last one with its age moved on, stale after 5 s). Never deployed: no routes, `workers_dev: false`, `preview_urls: false`, 404 to any
+  non-loopback host (all pinned by `services/connect/test/harness.test.ts`). vitest bundles it with
+  esbuild as an auxiliary worker (`TEST_HARNESS` binding) for the relay tests
 - `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it
   trusts the committed test key (examples build with dev-dependencies) and refuses a non-loopback Worker
   or a `CONNECT_NODE_ID`. Never a node build; the `connect-server` binary still refuses the test key
@@ -186,7 +206,17 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   conditional UPDATE and only on a `200`), signed-in joins (platform person access tokens verified by
   `src/platform-verify/`, a verbatim copy of `cvp-platform-core` `services/platform/src/verify/` at the
   commit named in each file header: never edit it, re-copy it), ES256 join tokens (`src/sign.ts`), JWKS,
-  node reads (`/internal/shows/:id/config|version`, the resolved v2 `ShowConfig`). Signed-in joins also
+  node reads (`/internal/shows/:id/config|version`, the resolved v2 `ShowConfig`), the tally relay
+  (`src/tally.ts`, `GET /internal/shows/:id/tally`: same node-secret rule, WebSocket upgrade only
+  (426), unknown show 404, archived 409; passes through the `TALLY` binding's
+  (`corevideo-tally`, entrypoint `TallyInternal`) `/<slug>/watch-all` stream untouched under the slug
+  stored now; authorized at the upgrade only: the 101 is passed through, so a node whose placement
+  ends or whose show is archived mid-run keeps its open stream (that same show) until it closes it
+  itself, when its last PIN-bound member or the show goes; a 429 is passed on with its retry-after; `TALLY_DEV_URL` (the dev harness fake) replaces
+  the binding only with `ALLOW_TEST_KEY = "1"`, else 500 misconfigured; in vitest the binding is
+  `test/stubs/tally.js`, which serves the fixture and names the path it was asked in `x-stub-path`;
+  `tests/fixtures/tally-watch-all.json` is a verbatim copy of cvp-platform-core
+  `services/tally/test-fixtures/tally-watch-all.json` (re-copy, never edit)). Signed-in joins also
   need `connect` in the token's products (403 otherwise; the vendored verifier learns `connect` in the
   plan Task 8 re-copy, so until then no person token joins), and refuse an archived show or a person
   who left the crew. **No admin key and no admin HTTP route** (owner 2026-12-23): Manage administers
@@ -311,6 +341,9 @@ After changing `services/connect/wrangler.jsonc`, regenerate `worker-configurati
 and administer it through the dev harness (`tests/dev-harness`, never deployed): in a second terminal
 `npx wrangler dev -c tests/dev-harness/wrangler.jsonc --port 8788`, then
 `POST http://127.0.0.1:8788/rpc/<ConnectAdmin method> {caller, args}` (as `tests/e2e-browser/seed.ts` does).
+For tally, set `TALLY_DEV_URL=http://127.0.0.1:8788/tally` in `.dev.vars` (the `TALLY` binding stays
+unresolved under `wrangler dev`) and publish with `POST http://127.0.0.1:8788/tally/<slug>/publish`
+`{"v":1,"status":"live","program":[…],"preview":[…],"known":[…],"ageMs":0}`.
 The harness answers only on loopback, has no routes, workers.dev or preview URLs, and binds the
 running Connect session through wrangler's dev registry. Production has no admin path but Manage.
 

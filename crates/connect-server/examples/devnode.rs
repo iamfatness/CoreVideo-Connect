@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use connect_auth::{Verifier, fetch_jwks};
-use connect_server::{HttpShowSource, ServerConfig};
+use connect_server::{HttpShowSource, HttpTallySource, ServerConfig};
 use tokio_util::sync::CancellationToken;
 
 fn loopback(u: &url::Url) -> bool {
@@ -59,6 +59,10 @@ async fn main() -> Result<()> {
         cfg.worker_url.clone(),
         cfg.node_secret.clone(),
     )?);
+    let tally = Arc::new(HttpTallySource::new(
+        cfg.worker_url.clone(),
+        cfg.node_secret.clone(),
+    )?);
     let shutdown = CancellationToken::new();
     {
         let shutdown = shutdown.clone();
@@ -67,5 +71,5 @@ async fn main() -> Result<()> {
             shutdown.cancel();
         });
     }
-    connect_server::run(cfg, shows, verifier, shutdown).await
+    connect_server::run(cfg, shows, tally, verifier, shutdown).await
 }

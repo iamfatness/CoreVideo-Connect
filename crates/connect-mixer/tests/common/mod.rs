@@ -81,6 +81,7 @@ pub fn show(channels: &[ChannelId], members: Vec<MemberConfig>) -> ShowConfig {
         feeds: vec![],
         ifbs: vec![],
         ifb_duck_db: DEFAULT_DUCK_DB,
+        slug: None,
     }
 }
 

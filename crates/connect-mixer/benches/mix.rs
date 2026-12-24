@@ -103,6 +103,7 @@ fn show(with_feeds: bool) -> ShowConfig {
         feeds,
         ifbs,
         ifb_duck_db: DEFAULT_DUCK_DB,
+        slug: None,
     }
 }
 

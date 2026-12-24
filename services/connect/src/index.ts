@@ -8,6 +8,8 @@
 //   POST   /internal/nodes/:id/report                 that node's secret
 //   GET    /internal/shows/:id/config | /version      a node secret, only for shows placed on that node
 //                                                     (NODE_SECRET only while STATIC_NODE_URL is set)
+//   GET    /internal/shows/:id/tally                  same secret; WebSocket relay of the CVP tally
+//                                                     service's stream for the show's slug (src/tally.ts)
 // There is no admin route: Manage administers Connect through the ConnectAdmin entrypoint
 // (src/rpc.ts) over a service binding, and the phase 0 ADMIN_KEY and /api/admin/* are gone. Any
 // other path answers 404 (JSON) here; the web client's assets are served before this Worker runs.
@@ -26,6 +28,7 @@ import { connectJwksResponse, PlatformJwksCache } from "./jwks";
 import { signedInJoin } from "./join";
 import { purgeGoneMembers } from "./showAdmin";
 import { PlacerConfigError, StaticPlacer, type Placer } from "./placer";
+import { TallyConfigError, tallyRelay } from "./tally";
 import type { Jwks } from "./platform-verify";
 import { loadSigningKey, SigningKeyError, type SigningKey } from "./sign";
 
@@ -39,6 +42,8 @@ export type Deps = {
   allocator: (region: string) => AllocatorApi;
   /** True when a request under this rate-limit key may proceed. */
   limit: (key: string) => Promise<boolean>;
+  /** Fetch for TALLY_DEV_URL (the dev harness's fake tally; local dev and tests only). */
+  tallyDevFetch: (req: Request) => Promise<Response>;
 };
 
 /** Thrown when the rate-limit binding is missing (answered 500, logged). */
@@ -87,7 +92,7 @@ export function defaultDeps(env: Env): Deps {
   const allocator = allocatorFor(env);
   // A static node (local dev, e2e) when STATIC_NODE_URL is set; otherwise the capacity manager.
   const placer = env.STATIC_NODE_URL ? new StaticPlacer(env.STATIC_NODE_URL) : new CapacityPlacer(env.DB, allocator, now);
-  return { placer, platformJwks: () => c.get(), now, allocator, limit: limiterFrom(env) };
+  return { placer, platformJwks: () => c.get(), now, allocator, limit: limiterFrom(env), tallyDevFetch: (r) => fetch(r) };
 }
 
 /** 429 when this client address is over its limit for `what` (keyed per endpoint and IP). */
@@ -131,6 +136,11 @@ async function route(req: Request, c: Ctx): Promise<Response> {
     if (m !== "GET") return methodNotAllowed("GET");
     return g[2] === "config" ? showConfig(g[1]!, c) : showConfigVersion(g[1]!, c);
   }
+  if ((g = /^\/internal\/shows\/([^/]+)\/tally$/.exec(path))) {
+    await requireShowReader(req, c, g[1]!);
+    if (m !== "GET") return methodNotAllowed("GET");
+    return tallyRelay(req, g[1]!, c);
+  }
   return fail(404, "not_found");
 }
 
@@ -147,7 +157,7 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     return await route(req, { env, deps, key });
   } catch (e) {
     if (e instanceof HttpError) return fail(e.status, e.code);
-    if (e instanceof PlacerConfigError || e instanceof NodeKeyError || e instanceof LimiterConfigError) {
+    if (e instanceof PlacerConfigError || e instanceof NodeKeyError || e instanceof LimiterConfigError || e instanceof TallyConfigError) {
       console.error(JSON.stringify({ msg: "misconfigured", error: e.message }));
       return fail(500, "misconfigured");
     }

@@ -1,5 +1,5 @@
 //! Node state shared by the WebSocket tasks: admission (draining, per-show session count), the
-//! running shows, their rosters and config polling, and join-token verification.
+//! running shows, their rosters, config polling and tally following, and join-token verification.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::media::{self, Cmd, MediaEnv, OutTx, Outbound};
 use crate::showsource::ShowSource;
+use crate::tally::{self, TallyNeed, TallySource};
 
 /// Most sessions on one show (devices, not members: one member may join from several).
 pub const MAX_SESSIONS_PER_SHOW: usize = 100;
@@ -32,6 +33,7 @@ const SOURCE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Node {
     pub cfg: ServerConfig,
     pub shows: Arc<dyn ShowSource>,
+    pub tally: Arc<dyn TallySource>,
     pub env: MediaEnv,
     pub shutdown: CancellationToken,
     verifier: Mutex<Verifier>,
@@ -74,6 +76,8 @@ struct Registered {
 pub struct ShowRuntime {
     pub cmd: Sender<Cmd>,
     config: Mutex<ShowConfig>,
+    /// The config's version and whether any member has a tally PIN ([`tally::follow`]).
+    tally_need: tokio::sync::watch::Sender<TallyNeed>,
     stop: CancellationToken,
     alive: Arc<AtomicBool>,
 }
@@ -153,6 +157,7 @@ impl Node {
     pub fn new(
         cfg: ServerConfig,
         shows: Arc<dyn ShowSource>,
+        tally: Arc<dyn TallySource>,
         verifier: Verifier,
         env: MediaEnv,
         shutdown: CancellationToken,
@@ -160,6 +165,7 @@ impl Node {
         Node {
             cfg,
             shows,
+            tally,
             env,
             shutdown,
             verifier: Mutex::new(verifier),
@@ -298,7 +304,8 @@ impl ShowHandle {
             .cloned()
     }
 
-    /// The show's runtime, starting it (config fetch, media thread, config poller) on first use, or
+    /// The show's runtime, starting it (config fetch, media thread, config poller, tally follower)
+    /// on first use, or
     /// again when the last media thread has died.
     pub async fn runtime(self: &Arc<Self>, node: &Arc<Node>) -> Result<Arc<ShowRuntime>> {
         if let Some(rt) = self.live_runtime() {
@@ -317,13 +324,22 @@ impl ShowHandle {
             .context("show config timed out")??;
         let cfg = validated(&self.id, cfg)?;
         let media = media::spawn(&self.id, &cfg, node.env.clone())?;
+        let (tally_need, need_rx) = tokio::sync::watch::channel(TallyNeed::of(&cfg));
         let rt = Arc::new(ShowRuntime {
             cmd: media.cmd,
             config: Mutex::new(cfg),
+            tally_need,
             stop: node.shutdown.child_token(),
             alive: media.alive,
         });
         tokio::spawn(poll_config(node.clone(), self.id.clone(), rt.clone()));
+        tokio::spawn(tally::follow(
+            node.tally.clone(),
+            self.id.clone(),
+            need_rx,
+            rt.cmd.clone(),
+            rt.stop.clone(),
+        ));
         *self.runtime.lock().unwrap() = Some(rt.clone());
         Ok(rt)
     }
@@ -365,7 +381,8 @@ impl ShowHandle {
     }
 }
 
-/// Polls the show's config version every 2 s while it runs; a newer valid config goes to the mixer.
+/// Polls the show's config version every 2 s while it runs; a newer valid config goes to the mixer
+/// and to the tally follower (a slug change resubscribes; the last PIN removed unsubscribes).
 async fn poll_config(node: Arc<Node>, show: ShowId, rt: Arc<ShowRuntime>) {
     let mut every = tokio::time::interval(CONFIG_POLL);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -419,6 +436,7 @@ async fn poll_config(node: Arc<Node>, show: ShowId, rt: Arc<ShowRuntime>) {
         {
             return;
         }
+        rt.tally_need.send_replace(TallyNeed::of(&cfg));
         *rt.config.lock().unwrap() = cfg;
     }
 }

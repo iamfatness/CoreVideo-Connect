@@ -563,7 +563,8 @@ async fn plain_ws_refused_on_non_loopback_bind() {
     let mut cfg = test_config();
     cfg.http_addr = "0.0.0.0:0".parse().unwrap();
     let shows = Arc::new(StaticShowSource::new(vec![show_config(1)]));
-    let r = connect_server::start(cfg, shows, verifier(), Default::default()).await;
+    let tally = Arc::new(connect_server::StaticTallySource::default());
+    let r = connect_server::start(cfg, shows, tally, verifier(), Default::default()).await;
     let err = r
         .err()
         .expect("non-loopback plain WebSocket bind is refused");

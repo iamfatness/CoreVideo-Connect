@@ -12,4 +12,10 @@ export type ShowConfig = { show: string, org: string, name: string, version: num
 /**
  * How far an IFB ducks its talent's feeds, `-40.0..=0.0` dB.
  */
-ifb_duck_db: number, };
+ifb_duck_db: number, 
+/**
+ * The platform show's slug, which is also its tally show name. A node reopens its tally relay
+ * only when this changes (the Worker opens the stream under the slug current at connect).
+ * Absent from an older Worker: the node then reopens on every config version bump.
+ */
+slug: string | null, };
