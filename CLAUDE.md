@@ -12,6 +12,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - Design (approved): `docs/superpowers/specs/2026-12-19-corevideo-connect-design.md`
 - Phase 0 plan (server + web): `docs/superpowers/plans/2026-12-19-connect-phase0-server-web.md`
 - Phase 1 plan (feeds, IFB, tally, pro keys, management in Manage): `docs/superpowers/plans/2026-12-24-connect-phase1-manage-features.md`
+- Signed-in joins plan (Manage SSO, Your shows): `docs/superpowers/plans/2026-12-24-connect-signed-in-joins.md`
 
 ## Layout
 
