@@ -210,13 +210,16 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   pulsing call row and flipping title (`data-ring-audible="no"`). The dock is capped at half the screen;
   the call row is compact (48 px keys) on phones and short screens.
   Comms ear (owner 2026-12-24, `src/net/ear.ts`, `src/ui/EarPicker.tsx`): a Both / Left / Right radio
-  group on the join card, kept per device in localStorage `connect.ear` (default Both). Both plays the
+  group on the join card and, compact (headphones icon, group named for screen readers), in the live
+  panel's top bar, where it switches mid-show with no reconnect (radios never count as typing, so the
+  talk keys keep working with it focused); one setting, kept per device in localStorage `connect.ear` (default Both). Both plays the
   panel's `<audio>` element untouched; Left / Right mute it (it stays attached: Chrome feeds a remote
   track to Web Audio only while an element holds it) and play the mix folded to mono (1-channel
   speakers downmix) into one merger input, 10 ms gain ramps, on the context's `setSinkId` (or a
   MediaStreamDestination element where the context cannot pick an output); until the context runs the
   stereo element keeps playing (never silence). Ring and call-signal tones follow the ear (`toEar`).
-  `ear.spec.ts` checks the radio group, the graph's gains, persistence across reload, shots + axe.
+  `ear.spec.ts` checks the radio group, the graph's gains, persistence across reload, the live switch,
+  the join card inside 360 / 390 px viewports (16 px gutters), shots + axe.
   `src/testhooks.ts` (chirp mic, a feed input as the chirp or a 1 kHz -20 dBFS tone, remote-mix recorder) is built only by `vite build --mode e2e` into
   `target/e2e-web/dist`, never into `web/dist`. No explanatory UI copy (owner rule)
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
@@ -243,8 +246,9 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `prokeys` (call signal flash, tone once, held until clicked or talked on; mic kill clears B's
   latched keys and they stay cleared, also from a controller in a call or a ring; reply
   binds to the last talker, all-talk lights every talk strip and never latches on a tap), `ear` (Comms ear radio group, Both by default, arrow keys; Left / Right reach the panel graph as
-  ear gains 1/0 and 0/1 with the element muted, Both the plain element; remembered across reload; join
-  card shots desktop and phone, dark and light, with axe)
+  ear gains 1/0 and 0/1 with the element muted, Both the plain element; remembered across reload; the live panel's
+  group switches Left, Right, Both mid-session on one session; the join card fits 360 and 390 px with 16 px
+  gutters; join card and live panel shots desktop and phone, dark and light, with axe)
 - `tests/dev-harness/` dev-only Worker `corevideo-connect-dev-harness`: `POST /rpc/<method> {caller, args}`
   on loopback to the `ConnectAdmin` entrypoint (allowlist = its methods), for local seeding and the
   Playwright seed, and the fake CVP tally (`src/fakeTally.ts`, Durable Object `FAKE_TALLY` per show

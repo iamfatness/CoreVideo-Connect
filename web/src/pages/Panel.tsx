@@ -14,6 +14,7 @@ import { Ringer, ringLabel } from "../ui/ring";
 import { Signaller } from "../ui/signal";
 import { tallyAttr, TallyChip, TallyFrame } from "../ui/TallyEdge";
 import { Tile } from "../ui/Tile";
+import { EarPicker } from "../ui/EarPicker";
 
 /** The control link as the operator sees it. */
 export type LinkView =
@@ -31,6 +32,7 @@ type Props = {
   sinkId: string;
   /** Comms ear (Both, or the whole mix folded to mono in one ear). */
   ear: Ear;
+  onEar: (e: Ear) => void;
   onLeave: () => void;
   onRetry: () => void;
   onAllowMic: () => void;
@@ -68,9 +70,9 @@ const CALL_KEY_CODE = "Backquote";
 const KILL_SHOWN_MS = 3_000;
 
 const typing = (t: EventTarget | null) =>
-  t instanceof HTMLElement && (t.isContentEditable || t.matches("input:not([type=range]):not([type=button]), select, textarea"));
+  t instanceof HTMLElement && (t.isContentEditable || t.matches("input:not([type=range]):not([type=button]):not([type=radio]), select, textarea"));
 
-export function Panel({ store, session, myName, mic, link, sinkId, ear, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish, feedStream, feedStatus }: Props) {
+export function Panel({ store, session, myName, mic, link, sinkId, ear, onEar, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish, feedStream, feedStatus }: Props) {
   const phone = usePhone();
   const s = useSyncExternalStore(store.subscribe, store.get);
   const appRef = useRef<HTMLDivElement>(null);
@@ -415,6 +417,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, ear, onLeave,
           <span className="keys" aria-hidden="true">
             <kbd>1</kbd>–<kbd>9</kbd> Talk <kbd>⇧</kbd> Latch <kbd>Esc</kbd> Off
           </span>
+          <EarPicker ear={ear} onEar={onEar} compact />
           {micStream ? (
             <span className="chip micchip" data-testid="mic-chip">
               <Mic />

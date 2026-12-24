@@ -427,6 +427,7 @@ export function App() {
         link={link}
         sinkId={sinkId}
         ear={ear}
+        onEar={setEar}
         onLeave={leave}
         onRetry={retryNow}
         onAllowMic={() => void acquireMic()}
