@@ -146,11 +146,19 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   12 +/- 1.5 dB while the IFB is keyed and is back within 1.5 dB within 50 ms of key up),
   `all_talk_heard_on_each_channel` (every listener of each talk channel hears; a channel the talker
   may only listen to does not), `mic_kill_silences_latched_talker` (heard while latched, nothing from
-  20 ms after the kill although the talker keeps sending, never disconnected). Talkers run one at a time: `detect_onsets` merges overlapping probes
+  20 ms after the kill although the talker keeps sending, never disconnected). The harness check
+  `loopback_downlink_loses_no_frame` (four clients, 20 s, no gap in the node's RTP time at any of
+  them) guards the test client's socket reader. A must-hear line prints which bursts were missed (the
+  first ones: warm-up; a run: a stall; scattered: loss). Talkers run one at a time: `detect_onsets` merges overlapping probes
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
-  arrival with a fixed 20 ms playout buffer, seeded uplink packet loss; `sign_test_token` signs join
+  arrival with a fixed 20 ms playout buffer, seeded uplink packet loss; talker, network and
+  socket-reader threads at real-time priority (at default priority a loaded 4-core Windows runner
+  held uplink frames up to 10 ms, the node's jitter buffer concealed them and isolation gates missed
+  bursts); the socket is read by its own thread with a blocking receive and no timeout (Windows
+  drops a UDP datagram that arrives as a `SO_RCVTIMEO` receive times out: one downlink frame every
+  few seconds per client); `sign_test_token` signs join
   tokens with the fixture key. `join_with_feed` also offers the feed m-line (`sendonly`), which
   `start_feed_probe` / `start_feed_tone(hz, dbfs)` / `stop_feed` drive from a second talker thread
   (Opus mono 64 kbit/s 10 ms FEC, as the panel sends program audio). Uplink RTP is written with
@@ -381,7 +389,7 @@ in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConne
 (Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` (set, not inherited) sized
 one per core (a media thread blocks while its encodes run); Windows time-critical, encode pool one step below; macOS Mach
 time-constraint policy for media and `udp-rx` (no privilege needed; without it a 10 ms sleep wakes 10-70 ms late and the
-e2e gates fail), encode pool user-interactive QoS; the test client's talker matches. Open item, phase 5: measure the encode
+e2e gates fail), encode pool user-interactive QoS; the test client's talker, network and socket-reader threads match. Open item, phase 5: measure the encode
 pool's `install()` wake latency on real Apple Silicon, release build (the macos-15-intel CI VM woke workers up to 100-170 ms
 late); move macOS encodes to the media thread only if it shows there. Refused -> one warning, `rt` in
 `/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,
