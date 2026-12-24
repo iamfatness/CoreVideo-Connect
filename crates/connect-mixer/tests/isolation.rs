@@ -41,6 +41,8 @@ static COVER_IFB_ROUTE: AtomicUsize = AtomicUsize::new(0);
 static COVER_IFB_AND_CHANNEL: AtomicUsize = AtomicUsize::new(0);
 static COVER_IFB_SELF_BLOCKED: AtomicUsize = AtomicUsize::new(0);
 static COVER_BUSY: AtomicUsize = AtomicUsize::new(0);
+static COVER_FEED_SWITCH: AtomicUsize = AtomicUsize::new(0);
+static COVER_DUCK_SELF_ONLY: AtomicUsize = AtomicUsize::new(0);
 static COVER_PUBLISH_REVOKED: AtomicUsize = AtomicUsize::new(0);
 static COVER_IFB_KEY_REVOKED: AtomicUsize = AtomicUsize::new(0);
 
@@ -482,10 +484,15 @@ impl State {
             .any(|i| self.is_talent(l, i.id) && self.keys_ifb(t, i.id))
     }
 
-    /// Any session keys any IFB whose talent is `l`'s member.
+    /// A session that is not `l`'s self (same session, or same Person member) keys an IFB whose
+    /// talent is `l`'s member: the voice route's self rule.
     fn ducked(&self, l: SessionId) -> bool {
         self.cfg.ifbs.iter().any(|i| {
-            self.is_talent(l, i.id) && self.sessions.keys().any(|&t| self.keys_ifb(t, i.id))
+            self.is_talent(l, i.id)
+                && self
+                    .sessions
+                    .keys()
+                    .any(|&t| !self.is_self(l, t) && self.keys_ifb(t, i.id))
         })
     }
 
@@ -727,6 +734,7 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
     };
     let mut issued: Vec<CallId> = Vec::new();
     let mut busy = false;
+    let mut switched = false;
     let mut publish_revoked = false;
     let mut ifb_key_revoked = false;
 
@@ -999,11 +1007,13 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
                 } else if !state.may_publish(s, f) {
                     Err(MixError::NotPermitted)
                 } else if on {
-                    let other_holds = state.publishers.get(&f).is_some_and(|&p| p != s);
-                    let publishes_other = state.publishers.iter().any(|(&g, &p)| p == s && g != f);
-                    if other_holds || publishes_other {
+                    // Busy only while another session holds this feed; publishing a different
+                    // feed releases the one this session published (one feed track per session).
+                    if state.publishers.get(&f).is_some_and(|&p| p != s) {
                         Err(MixError::Busy)
                     } else {
+                        switched |= state.publishers.iter().any(|(&g, &p)| p == s && g != f);
+                        state.publishers.retain(|_, &mut p| p != s);
                         state.publishers.insert(f, s);
                         Ok(())
                     }
@@ -1231,6 +1241,14 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
     let mut feed_ducked = false;
     let mut feed_assigned_not_heard = false;
     let mut feed_self_blocked = false;
+    // Only the listener's own self keys an IFB to its member: no duck.
+    let duck_self_only =
+        live.iter().any(|&l| {
+            !state.ducked(l)
+                && state.cfg.ifbs.iter().any(|i| {
+                    state.is_talent(l, i.id) && live.iter().any(|&t| state.keys_ifb(t, i.id))
+                })
+        });
     for &l in &live {
         for &t in &live {
             if state.ifb_carries(l, t) {
@@ -1272,7 +1290,9 @@ fn run(sc: &Scenario) -> Result<(), TestCaseError> {
         (ifb_route, &COVER_IFB_ROUTE),
         (ifb_and_channel, &COVER_IFB_AND_CHANNEL),
         (ifb_self_blocked, &COVER_IFB_SELF_BLOCKED),
+        (duck_self_only, &COVER_DUCK_SELF_ONLY),
         (busy, &COVER_BUSY),
+        (switched, &COVER_FEED_SWITCH),
         (publish_revoked, &COVER_PUBLISH_REVOKED),
         (ifb_key_revoked, &COVER_IFB_KEY_REVOKED),
     ] {
@@ -1374,7 +1394,7 @@ fn nobody_hears_what_they_are_not_assigned() {
         COVER_CHANNEL_LOUDER.load(Ordering::Relaxed),
     );
     println!(
-        "coverage (cases): feed heard {}; feed heard ducked {}; feed assigned but not heard {}; publisher's own person assigned {}; IFB route {}; IFB and channel route on one pair {}; IFB to own person {}; Busy {}; publish revoked by config {}; IFB key revoked by config {}",
+        "coverage (cases): feed heard {}; feed heard ducked {}; feed assigned but not heard {}; publisher's own person assigned {}; IFB route {}; IFB and channel route on one pair {}; IFB to own person {}; duck keyed only by self {}; Busy {}; feed switch {}; publish revoked by config {}; IFB key revoked by config {}",
         COVER_FEED_HEARD.load(Ordering::Relaxed),
         COVER_FEED_DUCKED.load(Ordering::Relaxed),
         COVER_FEED_ASSIGNED_NOT_HEARD.load(Ordering::Relaxed),
@@ -1382,7 +1402,9 @@ fn nobody_hears_what_they_are_not_assigned() {
         COVER_IFB_ROUTE.load(Ordering::Relaxed),
         COVER_IFB_AND_CHANNEL.load(Ordering::Relaxed),
         COVER_IFB_SELF_BLOCKED.load(Ordering::Relaxed),
+        COVER_DUCK_SELF_ONLY.load(Ordering::Relaxed),
         COVER_BUSY.load(Ordering::Relaxed),
+        COVER_FEED_SWITCH.load(Ordering::Relaxed),
         COVER_PUBLISH_REVOKED.load(Ordering::Relaxed),
         COVER_IFB_KEY_REVOKED.load(Ordering::Relaxed),
     );
@@ -1395,6 +1417,8 @@ fn nobody_hears_what_they_are_not_assigned() {
         ("IFB route", &COVER_IFB_ROUTE),
         ("IFB and channel", &COVER_IFB_AND_CHANNEL),
         ("Busy", &COVER_BUSY),
+        ("feed switch", &COVER_FEED_SWITCH),
+        ("duck keyed only by self", &COVER_DUCK_SELF_ONLY),
         ("publish revoked", &COVER_PUBLISH_REVOKED),
         ("IFB key revoked", &COVER_IFB_KEY_REVOKED),
     ] {

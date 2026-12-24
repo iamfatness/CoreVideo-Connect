@@ -45,7 +45,7 @@ pub enum MixError {
     UnknownMember,
     NotPermitted,
     NoSuchCall,
-    /// Someone else holds it (a feed another session publishes).
+    /// Another session holds it (the feed another session publishes).
     Busy,
 }
 

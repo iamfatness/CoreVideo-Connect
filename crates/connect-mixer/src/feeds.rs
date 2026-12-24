@@ -28,11 +28,6 @@ impl Publishers {
         }
     }
 
-    /// The feed `s` publishes, as its index.
-    pub fn of(&self, s: SessionId) -> Option<usize> {
-        self.by_feed.iter().position(|&p| p == Some(s))
-    }
-
     pub fn release(&mut self, s: SessionId) {
         for p in self.by_feed.iter_mut().filter(|p| **p == Some(s)) {
             *p = None;
@@ -42,9 +37,10 @@ impl Publishers {
 
 impl Mixer {
     /// Starts or stops `s` publishing its feed track as `feed`. `NotPermitted` (state unchanged)
-    /// unless `s`'s member is the feed's publisher. Turning on is `Busy` while another session
-    /// publishes the feed, or while `s` publishes a different feed (one feed track per session).
-    /// Turning off a feed `s` does not publish is a no-op.
+    /// unless `s`'s member is the feed's publisher. Turning on is `Busy` (state unchanged) while
+    /// another session publishes the feed; otherwise it releases any other feed `s` published (one
+    /// feed track per session: publishing switches it). Turning off a feed `s` does not publish is
+    /// a no-op.
     pub fn feed_publish(&mut self, s: SessionId, feed: FeedId, on: bool) -> Result<(), MixError> {
         let slot = self.slot(s)?;
         let b = feed_bit(feed)
@@ -53,11 +49,10 @@ impl Mixer {
         let i = b.trailing_zeros() as usize;
         let holder = self.publishers.by_feed[i];
         if on {
-            if holder.is_some_and(|p| p != s)
-                || self.publishers.of(s).is_some_and(|other| other != i)
-            {
+            if holder.is_some_and(|p| p != s) {
                 return Err(MixError::Busy);
             }
+            self.publishers.release(s);
             self.publishers.by_feed[i] = Some(s);
         } else if holder == Some(s) {
             self.publishers.by_feed[i] = None;

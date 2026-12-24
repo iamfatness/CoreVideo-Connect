@@ -20,7 +20,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (`feeds`, `ifbs`, `ifb_duck_db`, member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
   default to nothing granted (duck -12 dB) when absent, so a pre-v2 config parses and grants the same.
   Until phase 1 Task 4 the Worker serves them empty (`noV2Show`/`noV2Member` in `src/validate.ts`); until
-  Tasks 2-3 the node refuses the v2 client messages with `NotPermitted` (the session stays)
+  Tasks 2-3 the node refuses the v2 client messages with `NotPermitted` (the session stays).
+  `FeedListen` `level_db`/`pan` are optional on the wire (left out or null = the feed assign's value;
+  the mixer's `feed_listen` takes NaN for that)
 - `crates/chirp/` chirp probe signal and matched-filter detector (port of ZComms `src/audio/signal.*`,
   `correlator.*`) for isolation and latency tests; CLI `chirp gen --seconds N out.wav`,
   `chirp detect [--channel N] in.wav` (one onset in seconds per line). Its tests build libopus from
@@ -29,10 +31,12 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   through Opus), which the isolation gates rely on
 - `crates/connect-mixer/` pure per-listener mix-minus mixer (no I/O): sessions, talk keys, listens,
   private calls, program feeds (`src/feeds.rs`: listen-only, published by the feed's publisher member,
-  one feed per session, a second publisher gets `Busy`; per-listener level and pan; never heard by the
-  publisher's own person; summed after voice), IFB (`src/ifb.rs`: a keyed IFB is a 0 dB centre route
-  into its talent member's ear under the loudest-route rule, and ducks every feed that talent hears by
-  `ifb_duck_db`, ramped linearly across one 10 ms tick both ways), -1 dBFS limiter. `mix(voice, feeds, out)`
+  one feed track per session, so publishing another feed releases the one it held; `Busy` only while
+  another session holds the feed; per-listener level and pan; never heard by the publisher's own
+  person; summed after voice), IFB (`src/ifb.rs`: a keyed IFB is a 0 dB centre route into its talent
+  member's ear under the loudest-route rule, and ducks every feed that talent hears by `ifb_duck_db`,
+  ramped linearly across one 10 ms tick both ways; like the voice route, the talent's own self keying
+  never ducks it), -1 dBFS limiter. `mix(voice, feeds, out)`
   takes the mic and feed-track frames separately. Every route comes only from the show config.
   `tests/isolation.rs` is the zero-tolerance gate (10,000 random shows with channels, calls, up to 4
   feeds and 3 IFBs: nobody hears a channel, call, IFB or feed they are not assigned to, at the expected

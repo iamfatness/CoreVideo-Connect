@@ -241,6 +241,15 @@ fn ifb_route_counts_once_with_channel_route() {
     m.ifb_key(1, 1, KeyAction::Down).unwrap();
     let out = tick(&mut m, &[(1, 0.25)]);
     assert!(close(peak(&out[&2]), 0.25), "once: {}", peak(&out[&2]));
+    // An equal-gain (0 dB) channel route beats the IFB route: its pan is used.
+    let mut c = cfg();
+    c.members[1].assigns = vec![assign(1, false, true, 0.0, -1.0)];
+    let mut m = mixer(&c);
+    m.key(1, 1, KeyAction::Down).unwrap();
+    m.ifb_key(1, 1, KeyAction::Down).unwrap();
+    let out = tick(&mut m, &[(1, 0.25)]);
+    assert!(close(left(&out[&2])[0], 0.25));
+    assert!(right(&out[&2])[0].abs() < 1e-6, "channel pan, not centre");
     // The channel route is louder: it wins (at its pan), still once.
     let mut c = cfg();
     c.members[1].assigns = vec![assign(1, false, true, 6.0, -1.0)];
@@ -309,4 +318,50 @@ fn ifb_view_lists_keyable_ifbs_with_talent_name() {
     assert_eq!(v.ifbs.len(), 1);
     assert_eq!((v.ifbs[0].id, v.ifbs[0].talent.as_str()), (1, "talent"));
     assert!(m.view(2).unwrap().ifbs.is_empty());
+}
+
+#[test]
+fn talent_keying_own_ifb_does_not_duck_own_feeds() {
+    // The talent may key its own IFB; a second device of the talent keys it too.
+    let mut c = cfg();
+    c.members[1].ifb_talk = vec![1];
+    let mut m = mixer(&c);
+    m.add_session(7, &"talent".into()).unwrap();
+    m.ifb_key(2, 1, KeyAction::Latch).unwrap();
+    m.ifb_key(7, 1, KeyAction::Latch).unwrap();
+    for _ in 0..2 {
+        let out = tick_feeds(&mut m, &[], &[(4, 0.25)]);
+        for s in [2, 7] {
+            assert!(
+                left(&out[&s]).iter().all(|&v| close(v, 0.25)),
+                "session {s}: its own person keying is not a duck"
+            );
+        }
+    }
+    // A non-self session keying the same IFB ducks both of the talent's devices.
+    m.ifb_key(1, 1, KeyAction::Latch).unwrap();
+    feed_tick(&mut m, 2);
+    let out = tick_feeds(&mut m, &[], &[(4, 0.25)]);
+    for s in [2, 7] {
+        assert!(close(left(&out[&s])[FRAME - 1], DUCKED), "session {s}");
+    }
+
+    // A guest-link talent's other session is a different person: it ducks.
+    let mut c = cfg();
+    c.members[1] = guest("talent", vec![listen_only(1)]);
+    c.members[1].feeds = vec![feed_assign(1, 0.0, 0.0)];
+    c.members[1].ifb_talk = vec![1];
+    let mut m = mixer(&c);
+    m.add_session(7, &"talent".into()).unwrap();
+    m.ifb_key(7, 1, KeyAction::Latch).unwrap();
+    feed_tick(&mut m, 2);
+    let out = tick_feeds(&mut m, &[], &[(4, 0.25)]);
+    assert!(
+        close(left(&out[&2])[FRAME - 1], DUCKED),
+        "the other guest keys"
+    );
+    assert!(
+        close(left(&out[&7])[FRAME - 1], 0.25),
+        "the keying session itself"
+    );
 }

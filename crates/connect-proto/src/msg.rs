@@ -49,12 +49,16 @@ pub enum ClientMsg {
         t: f64,
     },
     /// Listen to a feed on or off at `level_db` (clamped to `-60..=6`) and `pan` (clamped to
-    /// `-1..=1`); NaN means the feed assign's value.
+    /// `-1..=1`). A level or pan left out (or null) means the feed assign's value.
     FeedListen {
         feed: FeedId,
         on: bool,
-        level_db: f32,
-        pan: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        level_db: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pan: Option<f32>,
     },
     /// Start or stop publishing this session's feed track as `feed`.
     FeedPublish {
@@ -173,7 +177,7 @@ pub enum ErrorCode {
     /// The node is draining: go back to the Worker to be placed on another node.
     Draining,
     Internal,
-    /// Someone else holds it (a feed another session publishes).
+    /// Another session holds it (the feed another session publishes).
     Busy,
     RateLimited,
 }

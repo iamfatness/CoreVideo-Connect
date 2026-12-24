@@ -43,9 +43,18 @@ pub(crate) struct FeedSource {
     frame: usize,
 }
 
+/// A session keying at least one permitted IFB this tick (with or without voice input).
+#[derive(Clone, Copy)]
+pub(crate) struct Keyer {
+    slot: usize,
+    person: Option<usize>,
+    ifbs: IfbMask,
+}
+
 /// Buffers reused from tick to tick so the steady state allocates nothing.
 pub(crate) struct Scratch {
     talkers: Vec<Talker>,
+    keyers: Vec<Keyer>,
     frames: Vec<[f32; FRAME]>,
     feeds: Vec<FeedSource>,
     feed_frames: Vec<[f32; FRAME]>,
@@ -57,6 +66,7 @@ impl Scratch {
     pub fn new() -> Scratch {
         Scratch {
             talkers: Vec::new(),
+            keyers: Vec::new(),
             frames: Vec::new(),
             feeds: Vec::with_capacity(FEEDS),
             feed_frames: Vec::new(),
@@ -103,8 +113,9 @@ impl Mixer {
     /// call or IFB route, which replaces the channel route only when strictly louder.
     ///
     /// Feeds are summed after voice, before the limiter. Each listener's duck gain moves linearly from
-    /// its previous value to this tick's target (the show's duck while any IFB to its member is keyed,
-    /// else 1.0) across the tick's samples, reaching the target on the last one.
+    /// its previous value to this tick's target (the show's duck while a session that is not the
+    /// listener's self keys an IFB to its member, else 1.0) across the tick's samples, reaching the
+    /// target on the last one.
     pub fn mix(
         &mut self,
         voice: &HashMap<SessionId, [f32; FRAME]>,
@@ -114,14 +125,20 @@ impl Mixer {
         let index = &self.index;
         out.retain(|s, _| index.contains_key(s));
 
-        // Talkers and their route sets, once per tick; and every IFB keyed by anyone.
+        // Talkers and their route sets, once per tick; and every session keying an IFB.
         let scratch = &mut self.scratch;
         scratch.talkers.clear();
-        let mut keyed_ifbs: IfbMask = 0;
+        scratch.keyers.clear();
         for (slot, s) in self.sessions.iter().enumerate() {
             let t = &self.show.members[s.member];
             let ifbs = s.ifb_mask(t);
-            keyed_ifbs |= ifbs;
+            if ifbs != 0 {
+                scratch.keyers.push(Keyer {
+                    slot,
+                    person: s.person,
+                    ifbs,
+                });
+            }
             let Some(input) = voice.get(&s.id) else {
                 continue;
             };
@@ -222,13 +239,17 @@ impl Mixer {
                 add_panned(buf, &scratch.frames[t.frame], gain, pan);
             }
 
-            // Feeds, after voice: summed, then ducked on a one-tick ramp.
+            // Feeds, after voice: summed, then ducked on a one-tick ramp. The duck follows the
+            // voice route's self rule: only a session that is not this listener's self (same
+            // session, or same person) keying an IFB to its member ducks it.
             let from = l.duck;
-            let to = if keyed_ifbs & member.talent_of != 0 {
-                duck_gain
-            } else {
-                1.0
-            };
+            let ducked = member.talent_of != 0
+                && scratch.keyers.iter().any(|k| {
+                    k.ifbs & member.talent_of != 0
+                        && k.slot != slot
+                        && !(l.person.is_some() && l.person == k.person)
+                });
+            let to = if ducked { duck_gain } else { 1.0 };
             l.duck = to;
             let feed_listen = l.feed_listen & member.feeds;
             let mut fed = false;

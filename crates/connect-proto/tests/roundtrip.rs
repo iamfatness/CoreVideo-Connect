@@ -383,8 +383,20 @@ fn v2_messages_roundtrip() {
         ClientMsg::FeedListen {
             feed: 3,
             on: true,
-            level_db: -6.0,
-            pan: -1.0,
+            level_db: Some(-6.0),
+            pan: Some(-1.0),
+        },
+        ClientMsg::FeedListen {
+            feed: 3,
+            on: true,
+            level_db: None,
+            pan: Some(0.5),
+        },
+        ClientMsg::FeedListen {
+            feed: 4,
+            on: false,
+            level_db: None,
+            pan: None,
         },
         ClientMsg::FeedPublish { feed: 3, on: false },
         ClientMsg::IfbKey {
@@ -446,6 +458,47 @@ fn v2_messages_roundtrip() {
     }
     roundtrip(&valid_v2_show());
     assert_eq!(validate(&valid_v2_show()), Ok(()));
+}
+
+/// `FeedListen` without a level or pan means the feed assign's: the fields are left out on the
+/// wire (JSON has no NaN), and a message without them parses.
+#[test]
+fn feed_listen_level_and_pan_are_optional_on_the_wire() {
+    let m = ClientMsg::FeedListen {
+        feed: 2,
+        on: true,
+        level_db: None,
+        pan: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&m).unwrap(),
+        r#"{"type":"feed_listen","feed":2,"on":true}"#
+    );
+    let parsed: ClientMsg =
+        serde_json::from_str(r#"{"type":"feed_listen","feed":2,"on":true,"pan":-1.0}"#).unwrap();
+    assert_eq!(
+        parsed,
+        ClientMsg::FeedListen {
+            feed: 2,
+            on: true,
+            level_db: None,
+            pan: Some(-1.0),
+        }
+    );
+    let explicit_null: ClientMsg =
+        serde_json::from_str(r#"{"type":"feed_listen","feed":2,"on":true,"level_db":null}"#)
+            .unwrap();
+    assert_eq!(explicit_null, m);
+    assert_eq!(
+        serde_json::to_string(&ClientMsg::FeedListen {
+            feed: 2,
+            on: true,
+            level_db: Some(-6.0),
+            pan: Some(0.0),
+        })
+        .unwrap(),
+        r#"{"type":"feed_listen","feed":2,"on":true,"level_db":-6.0,"pan":0.0}"#
+    );
 }
 
 #[test]

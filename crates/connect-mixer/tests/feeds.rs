@@ -142,8 +142,6 @@ fn second_publisher_gets_busy() {
     let out = tick_feeds(&mut m, &[], &[(9, 0.25)]);
     assert!(!heard(&out, 2));
 
-    // One feed per session (one feed uplink track): a second feed while publishing is Busy.
-    assert_eq!(m.feed_publish(1, 2, true), Err(MixError::Busy));
     assert_eq!(m.feed_publish(9, 2, true), Ok(()));
     assert_eq!(m.feed_publishers(), vec![(1, 1), (2, 9)]);
 
@@ -307,4 +305,36 @@ fn non_finite_feed_input_is_silenced_not_spread() {
             &out[&2][..2]
         );
     }
+}
+
+#[test]
+fn one_feed_per_session() {
+    // l1 listens to feed 1 and feed 2; l2 only to feed 1.
+    let mut c = cfg();
+    c.members[1].feeds.push(feed_assign(2, 0.0, 0.0));
+    let mut m = mixer(&c);
+    m.feed_publish(1, 1, true).unwrap();
+    assert!(heard(&tick_feeds(&mut m, &[], &[(1, 0.25)]), 3));
+
+    // Publishing a different feed switches the session's one feed track: feed 1 is released.
+    assert_eq!(m.feed_publish(1, 2, true), Ok(()));
+    assert_eq!(m.feed_publishers(), vec![(2, 1)]);
+    let out = tick_feeds(&mut m, &[], &[(1, 0.25)]);
+    assert!(close(peak(&out[&2]), 0.25), "l1 hears it once, as feed 2");
+    assert!(
+        !heard(&out, 3),
+        "l2 listened only to feed 1: silent next tick"
+    );
+
+    // Feed 1 is free again for another session of the publisher.
+    m.add_session(9, &"p".into()).unwrap();
+    assert_eq!(m.feed_publish(9, 1, true), Ok(()));
+    assert_eq!(m.feed_publishers(), vec![(1, 9), (2, 1)]);
+    // Busy only means another session holds the feed; a switch never steals it.
+    assert_eq!(m.feed_publish(1, 1, true), Err(MixError::Busy));
+    assert_eq!(
+        m.feed_publishers(),
+        vec![(1, 9), (2, 1)],
+        "unchanged on Busy"
+    );
 }
