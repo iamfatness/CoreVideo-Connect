@@ -207,7 +207,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, ear, onLeave,
     const r = new EarRouter();
     earRouter.current = r;
     void r.setSink(sinkRef.current);
-    window.__connectHooks?.ear?.(() => ({ ear: r.choice, gains: r.gains, elementMuted: audioRef.current?.muted ?? false }));
+    window.__connectHooks?.ear?.(() => ({ ear: r.choice, gains: r.gains, elementMuted: audioRef.current?.muted ?? false, ...r.debug }));
     return () => {
       r.close();
       earRouter.current = null;

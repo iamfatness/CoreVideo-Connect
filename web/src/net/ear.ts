@@ -22,6 +22,7 @@ export const EARS: readonly Ear[] = ["both", "left", "right"];
 export const EAR_LABEL: Record<Ear, string> = { both: "Both", left: "Left", right: "Right" };
 export const EAR_KEY = "connect.ear";
 export const EAR_RAMP_S = 0.01;
+const TRACK_POLL_MS = 100;
 
 /** What plays: the plain element (Both), or the fold at these ear gains. */
 export type EarGains = { element: boolean; left: number; right: number };
@@ -117,6 +118,11 @@ export class EarRouter {
   private waitTrack: (() => void) | null = null;
 
   constructor(private readonly deps: EarDeps = browserDeps) {}
+
+  /** The fold's context state and whether it has its source (e2e diagnostics). */
+  get debug(): { ctx: string | null; source: boolean } {
+    return { ctx: this.ctx?.state ?? null, source: this.src !== null };
+  }
 
   /** What is playing now (the e2e reads it through the test hooks). */
   get gains(): EarGains {
@@ -225,15 +231,16 @@ export class EarRouter {
     const stream = this.stream;
     if (!ctx || !stream || !this.fold || this.src) return;
     if (stream.getAudioTracks().length === 0) {
-      // The remote track arrives with the answer; wait for it rather than fail.
-      const on = () => {
+      // The remote track arrives with the answer. The session adds it by script, which fires no
+      // "addtrack" event, so look again shortly rather than fail.
+      const id = setInterval(() => {
+        if (stream.getAudioTracks().length === 0) return;
         this.waitTrack?.();
         this.connectSource();
         this.apply();
-      };
-      stream.addEventListener("addtrack", on);
+      }, TRACK_POLL_MS);
       this.waitTrack = () => {
-        stream.removeEventListener("addtrack", on);
+        clearInterval(id);
         this.waitTrack = null;
       };
       return;

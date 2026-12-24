@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EAR_KEY, EAR_RAMP_S, EarRouter, earGains, readEar, saveEar, toEar, type EarContext, type EarDeps, type EarElement } from "./ear";
 
 type Ramp = { to: number; at: number };
@@ -206,6 +206,29 @@ describe("EarRouter", () => {
     expect(f.out.srcObject).toEqual({ id: "msd-stream" });
     expect(f.log).toContain("out-sink:hp-2");
     expect(f.log.some((x) => x.endsWith("->speakers"))).toBe(false);
+  });
+
+  it("waits_for_a_remote_track_added_later_by_script", () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakes();
+      const tracks: object[] = [];
+      const late = { id: "late", getAudioTracks: () => tracks } as unknown as MediaStream;
+      const r = new EarRouter(f.deps);
+      r.attach(late, f.element);
+      r.setEar("left");
+      // No source yet: the stereo element keeps playing.
+      expect(r.gains.element).toBe(true);
+      expect(f.element.muted).toBe(false);
+      tracks.push({});
+      vi.advanceTimersByTime(250);
+      expect(r.debug).toEqual({ ctx: "running", source: true });
+      expect(r.gains).toEqual({ element: false, left: 1, right: 0 });
+      expect(f.element.muted).toBe(true);
+      r.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a_new_stream_replaces_the_source_and_close_releases_everything", () => {

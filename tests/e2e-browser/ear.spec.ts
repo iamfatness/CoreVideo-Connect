@@ -60,7 +60,7 @@ test("comms ear: the choice routes the panel's audio and is remembered on the de
   await expect(radio("Left")).toBeChecked();
 
   await joinPanel(page);
-  await expect.poll(() => earNow(page)).toEqual({ ear: "left", gains: { element: false, left: 1, right: 0 }, elementMuted: true });
+  await expect.poll(() => earNow(page)).toMatchObject({ ear: "left", gains: { element: false, left: 1, right: 0 }, elementMuted: true });
 
   // Remembered across a reload (this device), then Right.
   await page.reload();
@@ -68,13 +68,13 @@ test("comms ear: the choice routes the panel's audio and is remembered on the de
   expect(await page.evaluate(() => localStorage.getItem("connect.ear"))).toBe("left");
   await radio("Right").check();
   await joinPanel(page);
-  await expect.poll(() => earNow(page)).toEqual({ ear: "right", gains: { element: false, left: 0, right: 1 }, elementMuted: true });
+  await expect.poll(() => earNow(page)).toMatchObject({ ear: "right", gains: { element: false, left: 0, right: 1 }, elementMuted: true });
 
   // Both: the plain stereo element again, the fold silent.
   await page.reload();
   await expect(radio("Right")).toBeChecked();
   await radio("Both").check();
   await joinPanel(page);
-  await expect.poll(() => earNow(page)).toEqual({ ear: "both", gains: { element: true, left: 0, right: 0 }, elementMuted: false });
+  await expect.poll(() => earNow(page)).toMatchObject({ ear: "both", gains: { element: true, left: 0, right: 0 }, elementMuted: false });
   await ctx.close();
 });

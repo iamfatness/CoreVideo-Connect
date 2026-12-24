@@ -17,7 +17,7 @@ declare global {
     __connectHooks?: {
       session: (s: ConnectSession) => void;
       /** The panel's Comms ear routing, read by the e2e. */
-      ear?: (read: () => { ear: Ear; gains: EarGains; elementMuted: boolean }) => void;
+      ear?: (read: () => { ear: Ear; gains: EarGains; elementMuted: boolean; ctx: string | null; source: boolean }) => void;
     };
   }
 }

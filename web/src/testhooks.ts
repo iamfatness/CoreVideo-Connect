@@ -54,7 +54,7 @@ type TestApi = {
   /** The remote mix (left channel) since the last reset, 16-bit PCM base64, with its start time. */
   recording: () => { rate: number; startWall: number; pcm16: string; frames: number };
   /** The panel's Comms ear routing now, or null before the panel. */
-  ear: () => { ear: string; gains: { element: boolean; left: number; right: number }; elementMuted: boolean } | null;
+  ear: () => { ear: string; gains: { element: boolean; left: number; right: number }; elementMuted: boolean; ctx: string | null; source: boolean } | null;
 };
 
 const lin = (db: number) => 10 ** (db / 20);
@@ -222,7 +222,7 @@ async function record(s: ConnectSession) {
   joined = true;
 }
 
-let readEar: (() => { ear: string; gains: { element: boolean; left: number; right: number }; elementMuted: boolean }) | null = null;
+let readEar: (() => { ear: string; gains: { element: boolean; left: number; right: number }; elementMuted: boolean; ctx: string | null; source: boolean }) | null = null;
 
 window.__connectHooks = {
   ear: (read) => {
