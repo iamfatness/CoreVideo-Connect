@@ -43,6 +43,11 @@ url.workspace = true
 # SCHED_FIFO and PR_SET_TIMERSLACK for the media threads (media/clock.rs).
 libc = "0.2.192"
 
+# Mach time-constraint policy and QoS classes for the media threads (media/clock.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.192"
+mach2 = "0.6.0"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Threading"] }
 

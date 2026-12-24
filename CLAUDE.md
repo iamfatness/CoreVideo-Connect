@@ -80,7 +80,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   connected session that accepted a datagram from it within the last 10 s (`ADDR_HOLD`). One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
   carries `a=ptime:10`), jitter buffers (`media/jitter.rs`: 0-extra floor, +1 frame per underrun, -1
   after 0.5 s, cap 3), Opus decoders/encoders and the `Mixer`, and ticks every 10 ms on absolute
-  deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads); encodes (one per shared mix, one
+  deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads; macOS: Mach time-constraint
+  threads, see Real-time scheduling below); encodes (one per shared mix, one
   per session that mixes alone; libopus via `opusic-sys`, state copied on stream moves so a
   listener's Opus stream stays continuous, `media/codec.rs`) run on a rayon pool.
   Commands go in on a crossbeam channel; everything a client is told comes back on its own bounded
@@ -228,7 +229,11 @@ REST shared secret, relays only to the node's own mixer, user-quota 48 / total-q
 in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConnection`
 (`web/src/net/session.ts` `peerConfig`). Real-time scheduling: `crates/connect-server/src/media/clock.rs`
 (Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` (set, not inherited) sized
-one per core (a media thread blocks while its encodes run); Windows time-critical, encode pool one step below; refused -> one warning, `rt` in
+one per core (a media thread blocks while its encodes run); Windows time-critical, encode pool one step below; macOS Mach
+time-constraint policy for media and `udp-rx` (no privilege needed; without it a 10 ms sleep wakes 10-70 ms late and the
+e2e gates fail), encode pool user-interactive QoS; the test client's talker matches. Open item, phase 5: measure the encode
+pool's `install()` wake latency on real Apple Silicon, release build (the macos-15-intel CI VM woke workers up to 100-170 ms
+late); move macOS encodes to the media thread only if it shows there. Refused -> one warning, `rt` in
 `/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,
 20-300 µs). Capacity: `connect-load` (`crates/connect-testclient/src/bin/connect-load.rs`, `load.rs`)
 and the local node `cargo run -p connect-server --example load-node` (trusts the test key; examples

@@ -5,7 +5,12 @@
 //!   `SCHED_FIFO`, which an unprivileged process may use up to its `RLIMIT_RTPRIO` (cloud nodes run
 //!   the container with `--ulimit rtprio=60`; `CAP_SYS_NICE` also works), the media thread with
 //!   a 1 µs timer slack; encode workers are set to `SCHED_OTHER` (not inherited). Windows: media and `udp-rx` at
-//!   time-critical priority, encode workers one step below. When the OS refuses, the thread keeps
+//!   time-critical priority, encode workers one step below. macOS: the media and `udp-rx` threads
+//!   run the Mach time-constraint policy (what Core Audio's I/O threads use; no privilege needed),
+//!   encode workers the user-interactive QoS class; without it an ordinary macOS thread's sleeps are
+//!   coalesced and a 10 ms sleep wakes 10 to 70 ms late. A media tick that runs past its 10 ms
+//!   constraint can get the thread demoted to ordinary scheduling: watch `Stats.overruns`.
+//!   When the OS refuses, the thread keeps
 //!   its default scheduling and one warning is logged; [`rt_state`] reports which applies.
 //! - [`Sleeper`]: sleeps to an absolute deadline and spins only the margin the OS has recently
 //!   been late by (bounded), instead of a fixed 300 µs every tick.
@@ -30,7 +35,7 @@ pub enum Role {
 pub enum RtState {
     /// No media thread has asked yet.
     Unknown,
-    /// Granted (Linux `SCHED_FIFO`, Windows time-critical).
+    /// Granted (Linux `SCHED_FIFO`, Windows time-critical, macOS time-constraint).
     Realtime,
     /// Refused by the OS: default scheduling (logged once).
     Default,
@@ -158,7 +163,68 @@ pub fn set_thread_role(role: Role) {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// macOS time-constraint policy: a 10 ms period (the tick), at most 3 ms of CPU per period,
+/// finished within the period. `udp-rx` gets the same policy; it is not periodic (it wakes per
+/// datagram), so its 10 ms period is nominal.
+#[cfg(target_os = "macos")]
+const TC_PERIOD_NS: u64 = 10_000_000;
+#[cfg(target_os = "macos")]
+const TC_COMPUTATION_NS: u64 = 3_000_000;
+
+#[cfg(target_os = "macos")]
+pub fn set_thread_role(role: Role) {
+    use mach2::thread_policy::{
+        THREAD_TIME_CONSTRAINT_POLICY, THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        thread_time_constraint_policy,
+    };
+    if role == Role::Encode {
+        // Below the media threads (they keep the tick), above ordinary work.
+        // SAFETY: affects only the calling thread; a constant QoS class.
+        let r = unsafe {
+            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0)
+        };
+        if r != 0 {
+            tracing::debug!("encode worker QoS: error {r}");
+        }
+        return;
+    }
+    let mut tb = mach2::mach_time::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: writes the timebase into `tb`, which outlives the call.
+    let r = unsafe { mach2::mach_time::mach_timebase_info(&mut tb) };
+    if r != 0 || tb.numer == 0 {
+        record(false, role, &format_args!("mach_timebase_info: {r}"));
+        return;
+    }
+    // Nanoseconds to Mach absolute time units.
+    let abs = |ns: u64| (ns * u64::from(tb.denom) / u64::from(tb.numer)) as u32;
+    let mut policy = thread_time_constraint_policy {
+        period: abs(TC_PERIOD_NS),
+        computation: abs(TC_COMPUTATION_NS),
+        constraint: abs(TC_PERIOD_NS),
+        preemptible: 1,
+    };
+    // SAFETY: the calling thread's own port (`pthread_mach_thread_np` adds no reference) and a
+    // policy struct of the size the flavor's count names, alive for the call.
+    let r = unsafe {
+        mach2::thread_policy::thread_policy_set(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            THREAD_TIME_CONSTRAINT_POLICY,
+            (&raw mut policy).cast(),
+            THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        )
+    };
+    if r == 0 {
+        record(true, role, &"Mach time-constraint policy");
+    } else {
+        record(
+            false,
+            role,
+            &format_args!("Mach time-constraint policy: kern_return {r}"),
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn set_thread_role(_role: Role) {}
 
 /// Encode workers: one per core. A media thread hands its encodes to the pool and blocks until
@@ -244,6 +310,48 @@ pub fn sleep_until_fixed(deadline: Instant, spin: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A media thread holds its 10 ms tick. macOS refuses nothing here (the time-constraint policy
+    /// needs no privilege), so real time must be granted there and on Windows; without it a macOS
+    /// thread's 10 ms sleep wakes 1 to 70 ms late, which starved every listener in the e2e gates.
+    /// Linux CI has no `RLIMIT_RTPRIO`; its default scheduler keeps the tick on its own. The median
+    /// is checked, not the tail: shared CI hosts stall even a real-time thread now and then.
+    #[test]
+    fn media_role_holds_the_tick() {
+        hires_process();
+        let late_us = std::thread::spawn(|| {
+            set_thread_role(Role::Media);
+            if cfg!(any(windows, target_os = "macos")) {
+                assert_eq!(
+                    rt_state(),
+                    RtState::Realtime,
+                    "real-time scheduling granted"
+                );
+            }
+            let tick = Duration::from_millis(10);
+            let mut sleeper = Sleeper::default();
+            let mut next = Instant::now() + tick;
+            let mut late_us: Vec<u64> = (0..200)
+                .map(|_| {
+                    sleeper.sleep_until(next);
+                    let late = Instant::now().saturating_duration_since(next);
+                    next += tick;
+                    late.as_micros() as u64
+                })
+                .collect();
+            late_us.sort_unstable();
+            late_us
+        })
+        .join()
+        .unwrap();
+        let p50 = late_us[late_us.len() / 2];
+        assert!(
+            p50 < 1_000,
+            "tick wakes {p50} us late at the median (p90 {} us, max {} us)",
+            late_us[late_us.len() * 9 / 10],
+            late_us[late_us.len() - 1]
+        );
+    }
 
     #[test]
     fn sleeper_is_never_early() {

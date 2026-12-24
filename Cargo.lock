@@ -521,6 +521,7 @@ dependencies = [
  "crossbeam-channel",
  "futures-util",
  "libc",
+ "mach2",
  "opus",
  "opusic-sys",
  "p256",
@@ -548,6 +549,8 @@ dependencies = [
  "connect-auth",
  "connect-proto",
  "futures-util",
+ "libc",
+ "mach2",
  "opus",
  "p256",
  "reqwest",
@@ -1420,6 +1423,12 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+
+[[package]]
+name = "mach2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "matchers"
