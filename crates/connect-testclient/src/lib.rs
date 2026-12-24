@@ -12,7 +12,16 @@
 //!   A software mic on its own thread encodes frame `k` at its absolute deadline `d0 + k * 10 ms`;
 //!   that frame holds the samples "captured" over `[d_k - 10 ms, d_k)`, so a burst's emit time is
 //!   the capture time of its onset sample. The network thread is woken by a 1-byte datagram, so a
-//!   send never waits for a socket timeout.
+//!   send never waits for a socket timeout. The talker, network and socket-reader threads all run
+//!   at real-time priority ([`realtime_thread`]), as a browser's audio and WebRTC threads do: at
+//!   default priority on a loaded 4-core CI runner the network thread put frames on the wire up
+//!   to 10 ms late, the node's jitter buffer (0 ms extra delay at a talk's start, by design)
+//!   concealed them, and bursts went undetected; a gate then failed for the harness, not the node.
+//! - The socket is read by its own thread with a blocking `recv_from` and no timeout, handing
+//!   datagrams to the network thread over a channel. Windows drops a UDP datagram that arrives as
+//!   a `SO_RCVTIMEO` receive times out (the downlink lost one frame every few seconds per client
+//!   on loopback, seen as a gap in the node's RTP sequence numbers at the socket), so the network
+//!   thread waits on the channel, never on a socket timeout.
 //! - Downlink: each packet is decoded the moment it arrives (str0m reordering off); a sample's
 //!   arrival is its packet's arrival plus its position in the packet. The client's playout buffer is
 //!   a fixed [`PLAYOUT_BUFFER`] (20 ms) after arrival: [`TestClient::played_at`].
@@ -211,6 +220,8 @@ struct Rx {
     /// (first sample index, arrival) per decoded frame.
     frames: Vec<(usize, Instant)>,
     last_rtp: Option<u64>,
+    /// Frames missing from the RTP sequence (concealed when at most [`MAX_GAP_FRAMES`]).
+    missing: u64,
 }
 
 /// State shared by the client, its network thread and its talker threads.
@@ -693,6 +704,12 @@ impl TestClient {
         (rx.samples.clone(), first)
     }
 
+    /// Downlink frames that never arrived (gaps in the node's RTP time), since joining. On loopback
+    /// the node loses none.
+    pub fn downlink_missing(&self) -> u64 {
+        self.shared.rx.lock().unwrap().missing
+    }
+
     /// When sample `index` (fractional, of [`TestClient::received`]) plays: its frame's arrival plus
     /// its offset in the frame plus [`PLAYOUT_BUFFER`]. `None` past the end.
     pub fn played_at(&self, index: f64) -> Option<Instant> {
@@ -729,6 +746,39 @@ impl Drop for TestClient {
             let _ = t.join();
         }
         self.reader.abort();
+    }
+}
+
+/// One datagram read off the client's socket.
+struct Datagram {
+    at: Instant,
+    source: SocketAddr,
+    data: Vec<u8>,
+}
+
+/// Reads the socket with a blocking receive and no timeout (see the module docs: Windows drops a
+/// datagram that arrives as a timed receive gives up) and hands every datagram, arrival-stamped,
+/// to the network thread. Ends at `stop` (the waker's datagram wakes it) or when the network
+/// thread is gone.
+fn socket_reader(socket: UdpSocket, shared: Arc<Shared>, out: mpsc::Sender<Datagram>) {
+    realtime_thread();
+    let _ = socket.set_read_timeout(None);
+    let mut buf = vec![0u8; 2048];
+    while !shared.stop.load(Ordering::SeqCst) {
+        match socket.recv_from(&mut buf) {
+            Ok((n, source)) => {
+                let d = Datagram {
+                    at: Instant::now(),
+                    source,
+                    data: buf[..n].to_vec(),
+                };
+                if out.send(d).is_err() {
+                    return;
+                }
+            }
+            // A Windows ICMP reset (a datagram this socket sent was refused): nothing was lost.
+            Err(_) => continue,
+        }
     }
 }
 
@@ -862,8 +912,17 @@ fn net_loop(
     frames: mpsc::Receiver<OutFrame>,
     waker_addr: SocketAddr,
 ) {
+    realtime_thread();
     let local = socket.local_addr().expect("local addr");
-    let mut buf = vec![0u8; 2048];
+    let (dgram_tx, dgrams) = mpsc::channel();
+    {
+        let socket = socket.try_clone().expect("clone the client socket");
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name(format!("tc-rx-{}", local.port()))
+            .spawn(move || socket_reader(socket, shared, dgram_tx))
+            .expect("socket reader thread");
+    }
     let mut mid = offered;
     let mut pt: Option<Pt> = None;
     let mut feed_pt: Option<Pt> = None;
@@ -945,6 +1004,7 @@ fn net_loop(
                             Some(last) => ((rtp - last) / FRAME as u64).saturating_sub(1),
                         };
                         rx.last_rtp = Some(rtp);
+                        rx.missing += gap;
                         if gap > 0 && gap <= MAX_GAP_FRAMES {
                             let prev = rx.frames.last().map_or(d.network_time, |f| f.1);
                             for g in 0..gap {
@@ -975,29 +1035,27 @@ fn net_loop(
             let _ = rtc.handle_input(Input::Timeout(now));
             continue;
         }
-        let _ = socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))));
-        match socket.recv_from(&mut buf) {
-            Ok((n, source)) => {
-                if source == waker_addr {
+        match dgrams.recv_timeout(wait.max(Duration::from_millis(1))) {
+            Ok(d) => {
+                if d.source == waker_addr {
                     continue;
                 }
-                let at = Instant::now();
-                if let Ok(contents) = buf[..n].try_into() {
+                if let Ok(contents) = d.data.as_slice().try_into() {
                     let _ = rtc.handle_input(Input::Receive(
-                        at,
+                        d.at,
                         Receive {
                             proto: Protocol::Udp,
-                            source,
+                            source: d.source,
                             destination: local,
                             contents,
                         },
                     ));
                 }
             }
-            Err(_) => {
-                // Timeout, or a Windows ICMP reset: let str0m run its timers.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break 'run,
         }
     }
     shared.connected.store(false, Ordering::SeqCst);
@@ -1025,7 +1083,7 @@ fn hires_process() {
 #[cfg(not(windows))]
 fn hires_process() {}
 
-/// Real-time scheduling for the calling (talker) thread, as the node's media thread gets it
+/// Real-time scheduling for the calling (talker, network or socket-reader) thread, as the node's media thread gets it
 /// (`connect-server` `media::clock`): Windows time-critical priority; macOS the Mach
 /// time-constraint policy (an ordinary macOS thread's 10 ms sleep wakes tens of ms late, so the
 /// talker would send its frames in bursts); elsewhere the default scheduler.

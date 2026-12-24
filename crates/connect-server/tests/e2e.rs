@@ -31,7 +31,7 @@ use connect_proto::{
     ShowConfig,
 };
 use connect_server::{StaticShowSource, TestNode};
-use connect_testclient::{PLAYOUT_BUFFER, TestClient, sign_test_token, test_claims};
+use connect_testclient::{FRAME, PLAYOUT_BUFFER, TestClient, sign_test_token, test_claims};
 
 const RATE: u32 = 48_000;
 const SHOW: &str = "s_e2e";
@@ -234,8 +234,18 @@ fn listen(l: &TestClient, from: Instant, to: Instant, emits: &[Instant]) -> Hear
 fn check(what: &str, listeners: &[&TestClient], hear: &[&str], heard: &[Heard], bursts: usize) {
     for (l, h) in listeners.iter().zip(heard) {
         let m = l.member();
+        // Which bursts a listener who must hear missed tells warm-up (the first ones) from a
+        // stall (a run) from scattered loss.
+        let missed_at = if hear.contains(&m) {
+            let at: Vec<usize> = (0..h.latency.len())
+                .filter(|&i| h.latency[i].is_none())
+                .collect();
+            format!("missed {at:?}, ")
+        } else {
+            String::new()
+        };
         println!(
-            "{what}: {m} detected {}/{bursts} (detections {}, stray {}), max RMS {:.1} dBFS, peak {:.3}, coverage {:.0}%",
+            "{what}: {m} detected {}/{bursts} ({missed_at}detections {}, stray {}), max RMS {:.1} dBFS, peak {:.3}, coverage {:.0}%",
             h.detected(),
             h.detections,
             h.stray,
@@ -313,6 +323,45 @@ async fn party_line_isolation_through_codec() {
     let to = Instant::now();
     let heard: Vec<Heard> = all.iter().map(|l| listen(l, from, to, &emits)).collect();
     check("A unkeyed", &all, &[], &heard, BURSTS);
+}
+
+/// The harness itself: on loopback every downlink frame the node sends arrives. (Before the test
+/// client read its socket without a timed receive, Windows dropped a datagram every few seconds per
+/// client, and a frame lost inside a burst cost an isolation gate a detection.)
+#[tokio::test(flavor = "multi_thread")]
+async fn loopback_downlink_loses_no_frame() {
+    let _serial = SERIAL.lock().await;
+    let node = node().await;
+    let mut clients = Vec::new();
+    for m in [A, B, C, D] {
+        clients.push(join(node.ws, m).await);
+    }
+    let from: Vec<(usize, u64)> = clients
+        .iter()
+        .map(|c| (c.received().0.len(), c.downlink_missing()))
+        .collect();
+    const LISTEN: Duration = Duration::from_secs(20);
+    tokio::time::sleep(LISTEN).await;
+    let frames = (LISTEN.as_millis() / 10) as usize;
+    for (c, &(from, missing0)) in clients.iter().zip(&from) {
+        let got = (c.received().0.len() - from) / FRAME;
+        let missing = c.downlink_missing() - missing0;
+        println!(
+            "{}: {got} frames in {LISTEN:?}, {missing} missing",
+            c.member()
+        );
+        assert!(
+            got as f64 >= 0.95 * frames as f64,
+            "{}: received {got} of {frames} frames",
+            c.member()
+        );
+        assert_eq!(
+            missing,
+            0,
+            "{}: downlink frames missing on loopback",
+            c.member()
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
