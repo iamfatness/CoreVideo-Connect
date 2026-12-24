@@ -3,16 +3,22 @@
 //
 // Every org method, in this order:
 //   1. parses the caller, the platform show and the crew (RPC arguments are untrusted input: 400);
-//   2. checks the caller: caller.org_id === show.org_id and org_role owner or admin (403);
-//   3. reads the stored show; a stored show whose org is not show.org_id is refused (403: a show
-//      never changes org, so a platform show naming another org's id reaches nothing);
+//   2. checks the caller: caller.org_id === show.org_id and org_role owner or admin, else exactly
+//      {ok: false, status: 403, error: "forbidden"} (nothing read; no show data);
+//   3. reads the stored show. A stored show whose org is not show.org_id (a platform show naming
+//      another org's id) is treated exactly like an unknown show: getShow answers the disabled view,
+//      every other method 404 not_enabled, and enableShow 409 conflict, the same answer as for a
+//      show this org already enabled. So the answers never tell another org's show from an unknown
+//      or an own one, except that enableShow says the id is taken (it cannot create it); show ids
+//      are the platform's random ids and only Manage names them. A show never changes org: every
+//      write is also guarded on the stored org (src/db.ts GUARD);
 //   4. reconciles the stored show with the platform: name, slug, archived, and the crew (people
 //      added with their crew role's default template, renamed, or removed; see below), as one
-//      version-guarded write when anything changed;
+//      version-guarded write when anything changed. A crew that would take the show past 100
+//      members is refused (409 crew_too_large, nothing written); getShow and removeGuest still run
+//      on the stored show then, so an admin can see the show and make room;
 //   5. runs the operation as one version-guarded write of the whole new model, after validating
 //      the resolved ShowConfig.
-// The 403 is always exactly {ok: false, status: 403, error: "forbidden"}: no show data, and the
-// same answer for an unknown show and another org's show.
 //
 // Crew reconcile never cuts audio: a person missing from the crew while the show has a live
 // placement is marked gone (gone_at): signed-in joins refuse them and Manage no longer sees them,
@@ -70,6 +76,7 @@ export type AdminCtx = { env: Env; deps: Deps };
 type Fail = { ok: false; status: 400 | 403 | 404 | 409 | 503; error: string };
 const fail = (status: Fail["status"], error: string): Fail => ({ ok: false, status, error });
 const FORBIDDEN: Fail = { ok: false, status: 403, error: "forbidden" };
+const CREW_TOO_LARGE: Fail = { ok: false, status: 409, error: "crew_too_large" };
 const ok = <T>(value: T): RpcResult<T> => ({ ok: true, value });
 
 /** Write attempts before a write that keeps losing races answers 409. */
@@ -135,8 +142,11 @@ function checkRefs(m: Model, assigns: { channel: number }[], feeds: { feed: numb
 
 const NO_OVERRIDES = (): MemberRec["overrides"] => ({ assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null });
 
-/** The model reconciled with the platform show and crew at `now`; `live`: the show has a live placement. */
-export function reconcile(model: Model, show: PlatformShow, crew: CrewMember[], live: boolean, now: number): Model {
+/**
+ * The model reconciled with the platform show and crew at `now`; `live`: the show has a live
+ * placement. 409 crew_too_large when the crew would take the show past MAX_MEMBERS.
+ */
+export function reconcile(model: Model, show: PlatformShow, crew: CrewMember[], live: boolean, now: number): Model | Fail {
   const m = clone(model);
   m.row.name = show.name;
   m.row.slug = show.slug;
@@ -157,12 +167,9 @@ export function reconcile(model: Model, show: PlatformShow, crew: CrewMember[], 
   }
   dropMembers(m, drop);
   const present = new Set(m.members.map((x) => x.person));
-  for (const c of crew) {
-    if (present.has(c.person_id)) continue;
-    if (m.members.length >= MAX_MEMBERS) {
-      console.warn(JSON.stringify({ msg: "crew member not added: show at the member limit", show: m.row.id }));
-      break;
-    }
+  const added = crew.filter((c) => !present.has(c.person_id));
+  if (m.members.length + added.length > MAX_MEMBERS) return CREW_TOO_LARGE;
+  for (const c of added) {
     m.members.push({ id: newMemberId(), kind: "person", person: c.person_id, name: c.name, role: defaultRole(c.crew_role), tally_pin: null, overrides: NO_OVERRIDES(), gone_at: null });
   }
   return m;
@@ -245,26 +252,47 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
   const db = c.env.DB;
   const now = () => c.deps.now();
 
-  /** Steps 1-4 of every org method; `step` gets a reconciled snapshot of an enabled show. */
-  function org<T>(what: string, rawCaller: unknown, rawShow: unknown, rawCrew: unknown, step: OrgStep<T>, disabled?: (a: OrgArgs) => Promise<RpcResult<T>>) {
+  /**
+   * Steps 1-4 of every org method; `step` gets a reconciled snapshot of an enabled show of the
+   * caller's org. `disabled` answers for an unknown show and for another org's show alike.
+   * `overCap`: run `step` on the stored snapshot when the crew is too large to reconcile.
+   */
+  function org<T>(
+    what: string,
+    rawCaller: unknown,
+    rawShow: unknown,
+    rawCrew: unknown,
+    step: OrgStep<T>,
+    o: { disabled?: (a: OrgArgs) => Promise<RpcResult<T>>; overCap?: boolean } = {},
+  ) {
     return guard(what, async () => {
       const a: OrgArgs = { caller: parseCaller(rawCaller), show: parsePlatformShow(rawShow), crew: parseCrew(rawCrew) };
       if (a.caller.org_id !== a.show.org_id || !isOrgAdmin(a.caller)) return FORBIDDEN;
-      const snap = await loadShow(db, a.show.id);
-      if (snap && snap.model.row.org !== a.show.org_id) return FORBIDDEN;
-      if (!snap) return disabled ? disabled(a) : fail(404, "not_enabled");
+      const stored = await loadShow(db, a.show.id);
+      const snap = stored && stored.model.row.org === a.show.org_id ? stored : null;
+      if (!snap) return o.disabled ? o.disabled(a) : fail(404, "not_enabled");
       const r = await configWrite(db, a.show.id, snap, (s) => reconcile(s.model, a.show, a.crew, s.live !== null, now()));
-      if ("ok" in r) return r;
+      if ("ok" in r) {
+        if (r.error === CREW_TOO_LARGE.error && o.overCap) return step(a, snap);
+        return r;
+      }
       return step(a, r);
     });
   }
 
   /** An org method that writes the model and answers with the new view. */
-  function write(what: string, rawCaller: unknown, rawShow: unknown, rawCrew: unknown, change: (a: OrgArgs, model: Model, s: Snapshot) => Model | Fail) {
-    return org<AdminShow>(what, rawCaller, rawShow, rawCrew, async (a, snap) => {
-      const r = await configWrite(db, a.show.id, snap, (s) => change(a, clone(s.model), s));
-      return "ok" in r ? r : ok(await view(db, r));
-    });
+  function write(what: string, rawCaller: unknown, rawShow: unknown, rawCrew: unknown, change: (a: OrgArgs, model: Model, s: Snapshot) => Model | Fail, overCap = false) {
+    return org<AdminShow>(
+      what,
+      rawCaller,
+      rawShow,
+      rawCrew,
+      async (a, snap) => {
+        const r = await configWrite(db, a.show.id, snap, (s) => change(a, clone(s.model), s));
+        return "ok" in r ? r : ok(await view(db, r));
+      },
+      { overCap },
+    );
   }
 
   function platform<T>(what: string, rawCaller: unknown, f: () => Promise<RpcResult<T>>) {
@@ -276,7 +304,7 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
 
   return {
     getShow: (caller, show, crew) =>
-      org("getShow", caller, show, crew, async (_a, snap) => ok(await view(db, snap)), async () => ok(DISABLED)),
+      org("getShow", caller, show, crew, async (_a, snap) => ok(await view(db, snap)), { disabled: async () => ok(DISABLED), overCap: true }),
 
     enableShow: (caller, show, crew, s) =>
       org<AdminShow>(
@@ -284,8 +312,10 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
         caller,
         show,
         crew,
-        async () => fail(409, "already_enabled"),
-        async (a) => {
+        // Already enabled by this org: the same 409 as for an id another org holds.
+        async () => fail(409, "conflict"),
+        {
+          disabled: async (a) => {
           const st = parseSettings(s);
           const empty: Model = {
             row: { id: a.show.id, org: a.show.org_id, name: a.show.name, slug: a.show.slug, archived: a.show.archived, ...st, version: 1 },
@@ -296,11 +326,14 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
             ifbs: [],
           };
           const model = reconcile(empty, a.show, a.crew, false, now());
+          if ("ok" in model) return model;
           const problem = validateShowConfig(resolveConfig(model));
           if (problem) return fail(400, problem);
-          if (!(await createModel(db, model))) return fail(409, "already_enabled");
+          // False when the id is taken, by this org (a race) or by another one: 409 either way.
+          if (!(await createModel(db, model))) return fail(409, "conflict");
           const snap = await loadShow(db, a.show.id);
-          return snap ? ok(await view(db, snap)) : fail(409, "conflict");
+          return snap && snap.model.row.org === a.show.org_id ? ok(await view(db, snap)) : fail(409, "conflict");
+          },
         },
       ),
 
@@ -357,7 +390,7 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
         if (!m.members.some((x) => x.id === id && x.kind === "guest_link")) return fail(404, "not_found");
         dropMembers(m, new Set([id]));
         return m;
-      }),
+      }, true),
 
     putFeeds: (caller, show, crew, feeds) =>
       write("putFeeds", caller, show, crew, (_a, m) => {

@@ -45,23 +45,23 @@ const version = async (show: string) => (await env.DB.prepare("SELECT version FR
 const nodeConfig = async (show: string) => (await (await call(testDeps(), `/internal/shows/${show}/config`, { headers: NODE })).json()) as ShowConfig;
 const crew = (person: string, name: string, crew_role: api.CrewRole | null = null): api.CrewMember => ({ person_id: person, name, crew_role });
 
-/** Every org-scoped method, called with `c` and `ps`. */
-function orgCalls(a: api.ConnectAdminApi, c: api.Caller, ps: api.PlatformShow, cl: api.CrewMember[], member: string): [string, Promise<unknown>][] {
+/** Every org-scoped method, as a thunk called with `c` and `ps` (one at a time, in order). */
+function orgCalls(a: api.ConnectAdminApi, c: api.Caller, ps: api.PlatformShow, cl: api.CrewMember[], member: string): [string, () => Promise<unknown>][] {
   return [
-    ["getShow", a.getShow(c, ps, cl)],
-    ["enableShow", a.enableShow(c, ps, cl, SETTINGS)],
-    ["putSettings", a.putSettings(c, ps, cl, SETTINGS)],
-    ["putChannels", a.putChannels(c, ps, cl, [{ id: 1, name: "Stolen", color: "#000000" }])],
-    ["putRole", a.putRole(c, ps, cl, { ...SEED_ROLES[0]!, controller: false })],
-    ["putMember", a.putMember(c, ps, cl, { member, role: null, overrides: NO_OVERRIDES, tally_pin: null })],
-    ["addGuest", a.addGuest(c, ps, cl, { name: "Intruder", role: null })],
-    ["removeGuest", a.removeGuest(c, ps, cl, member)],
-    ["putFeeds", a.putFeeds(c, ps, cl, [])],
-    ["putIfbs", a.putIfbs(c, ps, cl, [])],
-    ["createLink", a.createLink(c, ps, cl, { member, expires_at: Math.floor(Date.now() / 1000) + 600, max_uses: 1 })],
-    ["revokeLink", a.revokeLink(c, ps, cl, "gl_abcdefghijklmnop")],
-    ["startShow", a.startShow(c, ps, cl)],
-    ["syncCrew", a.syncCrew(c, ps, cl)],
+    ["getShow", () => a.getShow(c, ps, cl)],
+    ["enableShow", () => a.enableShow(c, ps, cl, SETTINGS)],
+    ["putSettings", () => a.putSettings(c, ps, cl, SETTINGS)],
+    ["putChannels", () => a.putChannels(c, ps, cl, [{ id: 1, name: "Stolen", color: "#000000" }])],
+    ["putRole", () => a.putRole(c, ps, cl, { ...SEED_ROLES[0]!, controller: false })],
+    ["putMember", () => a.putMember(c, ps, cl, { member, role: null, overrides: NO_OVERRIDES, tally_pin: null })],
+    ["addGuest", () => a.addGuest(c, ps, cl, { name: "Intruder", role: null })],
+    ["removeGuest", () => a.removeGuest(c, ps, cl, member)],
+    ["putFeeds", () => a.putFeeds(c, ps, cl, [])],
+    ["putIfbs", () => a.putIfbs(c, ps, cl, [])],
+    ["createLink", () => a.createLink(c, ps, cl, { member, expires_at: Math.floor(Date.now() / 1000) + 600, max_uses: 1 })],
+    ["revokeLink", () => a.revokeLink(c, ps, cl, "gl_abcdefghijklmnop")],
+    ["startShow", () => a.startShow(c, ps, cl)],
+    ["syncCrew", () => a.syncCrew(c, ps, cl)],
   ];
 }
 
@@ -96,7 +96,7 @@ describe("ConnectAdmin trust model", () => {
     const s = await seedShow(testDeps());
     const before = await dump(s.show);
     const member = caller(s.org, { org_role: "member" });
-    for (const [what, p] of orgCalls(rpc(), member, s.ps, s.crewList, s.guest)) expect(await p, what).toEqual(FORBIDDEN);
+    for (const [what, p] of orgCalls(rpc(), member, s.ps, s.crewList, s.guest)) expect(await p(), what).toEqual(FORBIDDEN);
     expect(await dump(s.show)).toBe(before);
     // The same person as an admin is allowed.
     expect((await rpc().getShow({ ...member, org_role: "admin" }, s.ps, s.crewList)).ok).toBe(true);
@@ -108,7 +108,7 @@ describe("ConnectAdmin trust model", () => {
     const before = await dump(s.show);
     // An admin of another org naming this show as it is (org A): refused before anything is read.
     const other = caller(orgId(), { org_role: "owner" });
-    for (const [what, p] of orgCalls(rpc(), other, s.ps, s.crewList, s.guest)) expect(await p, what).toEqual(FORBIDDEN);
+    for (const [what, p] of orgCalls(rpc(), other, s.ps, s.crewList, s.guest)) expect(await p(), what).toEqual(FORBIDDEN);
     // Even a platform admin who is not acting in this org.
     const padmin = caller(orgId(), { org_role: "owner", platform_roles: ["platform_admin"] });
     expect(await rpc().getShow(padmin, s.ps, s.crewList)).toEqual(FORBIDDEN);
@@ -116,14 +116,21 @@ describe("ConnectAdmin trust model", () => {
   });
 
   it("rpc_refuses_org_change_of_stored_show_403", async () => {
+    // An admin of org B claims the stored show belongs to B (a forged or moved platform show). The
+    // caller check passes (B names B), so the refusal is the stored-org check: the show is treated
+    // as unknown to B (no 403 that would confirm it exists), and nothing changes.
     const s = await seedShow(testDeps());
     const before = await dump(s.show);
-    // An admin of org B claims the stored show belongs to B (a forged or moved platform show).
     const orgB = orgId();
     const thief = caller(orgB, { org_role: "owner" });
     const forged = platformShow(s.show, orgB, { name: "Stolen" });
     const thiefCrew = [crew(personId(), "Thief", "producer")];
-    for (const [what, p] of orgCalls(rpc(), thief, forged, thiefCrew, s.guest)) expect(await p, what).toEqual(FORBIDDEN);
+    for (const [what, p] of orgCalls(rpc(), thief, forged, thiefCrew, s.guest)) {
+      const r = await p();
+      if (what === "getShow") expect(r, what).toMatchObject({ ok: true, value: { enabled: false, version: 0, members: [] } });
+      else if (what === "enableShow") expect(r, what).toEqual({ ok: false, status: 409, error: "conflict" });
+      else expect(r, what).toEqual({ ok: false, status: 404, error: "not_enabled" });
+    }
     expect(await dump(s.show)).toBe(before);
     const row = await env.DB.prepare("SELECT org, name FROM shows WHERE id = ?").bind(s.show).first();
     expect(row).toEqual({ org: s.org, name: "Booth show" });
@@ -177,12 +184,32 @@ describe("ConnectAdmin trust model", () => {
     await createLink(testDeps(), s);
     const other = caller(orgId());
     for (const [what, p] of orgCalls(rpc(), other, s.ps, s.crewList, s.guest)) {
-      const r = await p;
+      const r = await p();
       expect(Object.keys(r as object).sort(), what).toEqual(["error", "ok", "status"]);
       expect(r, what).toStrictEqual(FORBIDDEN);
     }
     // An unknown show and a known one of another org answer alike (no oracle).
     expect(await rpc().getShow(other, platformShow(showId(), s.org), [])).toStrictEqual(FORBIDDEN);
+    // Org B's admin naming org A's show as B's ({id: X, org_id: B}): every answer is exactly the
+    // answer for a show id nobody has, except enableShow, which cannot create a taken id and gives
+    // the 409 an own enabled show gives too.
+    const orgB = other.org_id;
+    const forged = platformShow(s.show, orgB);
+    const unknown = platformShow(showId(), orgB);
+    const foreign = orgCalls(rpc(), other, forged, [], s.guest).filter(([w]) => w !== "enableShow");
+    const fresh = orgCalls(rpc(), other, unknown, [], s.guest).filter(([w]) => w !== "enableShow");
+    for (let k = 0; k < foreign.length; k++) {
+      const [what, p] = foreign[k]!;
+      const r = await p();
+      expect(r, what).toStrictEqual(await fresh[k]![1]());
+      expect(JSON.stringify(r), what).not.toContain(s.guest);
+      expect(JSON.stringify(r), what).not.toContain("Booth show");
+    }
+    const taken = await rpc().enableShow(other, forged, [], SETTINGS);
+    expect(taken).toStrictEqual({ ok: false, status: 409, error: "conflict" });
+    expect((await rpc().enableShow(other, unknown, [], SETTINGS)).ok).toBe(true);
+    expect(await rpc().enableShow(other, unknown, [], SETTINGS)).toStrictEqual(taken);
+    expect(await dump(s.show)).not.toContain(orgB);
   });
 
   it("rpc_arguments_are_validated", async () => {
@@ -224,7 +251,7 @@ describe("ConnectAdmin show model", () => {
     const on = await value(ops(deps).enableShow(admin, ps, [], SETTINGS));
     expect(on.enabled).toBe(true);
     expect((await value(ops(deps).getShow(admin, ps, []))).enabled).toBe(true);
-    expect(await ops(deps).enableShow(admin, ps, [], SETTINGS)).toEqual({ ok: false, status: 409, error: "already_enabled" });
+    expect(await ops(deps).enableShow(admin, ps, [], SETTINGS)).toEqual({ ok: false, status: 409, error: "conflict" });
   });
 
   it("enable_seeds_channels_and_seven_roles", async () => {

@@ -6,6 +6,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Assign, Feed, Ifb, MemberSettings } from "../src/adminApi";
+import { loadShow, writeModel } from "../src/db";
 import { SEED_ROLES } from "../src/roles";
 import { validateShowConfig } from "../src/validate";
 import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
@@ -183,10 +184,60 @@ describe("show writes", () => {
     const s = await seedShow(deps); // 2 members
     for (let k = 0; k < 98; k++) await value(ops(deps).addGuest(s.admin, s.ps, s.crewList, { name: `G${k}`, role: "talent" }));
     expect(await ops(deps).addGuest(s.admin, s.ps, s.crewList, { name: "One too many", role: null })).toMatchObject({ ok: false, status: 400, error: "too_many_members" });
-    // Crew beyond the cap is not added (logged), and the call still works.
-    const more = [...s.crewList, { person_id: personId(), name: "Late", crew_role: null }];
-    const r = await value(ops(deps).getShow(s.admin, s.ps, more));
-    expect(r.members).toHaveLength(100);
+  });
+
+  it("crew_too_large_is_refused_never_truncated", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps); // 1 crew + 1 guest
+    for (let k = 0; k < 97; k++) await value(ops(deps).addGuest(s.admin, s.ps, s.crewList, { name: `G${k}`, role: null })); // 99 members
+    const late = (n: number) => Array.from({ length: n }, (_, k) => ({ person_id: personId(), name: `Late ${k}`, crew_role: null }));
+    const two = [...s.crewList, ...late(2)]; // would make 101
+    const v = await version(s.show);
+    const dumpMembers = async () => JSON.stringify((await env.DB.prepare("SELECT id, person FROM members WHERE show_id = ?").bind(s.show).all()).results);
+    const before = await dumpMembers();
+    for (const r of [
+      await ops(deps).syncCrew(s.admin, s.ps, two),
+      await ops(deps).putChannels(s.admin, s.ps, two, [{ id: 1, name: "PL", color: "#000000" }]),
+      await ops(deps).addGuest(s.admin, s.ps, two, { name: "More", role: null }),
+    ]) {
+      expect(r).toEqual({ ok: false, status: 409, error: "crew_too_large" });
+    }
+    expect(await version(s.show)).toBe(v);
+    expect(await dumpMembers()).toBe(before);
+    // The admin can still see the show and make room; then the crew lands.
+    const seen = await value(ops(deps).getShow(s.admin, s.ps, two));
+    expect(seen.members).toHaveLength(99);
+    const guest = seen.members.find((m) => m.name === "G0")!.member;
+    await value(ops(deps).removeGuest(s.admin, s.ps, two, guest));
+    expect(await ops(deps).syncCrew(s.admin, s.ps, two)).toEqual({ ok: true, value: null });
+    expect((await value(ops(deps).getShow(s.admin, s.ps, two))).members).toHaveLength(100);
+    // enableShow with an oversize crew creates nothing.
+    const big = platformShow(showId(), s.org);
+    expect(await ops(deps).enableShow(s.admin, big, late(101), SETTINGS)).toEqual({ ok: false, status: 409, error: "crew_too_large" });
+    expect(await version(big.id)).toBeUndefined();
+  });
+
+  it("write_guard_includes_the_stored_org", async () => {
+    // A write whose model names another org fires its guard on every statement: no child row is
+    // touched (the version guard alone would have matched).
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const snap = (await loadShow(env.DB, s.show))!;
+    const tables = ["channels", "roles", "role_assigns", "members", "assigns", "guest_links"];
+    const dumpAll = async () => {
+      const out: unknown[] = [];
+      for (const t of tables) out.push((await env.DB.prepare(`SELECT * FROM ${t} WHERE show_id = ?1`).bind(s.show).all()).results);
+      return JSON.stringify(out);
+    };
+    const before = await dumpAll();
+    const m = structuredClone(snap.model);
+    m.row.org = orgId();
+    m.channels = [];
+    m.members = [];
+    for (const r of m.roles) r.assigns = [];
+    expect(await writeModel(env.DB, snap.model.row.version, m)).toBe(false);
+    expect(await dumpAll()).toBe(before);
+    expect(await version(s.show)).toBe(snap.model.row.version);
   });
 
   it("guest_names_and_roles", async () => {

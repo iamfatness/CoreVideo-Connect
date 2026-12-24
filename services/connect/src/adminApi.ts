@@ -117,10 +117,13 @@ export type RpcResult<T> = { ok: true; value: T } | { ok: false; status: 400 | 4
 
 /**
  * The ConnectAdmin entrypoint (services/connect/src/rpc.ts). Every org method first checks the
- * caller (caller.org_id === show.org_id, org_role owner or admin, and a stored show's org equals
- * show.org_id: a show never changes org) and then reconciles the show (name, slug, archived) and the
- * crew. The server methods need caller.platform_roles to include "platform_admin". Failures are
- * RpcResult errors; a 403 is exactly {ok: false, status: 403, error: "forbidden"}.
+ * caller: caller.org_id === show.org_id and org_role owner or admin, else exactly
+ * {ok: false, status: 403, error: "forbidden"}. A stored show of another org (a show never changes
+ * org) answers like an unknown show: getShow the disabled view, other methods 404 "not_enabled",
+ * enableShow 409 "conflict" (also the answer when this org already enabled it). Then the show
+ * (name, slug, archived) and the crew are reconciled; a crew that would take the show past 100
+ * members answers 409 "crew_too_large" (getShow and removeGuest still run on the stored show). The
+ * server methods need caller.platform_roles to include "platform_admin" (else the same 403).
  */
 export interface ConnectAdminApi {
   getShow(c: Caller, show: PlatformShow, crew: CrewMember[]): Promise<RpcResult<AdminShow>>;

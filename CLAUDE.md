@@ -151,10 +151,13 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   who left the crew. **No admin key and no admin HTTP route** (owner 2026-12-23): Manage administers
   Connect only through the `ConnectAdmin` entrypoint (`src/rpc.ts`, a `WorkerEntrypoint` with no
   `fetch`, reached over a service binding; contract `src/adminApi.ts`, self-contained, copied verbatim
-  into Manage). Every org method checks `caller.org_id === show.org_id`, org role owner/admin, and that a
-  stored show's org equals `show.org_id` (a show never changes org), answering exactly
-  `{ok:false,status:403,error:"forbidden"}` otherwise; then it reconciles the platform show (name, slug,
-  archived) and the crew, then writes (`src/showAdmin.ts`). Server methods need `platform_admin`.
+  into Manage). Every org method checks `caller.org_id === show.org_id` and org role owner/admin (else exactly
+  `{ok:false,status:403,error:"forbidden"}`); a stored show of another org answers like an unknown
+  show (getShow disabled, others 404 `not_enabled`, enableShow 409 `conflict` as for an own enabled
+  show), and every write is guarded on the stored org (a show never changes org). Then it reconciles
+  the platform show (name, slug, archived) and the crew (a crew past 100 members: 409
+  `crew_too_large`, never truncated; getShow and removeGuest still run), then writes
+  (`src/showAdmin.ts`). Server methods need `platform_admin`. Archived shows are never scheduled.
   Show model (`migrations/0005_manage.sql`, which deleted every phase 0 show): shows keyed by the
   platform show id; seven role templates per show (`SEED_ROLES`, Producer, Director, TD, Camera,
   Talent, A1, Stage; crew role picks the default, Director by hand only) seeded with four channels on

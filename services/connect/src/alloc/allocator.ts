@@ -781,14 +781,14 @@ export class AllocatorCore implements AllocatorApi {
     }
 
     // 4. Scheduled shows: placed (and their node started) 5 minutes before; shows due within 30
-    // minutes each hold one idle node back from stopping.
+    // minutes each hold one idle node back from stopping. An archived show is never scheduled.
     const due = (
       await this.db
         .prepare(
           `SELECT s.id, s.starts_at, s.guest_slots,
                   (SELECT count(*) FROM members m WHERE m.show_id = s.id AND m.kind = 'person' AND m.gone_at IS NULL) AS crew
            FROM shows s
-           WHERE s.region = ?1 AND s.starts_at IS NOT NULL AND s.starts_at > ?2 - ${CAPACITY.lateStartS} AND s.starts_at <= ?2 + ${CAPACITY.dueHoldS}
+           WHERE s.region = ?1 AND s.archived = 0 AND s.starts_at IS NOT NULL AND s.starts_at > ?2 - ${CAPACITY.lateStartS} AND s.starts_at <= ?2 + ${CAPACITY.dueHoldS}
              AND (s.ends_at IS NULL OR s.ends_at > ?2)
              AND NOT EXISTS (SELECT 1 FROM placements p WHERE p.show_id = s.id AND (p.ended_at IS NULL OR p.placed_at >= s.starts_at - ${CAPACITY.startLeadS}))`,
         )

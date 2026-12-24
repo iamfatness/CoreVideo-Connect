@@ -154,8 +154,12 @@ export async function showVersion(db: D1Database, show: string): Promise<number 
   return r ? r.version : null;
 }
 
-/** SQL fragment: true while show ?1 is still at version ?2. Every guarded statement binds ?1, ?2 first. */
-const GUARD = "(SELECT version FROM shows WHERE id = ?1) = ?2";
+/**
+ * SQL fragment: true while show ?1 still belongs to org ?3 and is at version ?2. Every guarded
+ * statement binds ?1 (show), ?2 (version), ?3 (org) first, so a write that fires its guard (another
+ * write landed, or the show is not that org's) changes no row at all, child rows included.
+ */
+const GUARD = "(SELECT version FROM shows WHERE id = ?1 AND org = ?3) = ?2";
 
 // Child tables in delete order (dependents first); inserts run in the reverse order.
 const CHILDREN = ["member_ifbs", "member_feeds", "assigns", "role_ifbs", "role_feeds", "role_assigns", "ifbs", "feeds", "members", "roles", "channels"] as const;
@@ -176,7 +180,7 @@ export async function createModel(db: D1Database, m: Model): Promise<boolean> {
     )
     .bind(r.id, r.org, r.name, r.slug, i(r.archived), r.region, r.starts_at, r.ends_at, r.guest_slots, r.ifb_duck_db);
   try {
-    await db.batch([insert, ...inserts(db, r.id, 1, m, GUARD)]);
+    await db.batch([insert, ...inserts(db, r.id, 1, r.org, m)]);
     return true;
   } catch (e) {
     if ((await showVersion(db, r.id)) !== null) return false;
@@ -194,24 +198,24 @@ export async function writeModel(db: D1Database, version: number, m: Model): Pro
   const guests = JSON.stringify(m.members.filter((x) => x.kind === "guest_link").map((x) => x.id));
   const stmts: D1PreparedStatement[] = [
     db
-      .prepare(`UPDATE guest_links SET revoked = 1 WHERE show_id = ?1 AND revoked = 0 AND member_id NOT IN (SELECT value FROM json_each(?3)) AND ${GUARD}`)
-      .bind(show, version, guests),
-    ...CHILDREN.map((t) => db.prepare(`DELETE FROM ${t} WHERE show_id = ?1 AND ${GUARD}`).bind(show, version)),
-    ...inserts(db, show, version, m, GUARD),
+      .prepare(`UPDATE guest_links SET revoked = 1 WHERE show_id = ?1 AND revoked = 0 AND member_id NOT IN (SELECT value FROM json_each(?4)) AND ${GUARD}`)
+      .bind(show, version, r.org, guests),
+    ...CHILDREN.map((t) => db.prepare(`DELETE FROM ${t} WHERE show_id = ?1 AND ${GUARD}`).bind(show, version, r.org)),
+    ...inserts(db, show, version, r.org, m),
     db
       .prepare(
-        `UPDATE shows SET name = ?3, slug = ?4, archived = ?5, region = ?6, starts_at = ?7, ends_at = ?8, guest_slots = ?9, ifb_duck_db = ?10,
+        `UPDATE shows SET name = ?4, slug = ?5, archived = ?6, region = ?7, starts_at = ?8, ends_at = ?9, guest_slots = ?10, ifb_duck_db = ?11,
                 version = version + 1
-         WHERE id = ?1 AND version = ?2 AND org = ?11`,
+         WHERE id = ?1 AND version = ?2 AND org = ?3`,
       )
-      .bind(show, version, r.name, r.slug, i(r.archived), r.region, r.starts_at, r.ends_at, r.guest_slots, r.ifb_duck_db, r.org),
+      .bind(show, version, r.org, r.name, r.slug, i(r.archived), r.region, r.starts_at, r.ends_at, r.guest_slots, r.ifb_duck_db),
   ];
   const results = await db.batch(stmts);
   return results[results.length - 1]!.meta.changes === 1;
 }
 
-/** INSERT ... SELECT FROM json_each(?3) WHERE <guard> for every child table (parents first). */
-function inserts(db: D1Database, show: string, version: number, m: Model, guard: string): D1PreparedStatement[] {
+/** INSERT ... SELECT FROM json_each(?4) WHERE GUARD for every child table (parents first). */
+function inserts(db: D1Database, show: string, version: number, org: string, m: Model): D1PreparedStatement[] {
   const rows = {
     channels: m.channels.map((c) => [c.id, c.name, c.color]),
     roles: m.roles.map((r) => [r.id, i(r.controller), i(r.all_talk), i(r.feeds === "all"), i(r.ifbs === "all")]),
@@ -245,8 +249,8 @@ function inserts(db: D1Database, show: string, version: number, m: Model, guard:
       const c = cols[t];
       const values = c.map((_, k) => `json_extract(value, '$[${k}]')`).join(", ");
       return db
-        .prepare(`INSERT INTO ${t} (show_id, ${c.join(", ")}) SELECT ?1, ${values} FROM json_each(?3) WHERE ${guard}`)
-        .bind(show, version, JSON.stringify(rows[t]));
+        .prepare(`INSERT INTO ${t} (show_id, ${c.join(", ")}) SELECT ?1, ${values} FROM json_each(?4) WHERE ${GUARD}`)
+        .bind(show, version, org, JSON.stringify(rows[t]));
     });
 }
 
