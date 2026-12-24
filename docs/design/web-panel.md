@@ -134,7 +134,10 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 | Listen only (no mic or permission denied) | Mic chip in the alert colour; alert bar; talk keys dashed and disabled with a crossed mic | "Listen only", "Mic blocked" / "No mic", "Allow mic" |
 | Connection lost | Alert bar; panel desaturated; link chip "Offline"; every key released | "Reconnecting · attempt N", "Retry now" |
 | Media never connected (node's 20 s limit) | Alert bar, no automatic retry | "Audio did not connect", "Retry" |
-| Reconnect refused | Alert bar | "Link used up", "Link not valid", "Not on this show", "Retry" |
+| Reconnect refused | Alert bar | "Link used up", "Link not valid", "Retry"; "Not on this show" (no action: Leave) |
+| Signed out (signed-in reconnect after sign-out) | Alert bar, no automatic retry | "Signed out", "Sign in" |
+| Sign-in card / failed | Card with two equal buttons (see "Signed-in joins") | "Sign in" / "Sign-in failed", "Google", "Microsoft" |
+| Your shows | Top bar with name and Sign out; one row per show (see "Signed-in joins") | "Your shows", "Live", next time, "Join", "No shows", "Sign out", "Sign-out failed" |
 
 Errors are distinct: a node's "media did not connect" (UDP blocked) is not a lost connection, and
 neither is a refused link.
@@ -357,3 +360,62 @@ Judged against RTS / Clear-Com / Riedel keypanel function, not look:
   All-talk and IFB cannot latch by accident.
 - Call signal: a keypanel's call light holds until answered; here the strip holds until clicked or
   talked on, after a 3 s flash and one tone.
+
+## Signed-in joins (signed-in joins plan Task 6)
+
+Crew sign in with their CoreVideo account (Google or Microsoft, through Manage) at `/` and land on
+their shows. Guests keep `/j#<code>`; the guest join card gains a quiet "Sign in" action under Join.
+
+- **Sign-in card** (`/`, signed out): the join card's frame (brand row, title "Sign in") and two
+  equal buttons, "Google" and "Microsoft" (links to `/auth/signin?provider=…`, straight to that
+  provider). **Failed sign-in** (`/signin/failed`): the same card titled "Sign-in failed" in the
+  alert colour; the two buttons are the retry. No other copy.
+- **Your shows** (`/`, signed in): the top bar holds the brand mark, the person's name and "Sign out"
+  (text kept on phones too: on a shared machine it must be findable). Under the title "Your shows",
+  one row per show in the Worker's order: live first, then scheduled by start, then the rest.
+  - Live: a 2 px inverse-ink border, an inverse "Live" tag with a small health dot (live is the
+    inverse ink, as the live bar: never red, which is tally program and alerts) and the large Join
+    (68 px, 60 px on a phone, inverse fill) on the right. A crew member at call time sees tonight's
+    show as the first, boldest row and joins in one tap.
+  - Scheduled and open (from 2 h before the start): its next time ("Wed 24 Dec, 10:30") and an
+    outlined Join (48 px).
+  - Not open: its next time, or nothing when unscheduled; the name in the second ink; no Join.
+  - The org name sits on each row only when the person is in more than one org.
+  - Empty: "No shows". A failed sign-out stays on the page with "Sign-out failed" (the page never
+    looks signed out while the session lives).
+  - Every Join is named for screen readers ("Join Harbour Lights Live"); while one is in flight it
+    reads "Joining" and the others are disabled. The page asks the Worker again every 10 s while it is
+    visible (30 s hidden) and at once when the tab becomes visible or focused, so a show that opens or
+    goes live gets its Join without a reload. Only the latest answer counts, and none once a Join
+    started: a late answer never replaces the panel.
+  - Three live shows, their Joins and Sign out fit a 360 × 740 phone without scrolling (a11y spec).
+- **Signed-in panel**: the same panel; the top bar shows the person's name, on phones too
+  (truncated). Leave returns to Your shows (still signed in). Sign-out (here or in another tab) never touches a connected panel; a
+  reconnect is a new join, and once signed out it stops with the alert bar "Signed out" and a
+  "Sign in" action instead of Retry. "Not on this show" stops it with no action (retrying cannot
+  succeed; Leave is in the top bar).
+- Joining from Your shows: "Starting" as for guests; "Signed out" (Sign in) and "Not on this show"
+  (Back) as state cards; "Server error" / "No connection" / "Server unavailable" as a status line on
+  Your shows; "Not started" and "Show full" as state cards with "Try again".
+- The mic is asked for once Your shows is up (not on the sign-in card), so Join goes straight to a
+  panel that can talk.
+
+### Comms-domain check (Task 6 step 7)
+
+Judged as a comms engineer at call time, a crew member on a phone:
+
+- Tonight's show in one tap: sign-in lands on Your shows with the live show first, the boldest row
+  and the largest key on screen; Join goes straight to the panel (the mic was asked for on Your
+  shows), so the next press is a talk key. Up to three live shows and Sign out fit a 360 px phone
+  without scrolling.
+- Live from later at a glance: live rows carry a 2 px inverse border, the inverse "Live" tag and the
+  filled Join; an open scheduled show has an outlined Join and its time; a later show has its time,
+  a second-ink name and no Join. Colour never carries it alone (tag, border, key size, label).
+- Another org's show: never listed unless the person is crew there; when the person is in more than
+  one org every row names its org, so two orgs' same-named shows are told apart.
+- Shared venue machine: Sign out stays labelled on phones; a failed sign-out says so and the page does
+  not pretend to be signed out; the next person signs in and sees only their own shows.
+- Never on air: signing out (here or in another tab) leaves a connected panel talking; only its next
+  reconnect stops, with "Signed out" and Sign in on the alert bar.
+- Recorded, not fixed: times follow the browser's locale (12 h in en-US); Your shows refreshes every
+  10 s while visible, so a show that opens may take up to 10 s to show its Join.

@@ -115,6 +115,9 @@ export function JoinCard(p: JoinProps) {
         <button className="btn primary big" type="submit" disabled={p.busy !== null}>
           {p.busy ?? "Join"}
         </button>
+        <a className="btn signin-link" href="/">
+          Sign in
+        </a>
       </form>
     </main>
   );

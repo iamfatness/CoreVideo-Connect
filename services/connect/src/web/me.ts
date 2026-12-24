@@ -16,6 +16,7 @@ import { CONNECT_PRODUCT } from "../join";
 import { TokenError, verifyAccessToken, type AccessClaims } from "../platform-verify";
 import type { SsoOrgToken } from "../ssoApi";
 import { errorLabel } from "./errors";
+import { platformIssuer } from "./platform";
 import { orgTokens } from "./seal";
 import { clearCookie, endWebSession, loadWebSession, saveOrgs, type WebSession } from "./session";
 
@@ -141,7 +142,7 @@ export async function verifiedClaims(c: Ctx, tokens: SsoOrgToken[], person: stri
   for (const t of tokens) {
     let claims: AccessClaims;
     try {
-      claims = await verifyAccessToken(t.token, { jwks, issuer: c.env.PLATFORM_ISSUER, nowS: now });
+      claims = await verifyAccessToken(t.token, { jwks, issuer: platformIssuer(c.env), nowS: now });
     } catch (e) {
       log("platform token dropped", { org: t.org_id, reason: e instanceof TokenError ? e.reason : "error" });
       continue;

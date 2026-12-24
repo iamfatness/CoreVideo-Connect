@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { stoppedAction, type StoppedLink } from "../ui/stopped";
 import type { ConnectSession } from "../net/session";
 import { EarRouter, type Ear } from "../net/ear";
 import { meter } from "../net/media";
@@ -21,9 +22,11 @@ export type LinkView =
   | { kind: "up" }
   | { kind: "reconnecting"; attempt: number }
   | { kind: "media" }
-  | { kind: "stopped"; status: string; reload?: boolean };
+  | StoppedLink;
 
 type Props = {
+  /** Signed in: the person's name stays in the top bar on phones too. */
+  signedIn?: boolean;
   store: PanelStore;
   session: ConnectSession | null;
   myName: string;
@@ -72,7 +75,7 @@ const KILL_SHOWN_MS = 3_000;
 const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.matches("input:not([type=range]):not([type=button]):not([type=radio]), select, textarea"));
 
-export function Panel({ store, session, myName, mic, link, sinkId, ear, onEar, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish, feedStream, feedStatus }: Props) {
+export function Panel({ signedIn = false, store, session, myName, mic, link, sinkId, ear, onEar, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish, feedStream, feedStatus }: Props) {
   const phone = usePhone();
   const s = useSyncExternalStore(store.subscribe, store.get);
   const appRef = useRef<HTMLDivElement>(null);
@@ -406,7 +409,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, ear, onEar, o
             <Mark />
             <h1 className="show">{s.showName}</h1>
           </div>
-          <span className="me">
+          <span className={signedIn ? "me me-signed" : "me"} data-testid="me">
             <b>{myName}</b>
             {s.role && ` · ${s.role}`}
           </span>
@@ -504,9 +507,16 @@ export function Panel({ store, session, myName, mic, link, sinkId, ear, onEar, o
           <div className="alertbar bad" role="alert">
             <LinkOff />
             <span>{link.status}</span>
-            <button className="btn" type="button" onClick={onRetry}>
-              Retry
-            </button>
+            {stoppedAction(link) === "signin" && (
+              <a className="btn" href="/">
+                Sign in
+              </a>
+            )}
+            {stoppedAction(link) === "retry" && (
+              <button className="btn" type="button" onClick={onRetry}>
+                Retry
+              </button>
+            )}
           </div>
         )}
         {!micStream && (

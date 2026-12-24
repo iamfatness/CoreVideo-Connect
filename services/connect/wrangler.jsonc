@@ -58,7 +58,11 @@
     // Local dev and Playwright only: the dev harness's fake tally, used instead of the TALLY binding
     // (which stays unresolved under `wrangler dev`). Honoured only with ALLOW_TEST_KEY = "1"; always
     // empty here.
-    "TALLY_DEV_URL": ""
+    "TALLY_DEV_URL": "",
+    // Local dev and Playwright only: the dev harness's fake Manage SSO (tests/dev-harness, a loopback
+    // origin), used instead of the PLATFORM_SSO binding, Manage's authorize page and its JWKS.
+    // Honoured only with ALLOW_TEST_KEY = "1"; always empty here (test/harness.test.ts).
+    "PLATFORM_DEV_URL": ""
   },
 
   // The CVP tally service's internal, binding-only stream of a show's program/preview PINs

@@ -252,3 +252,99 @@ test("axe: listen-only panel", async ({ browser }) => {
   await evidence(d, "panel-listen-only-desktop-dark");
   await d.context().close();
 });
+
+// ---- Signed-in joins (plan Task 6): the sign-in card, the failed sign-in, Your shows (with and
+// without a live show, empty) and "Signed out", desktop and 360 px phone, light and dark. ----
+
+const DESKTOP = { width: 1440, height: 900 };
+const PHONE360 = { width: 360, height: 740 };
+type MeShowJson = { id: string; name: string; org_name: string; state: "live" | "scheduled" | "idle"; starts_at: number | null; joinable: boolean };
+
+/** Your shows with a scripted /api/me answer (Worker states the seed does not hold, e.g. three live shows). */
+async function scriptedShows(page: Page, shows: MeShowJson[], multi_org = false): Promise<void> {
+  await page.route("**/api/me", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ person: { name: "Jo Park" }, multi_org, shows }) }));
+  await page.goto(`${seed().origin}/`);
+  await expect(page.getByRole("heading", { name: "Your shows" })).toBeVisible();
+}
+
+const nowS = () => Math.floor(Date.now() / 1000);
+const row = (id: string, name: string, state: MeShowJson["state"], starts_at: number | null, joinable: boolean, org_name = "Harbour Lights"): MeShowJson => ({ id, name, org_name, state, starts_at, joinable });
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`axe: sign in, failed, Your shows, Signed out (${scheme})`, async ({ browser }) => {
+    const s = seed();
+    for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE360]] as const) {
+      const ctx = await browser.newContext({ colorScheme: scheme, viewport });
+      const page = await ctx.newPage();
+      // Signed out: the sign-in card. Failed: the same card, its two buttons the retry.
+      await page.goto(`${s.origin}/`);
+      await expect(page.getByRole("link", { name: "Google" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Microsoft" })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+      await evidence(page, `signin-${label}-${scheme}`);
+      await page.goto(`${s.origin}/signin/failed`);
+      await expect(page.getByRole("heading", { name: "Sign-in failed" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Google" })).toBeVisible();
+      await evidence(page, `signin-failed-${label}-${scheme}`);
+
+      // Your shows: live, opening soon, later, unscheduled (two orgs).
+      const t = nowS();
+      const many = [
+        row("s_aaaaaaaaaaaaaaaa", "Harbour Lights Live", "live", t - 600, true),
+        row("s_bbbbbbbbbbbbbbbb", "Riverside Arts Night", "live", t - 300, true, "Riverside Arts"),
+        row("s_cccccccccccccccc", "Studio B Late Edition", "live", t - 60, true),
+        row("s_dddddddddddddddd", "Morning Briefing", "scheduled", t + 3600, true),
+        row("s_eeeeeeeeeeeeeeee", "Saturday Matinee", "scheduled", t + 3 * 86400, false),
+        row("s_ffffffffffffffff", "Rehearsal Room", "idle", null, false),
+      ];
+      await scriptedShows(page, [many[0]!, many[1]!, ...many.slice(3)], true);
+      await evidence(page, `shows-live-${label}-${scheme}`);
+      // Up to three live shows: every live Join and Sign out are on screen without scrolling.
+      await scriptedShows(page, many, true);
+      for (const n of ["Harbour Lights Live", "Riverside Arts Night", "Studio B Late Edition"]) {
+        await expect(page.getByRole("button", { name: `Join ${n}` })).toBeInViewport({ ratio: 1 });
+      }
+      await expect(page.getByRole("button", { name: "Sign out" })).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+      await evidence(page, `shows-three-live-${label}-${scheme}`);
+      // Nothing live (one org): no large Join, no org names.
+      await scriptedShows(page, many.slice(3));
+      await expect(page.locator('[data-join="large"]')).toHaveCount(0);
+      await evidence(page, `shows-none-live-${label}-${scheme}`);
+      await scriptedShows(page, []);
+      await expect(page.getByText("No shows")).toBeVisible();
+      await evidence(page, `shows-empty-${label}-${scheme}`);
+      await ctx.close();
+    }
+
+    // The signed-in panel (the real fake-Manage sign-in), then "Signed out" after a reconnect.
+    const r = await fetch(`${s.harness}/platform/as`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ person_id: s.persons.crew1.id }) });
+    expect(r.ok).toBe(true);
+    const ctx = await browser.newContext({ colorScheme: scheme, viewport: DESKTOP });
+    await ctx.addInitScript(() => {
+      (window as unknown as { __connectTestMic: string }).__connectTestMic = "chirp";
+    });
+    const page = await ctx.newPage();
+    await page.goto(`${s.origin}/`);
+    await page.getByRole("link", { name: "Google" }).click();
+    await expect(page.getByRole("heading", { name: "Your shows" })).toBeVisible();
+    await evidence(page, `shows-real-desktop-${scheme}`);
+    await page.getByRole("button", { name: `Join ${s.showName}` }).click();
+    await expect(page.locator("main.grid")).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__connectTest?.joined() ?? false)).toBe(true);
+    await evidence(page, `panel-signed-in-desktop-${scheme}`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await evidence(page, `panel-signed-in-phone-${scheme}`);
+    await page.setViewportSize(DESKTOP);
+    const other = await ctx.newPage();
+    await other.goto(`${s.origin}/`);
+    await other.getByRole("button", { name: "Sign out" }).click();
+    await expect(other.getByRole("link", { name: "Google" })).toBeVisible();
+    await page.evaluate(() => window.__connectTest!.drop());
+    await expect(page.getByRole("alert").filter({ hasText: "Signed out" })).toBeVisible({ timeout: 30_000 });
+    await evidence(page, `panel-signed-out-desktop-${scheme}`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await evidence(page, `panel-signed-out-phone-${scheme}`);
+    await ctx.close();
+  });
+}

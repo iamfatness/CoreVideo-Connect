@@ -48,7 +48,11 @@ export type JoinFailureReason =
   | "link_used_up"
   | "name_refused"
   | "server_error"
-  | "network";
+  | "network"
+  /** Signed-in join: the session is gone (401). */
+  | "signed_out"
+  /** Signed-in join: not (or no longer) on the show's crew (403). */
+  | "not_on_show";
 
 export class JoinFailure extends Error {
   constructor(readonly reason: JoinFailureReason) {
@@ -176,6 +180,62 @@ export async function placeGuest(code: string, name: string, d: PlaceDeps, opts:
         throw new JoinFailure("link_used_up");
       case 400:
         throw new JoinFailure(b.error === "name" ? "name_refused" : "link_invalid");
+      default:
+        throw new JoinFailure("server_error");
+    }
+    await d.sleep(waitMs);
+  }
+}
+
+/**
+ * Signed-in placement (services/connect src/join.ts, session path): POST /api/join {show} with the
+ * session cookie, no Authorization header. 202 / 503 at capacity / 429 as placeGuest; 401
+ * signed_out; 403 not_on_show; 409 not_open (outside the join window) as not started; any other 503
+ * (platform_unavailable) a server error the person can retry. Every reconnect calls this again: a
+ * reconnect is a new join.
+ */
+export async function placeSignedIn(show: string, d: PlaceDeps): Promise<Placement> {
+  const start = d.now();
+  let startingSince: number | null = null;
+  d.onStatus({ kind: "requesting" });
+  for (;;) {
+    let res: Response;
+    try {
+      res = await d.fetch("/api/join", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ show }),
+      });
+    } catch {
+      throw new JoinFailure("network");
+    }
+    const body: unknown = await res.json().catch(() => null);
+    const b = (body ?? {}) as Record<string, unknown>;
+    let waitMs: number;
+    switch (res.status) {
+      case 200:
+        if (typeof b.node !== "string" || typeof b.token !== "string") throw new JoinFailure("server_error");
+        return { node: b.node, token: b.token, ice: parseIce(b.ice) };
+      case 202:
+        startingSince ??= d.now();
+        d.onStatus({ kind: "starting", since: startingSince });
+        waitMs = positive(b.retry_after_s, 15) * 1000;
+        if (d.now() + waitMs - start > GIVE_UP_MS) throw new JoinFailure("not_started");
+        break;
+      case 503:
+        throw new JoinFailure(b.status === "at_capacity" ? "at_capacity" : "server_error");
+      case 429:
+        waitMs = positive(Number(res.headers.get("retry-after")), DEFAULT_RETRY_AFTER_S) * 1000;
+        if (d.now() + waitMs - start > GIVE_UP_MS) throw new JoinFailure("server_error");
+        d.onStatus({ kind: "rate_limited", until: d.now() + waitMs });
+        break;
+      case 401:
+        throw new JoinFailure("signed_out");
+      case 403:
+        throw new JoinFailure("not_on_show");
+      case 409:
+        throw new JoinFailure("not_started");
       default:
         throw new JoinFailure("server_error");
     }

@@ -39,7 +39,7 @@ import type { Jwks } from "./platform-verify";
 import { loadSigningKey, SigningKeyError, type SigningKey } from "./sign";
 import { AUTH_HEADERS, callback, signIn, signOut } from "./web/auth";
 import { me } from "./web/me";
-import { platformFromEnv, type PlatformSso } from "./web/platform";
+import { PlatformConfigError, platformDevOrigin, platformFromEnv, platformJwksSource, type PlatformSso } from "./web/platform";
 import { sweepWebAuth } from "./web/session";
 
 export type Deps = {
@@ -101,10 +101,12 @@ async function signingKey(env: Env): Promise<SigningKey> {
 }
 
 export function defaultDeps(env: Env, ctx?: ExecutionContext): Deps {
-  let cache = platformCaches.get(env.PLATFORM_JWKS_URL);
+  // Manage's JWKS; in dev mode (PLATFORM_DEV_URL with ALLOW_TEST_KEY = "1") the harness's fake.
+  const jwks = platformJwksSource(env);
+  let cache = platformCaches.get(jwks.url);
   if (!cache) {
-    cache = new PlatformJwksCache(env.PLATFORM_JWKS_URL);
-    platformCaches.set(env.PLATFORM_JWKS_URL, cache);
+    cache = new PlatformJwksCache(jwks.url, { loopbackHttp: jwks.loopbackHttp });
+    platformCaches.set(jwks.url, cache);
   }
   const c = cache;
   const now = () => Math.floor(Date.now() / 1000);
@@ -148,6 +150,8 @@ async function route(req: Request, c: Ctx): Promise<Response> {
     if (m !== "POST") return methodNotAllowed("POST");
     return (await rateLimited(req, c, "guest")) ?? guestJoin(req, c);
   }
+  // Every route that uses the platform refuses a PLATFORM_DEV_URL it may not honour (500).
+  if (path === "/api/join" || path === "/api/me" || path.startsWith("/auth/")) platformDevOrigin(c.env);
   if (path === "/api/join") {
     if (m !== "POST") return methodNotAllowed("POST");
     return (await rateLimited(req, c, "join")) ?? signedInJoin(req, c);
@@ -204,7 +208,7 @@ async function routeOrFail(req: Request, c: Ctx): Promise<Response> {
     return await route(req, c);
   } catch (e) {
     if (e instanceof HttpError) return fail(e.status, e.code);
-    if (e instanceof PlacerConfigError || e instanceof NodeKeyError || e instanceof LimiterConfigError || e instanceof TallyConfigError) {
+    if (e instanceof PlacerConfigError || e instanceof NodeKeyError || e instanceof LimiterConfigError || e instanceof TallyConfigError || e instanceof PlatformConfigError) {
       console.error(JSON.stringify({ msg: "misconfigured", error: e.message }));
       return fail(500, "misconfigured");
     }

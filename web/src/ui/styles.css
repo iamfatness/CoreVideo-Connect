@@ -376,3 +376,54 @@ fieldset.field { display: block; margin: 0; padding: 0; border: 0; min-width: 0;
   .call .calltalk { width: auto; min-width: 120px; min-height: 48px; font-size: 18px; }
   .call .calltalk small, .call .calltalk kbd { display: none; }
 }
+
+/* Signed-in joins: the sign-in card and Your shows (docs/design/web-panel.md "Signed-in joins").
+   Live is the inverse ink, as the live bar: a live show reads at a glance from across the room. */
+.card h1.failed { color: var(--bad); }
+.providers { display: grid; gap: 12px; }
+a.btn { text-decoration: none; color: var(--ink); }
+.btn.provider { background: var(--raise); }
+.btn.provider:hover { border-color: var(--ink-2); }
+.btn:disabled { cursor: progress; opacity: .6; }
+.signout { white-space: nowrap; }
+.signout:hover { border-color: var(--ink-2); color: var(--ink); }
+.person-name { color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.shows { width: min(880px, 100%); margin: 0 auto; padding: 24px 20px 64px; display: grid; gap: 16px; }
+.shows h1 { margin: 0; font: 700 34px/1 "Barlow Semi Condensed", sans-serif; }
+.noshows { margin: 24px 0 0; font: 700 40px/1 "Barlow Semi Condensed", sans-serif; color: var(--ink-3); }
+.showlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.showrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 14px 16px 14px 20px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); min-height: 72px; }
+.showrow[data-state="live"] { border: 2px solid var(--inverse); padding: 13px 15px 13px 19px; min-height: 96px; }
+.showid { display: grid; gap: 6px; min-width: 0; }
+.showmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 22px; color: var(--ink-2); font-weight: 600; }
+.showmeta:empty { display: none; }
+.showmeta time { font-variant-numeric: tabular-nums; }
+.showmeta .org { color: var(--ink-2); font-weight: 500; }
+.livetag { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 9px; border-radius: 6px; background: var(--inverse); color: var(--on-inverse); font: 700 14px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .1em; text-transform: uppercase; }
+.livetag::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.showrow h2 { margin: 0; font: 700 24px/1.1 "Barlow Semi Condensed", sans-serif; overflow-wrap: anywhere; }
+.showrow[data-state="live"] h2 { font-size: 30px; }
+.showrow[data-joinable="no"] h2 { color: var(--ink-2); }
+.btn.join { height: 48px; min-width: 112px; font: 700 18px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; border-width: 2px; border-color: var(--ink-3); }
+.btn.join:hover:not(:disabled) { border-color: var(--ink); }
+.btn.join.large { height: 68px; min-width: 168px; font-size: 24px; border-radius: 12px; border-color: var(--inverse); }
+@container app (max-width: 720px) {
+  .shows { padding: 16px 14px 48px; gap: 12px; }
+  .shows h1 { font-size: 28px; }
+  .top .person-name { flex: 1 1 0; text-align: right; }
+  .showsapp .top { flex-wrap: nowrap; }
+  .showsapp .top .brand span { display: none; }
+  .showsapp .leave span { display: inline; }
+  .showrow { gap: 12px; padding: 12px 12px 12px 14px; }
+  .showrow[data-state="live"] { padding: 11px 11px 11px 13px; min-height: 0; }
+  .showrow h2 { font-size: 21px; }
+  .showrow[data-state="live"] h2 { font-size: 24px; }
+  .btn.join { min-width: 88px; }
+  .btn.join.large { height: 60px; min-width: 104px; font-size: 21px; }
+}
+.btn.signin-link { justify-self: center; border-color: transparent; background: transparent; color: var(--ink-2); }
+.btn.signin-link:hover { color: var(--ink); border-color: var(--line); }
+/* Signed in, the person's name stays in the panel's top bar on phones (truncated). */
+@container app (max-width: 720px) {
+  .top .me.me-signed { display: block; flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

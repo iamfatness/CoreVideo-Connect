@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { connectGuest, GIVE_UP_MS, JoinFailure, memoryRejoinStore, parseIce, placeGuest, type JoinStatus, type PlaceDeps } from "./join";
+import { connectGuest, GIVE_UP_MS, JoinFailure, memoryRejoinStore, parseIce, placeGuest, placeSignedIn, type JoinStatus, type PlaceDeps } from "./join";
 import { peerConfig, SessionError } from "./session";
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
 function fakeWorker(replies: Reply[]) {
   const calls: { url: string; body: unknown }[] = [];
+  const inits: RequestInit[] = [];
   let t = 0;
   const statuses: JoinStatus[] = [];
   const deps: PlaceDeps = {
     fetch: async (url, init) => {
       calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      inits.push(init);
       const r = replies.shift();
       if (!r) throw new Error("no more replies");
       return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status, headers: r.headers });
@@ -22,7 +24,7 @@ function fakeWorker(replies: Reply[]) {
     onStatus: (s) => statuses.push(s),
     rejoin: memoryRejoinStore(),
   };
-  return { deps, calls, statuses, clock: () => t };
+  return { deps, calls, inits, statuses, clock: () => t };
 }
 
 describe("placeGuest", () => {
@@ -241,5 +243,60 @@ describe("ice servers", () => {
         { urls: ["turn:ok.test", 7] },
       ]),
     ).toEqual([TURN, { urls: ["turn:one.test:3478"] }, { urls: ["turn:ok.test"] }]);
+  });
+});
+
+describe("placeSignedIn", () => {
+  const OK = { status: 200, body: { node: "wss://n-1.example", token: "tok", ice: [{ urls: "turn:t.example:3478", username: "u", credential: "c" }] } };
+
+  it("place_signed_in_200_202_503_429", async () => {
+    // 200: the show in the body, the session cookie (same-origin credentials), nothing else.
+    let w = fakeWorker([OK]);
+    await expect(placeSignedIn("s_show", w.deps)).resolves.toEqual({ node: "wss://n-1.example", token: "tok", ice: [{ urls: ["turn:t.example:3478"], username: "u", credential: "c" }] });
+    expect(w.calls).toEqual([{ url: "/api/join", body: { show: "s_show" } }]);
+    expect(w.inits[0]).toMatchObject({ method: "POST", credentials: "same-origin" });
+    expect(new Headers(w.inits[0]!.headers).get("authorization")).toBeNull();
+    // 202: "Starting", retried after retry_after_s, gives up after 3 minutes.
+    w = fakeWorker([{ status: 202, body: { status: "starting", retry_after_s: 15 } }, OK]);
+    await placeSignedIn("s_show", w.deps);
+    expect(w.clock()).toBe(15_000);
+    expect(w.statuses.filter((s) => s.kind === "starting")).toEqual([{ kind: "starting", since: 0 }]);
+    w = fakeWorker(Array.from({ length: 40 }, () => ({ status: 202, body: { status: "starting", retry_after_s: 15 } })));
+    expect(((await placeSignedIn("s_show", w.deps).catch((e: unknown) => e)) as JoinFailure).reason).toBe("not_started");
+    expect(w.calls.length).toBe(13);
+    // 503 at capacity: no retry loop.
+    w = fakeWorker([{ status: 503, body: { status: "at_capacity" } }]);
+    expect(((await placeSignedIn("s_show", w.deps).catch((e: unknown) => e)) as JoinFailure).reason).toBe("at_capacity");
+    expect(w.calls.length).toBe(1);
+    // 503 platform_unavailable: a server error the person can retry.
+    w = fakeWorker([{ status: 503, body: { error: "platform_unavailable" } }]);
+    expect(((await placeSignedIn("s_show", w.deps).catch((e: unknown) => e)) as JoinFailure).reason).toBe("server_error");
+    expect(w.calls.length).toBe(1);
+    // 429 honours retry-after.
+    w = fakeWorker([{ status: 429, body: { error: "rate_limited" }, headers: { "retry-after": "60" } }, OK]);
+    await placeSignedIn("s_show", w.deps);
+    expect(w.clock()).toBe(60_000);
+    expect(w.statuses.some((s) => s.kind === "rate_limited")).toBe(true);
+    // 409 not_open: not started (yet).
+    w = fakeWorker([{ status: 409, body: { error: "not_open" } }]);
+    expect(((await placeSignedIn("s_show", w.deps).catch((e: unknown) => e)) as JoinFailure).reason).toBe("not_started");
+    // A network failure.
+    const offline = { ...fakeWorker([]).deps, fetch: async () => Promise.reject(new TypeError("offline")) };
+    expect(((await placeSignedIn("s_show", offline).catch((e: unknown) => e)) as JoinFailure).reason).toBe("network");
+  });
+
+  it("place_signed_in_401_signed_out", async () => {
+    const w = fakeWorker([{ status: 401, body: { error: "signed_out" } }]);
+    const err = await placeSignedIn("s_show", w.deps).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(JoinFailure);
+    expect((err as JoinFailure).reason).toBe("signed_out");
+    expect(w.calls.length).toBe(1);
+  });
+
+  it("place_signed_in_403_not_on_show", async () => {
+    const w = fakeWorker([{ status: 403, body: { error: "forbidden" } }]);
+    const err = await placeSignedIn("s_show", w.deps).catch((e: unknown) => e);
+    expect((err as JoinFailure).reason).toBe("not_on_show");
+    expect(w.calls.length).toBe(1);
   });
 });

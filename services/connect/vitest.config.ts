@@ -1,6 +1,6 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { buildSync } from "esbuild";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import { parseJsonc } from "./test/jsonc.ts";
 
@@ -28,6 +28,17 @@ const TEST_SECRETS = {
 Object.assign(process.env, TEST_SECRETS);
 
 const migrations = await readD1Migrations("./migrations");
+
+// Every file under src/ (path relative to src -> text), so harness.test.ts can prove nothing the
+// Worker ships imports the dev harness or its fixtures.
+const connectSrc = Object.fromEntries(
+  (readdirSync("./src", { recursive: true, withFileTypes: true }) as import("node:fs").Dirent[])
+    .filter((d) => d.isFile())
+    .map((d) => {
+      const full = `${d.parentPath}/${d.name}`.split(String.fromCharCode(92)).join("/");
+      return [full.slice(full.indexOf("src/") + 4), readFileSync(full, "utf8")];
+    }),
+);
 
 // The dev harness Worker (tests/dev-harness), bundled to one ES module, runs as an auxiliary worker
 // so the fake tally (its Durable Object) is the relay's upstream in tally.test.ts. Its CONNECT
@@ -60,6 +71,7 @@ export default defineConfig({
           TEST_WRANGLER_JSONC: wranglerText,
           TEST_HARNESS_WRANGLER_JSONC: readFileSync("../../tests/dev-harness/wrangler.jsonc", "utf8"),
           TEST_TALLY_FIXTURE: readFileSync(`${fixtures}/tally-watch-all.json`, "utf8"),
+          TEST_CONNECT_SRC: JSON.stringify(connectSrc),
         },
         serviceBindings: { TEST_HARNESS: "corevideo-connect-dev-harness" },
         // The TALLY binding (corevideo-tally, entrypoint TallyInternal) resolves to a stub serving the
@@ -84,7 +96,7 @@ export default defineConfig({
             name: "corevideo-connect-dev-harness",
             modules: [{ type: "ESModule", path: "harness.mjs", contents: harnessBundle }],
             compatibilityDate: wranglerConfig.compatibility_date,
-            durableObjects: { FAKE_TALLY: "FakeTallyShow" },
+            durableObjects: { FAKE_TALLY: "FakeTallyShow", FAKE_PLATFORM: "FakePlatformState" },
           },
         ],
       },

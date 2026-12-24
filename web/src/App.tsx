@@ -1,8 +1,12 @@
 // Guest join (/j#<code>) through the Worker, then the panel. The code is read from the URL fragment
-// only and travels in a POST body, never in a URL.
+// only and travels in a POST body, never in a URL. Signed in (/, signed-in joins plan Task 6): the
+// sign-in card, then Your shows, a Join into the same panel; every reconnect is a signed-in join
+// again (placeSignedIn). /signin/failed is the sign-in card again, its buttons the retry.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { browserPlaceDeps, connectGuest, JoinFailure, placeGuest, type JoinStatus } from "./net/join";
+import { browserPlaceDeps, connectGuest, JoinFailure, placeGuest, placeSignedIn, type JoinStatus } from "./net/join";
 import { readEar, saveEar, type Ear, type EarGains } from "./net/ear";
+import { fetchMe, latestOnly, meRefreshMs, meStage, signOut, type Me, type MeStageLike } from "./net/me";
+import { ShowsPage, SignInCard } from "./pages/Shows";
 import { canPickOutput, getFeedInput, getMic, listDevices, stopStream } from "./net/media";
 import { ConnectSession, SessionError, type SessionEnd } from "./net/session";
 import { JoinCard, StartingCard, StateCard, type MicChoice } from "./pages/Join";
@@ -29,8 +33,16 @@ type FeedCapture = { feed: number; stream: MediaStream; retry: "none" | "availab
 type Stage =
   | { kind: "join"; busy: string | null; status: string | null; nameError: boolean }
   | { kind: "starting"; since: number }
-  | { kind: "final"; title: string; retry: boolean; reload?: boolean }
-  | { kind: "panel" };
+  | { kind: "final"; title: string; retry: boolean; reload?: boolean; then?: "signin" | "shows" }
+  | { kind: "panel" }
+  // Signed in only:
+  | { kind: "loading" }
+  | { kind: "signin" }
+  | { kind: "shows"; joining: string | null; status: string | null };
+
+/** Guest (a link's code) or signed in (the session cookie). */
+type Mode = { kind: "guest"; code: string } | { kind: "signed_in" };
+
 
 const NAME_KEY = "connect.name";
 const readName = () => {
@@ -73,6 +85,10 @@ function failure(e: unknown): Failure {
         return join("Server error");
       case "network":
         return join("No connection");
+      case "signed_out":
+        return { stop: "Signed out" };
+      case "not_on_show":
+        return { stop: "Not on this show" };
     }
   }
   if (e instanceof SessionError) {
@@ -98,9 +114,28 @@ function failure(e: unknown): Failure {
 }
 
 export function App() {
-  const code = linkCode(location.hash);
-  const [stage, setStage] = useState<Stage>({ kind: "join", busy: null, status: null, nameError: false });
+  if (location.pathname === "/signin/failed") return <SignInCard failed />;
+  // Guest links are /j#<code> (any path with a fragment stays a guest link, as before).
+  if (location.pathname.startsWith("/j") || location.hash !== "") {
+    const code = linkCode(location.hash);
+    if (code === null) return <StateCard title="Link not valid" />;
+    if (!code) return <StateCard title="No link" />;
+    return <Connect mode={{ kind: "guest", code }} />;
+  }
+  return <Connect mode={{ kind: "signed_in" }} />;
+}
+
+/** "Server unavailable" keeps the list already shown (Your shows) and has none otherwise. */
+const me0 = (st: Stage, me: Me | null): Me | null => (st.kind === "shows" ? me : null);
+
+function Connect({ mode }: { mode: Mode }) {
+  const [stage, setStage] = useState<Stage>(mode.kind === "guest" ? { kind: "join", busy: null, status: null, nameError: false } : { kind: "loading" });
   const [name, setName] = useState(readName);
+  /** Signed in: the person and their shows (GET /api/me). */
+  const [me, setMe] = useState<Me | null>(null);
+  /** Signed in: the show joined (every reconnect joins it again). */
+  const showRef = useRef<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [mic, setMic] = useState<MicChoice>(null);
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[] | null>(null);
@@ -168,9 +203,67 @@ export function App() {
     }
   }, []);
 
+  // Guests pick their mic on the join card; signed in, the mic is asked for once Your shows is up, so
+  // a Join is one tap to talking.
+  const wantMic = mode.kind === "guest" || me !== null;
   useEffect(() => {
-    void acquireMic();
-  }, [acquireMic]);
+    if (wantMic && micRef.current === null) void acquireMic();
+  }, [acquireMic, wantMic]);
+
+  /** Only the latest /api/me answer counts, and none once a Join started (meReq.cancel()). */
+  const meReq = useRef(latestOnly()).current;
+  const stageRef = useRef(stage);
+  stageRef.current = stage;
+
+  /**
+   * Signed in: asks the Worker for the person and their shows; signed out, the sign-in card. A late
+   * answer (a newer request, or a Join since) is dropped, and an answer never lands on the panel, a
+   * join in flight or "Starting" (meStage).
+   */
+  const loadMe = useCallback(async () => {
+    const t = meReq.begin();
+    const r = await fetchMe((url, init) => fetch(url, init));
+    if (!meReq.current(t)) return;
+    const next = meStage(stageRef.current as MeStageLike, r);
+    if (!next) return;
+    setMe(r === "signed_out" ? null : r === "unavailable" ? me0(stageRef.current, meRef.current) : r);
+    stageRef.current = next as Stage;
+    setStage(next as Stage);
+  }, [meReq]);
+  const meRef = useRef(me);
+  meRef.current = me;
+
+  useEffect(() => {
+    if (mode.kind === "signed_in") void loadMe();
+  }, [mode.kind, loadMe]);
+
+  // While Your shows is on screen (and no Join is in flight) it follows shows opening and going live:
+  // every 10 s while the page is visible (30 s hidden), and at once when it becomes visible or focused.
+  const onShows = stage.kind === "shows" && stage.joining === null;
+  useEffect(() => {
+    if (!onShows) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(tick, meRefreshMs(document.visibilityState));
+    };
+    const tick = () => {
+      void loadMe();
+      schedule();
+    };
+    const wakeUp = () => {
+      if (document.visibilityState === "visible") tick();
+      else schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", wakeUp);
+    window.addEventListener("focus", wakeUp);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wakeUp);
+      window.removeEventListener("focus", wakeUp);
+    };
+  }, [onShows, loadMe]);
 
   const nameRef = useRef(name);
   nameRef.current = name;
@@ -259,7 +352,8 @@ export function App() {
     let first = fresh;
     return connectGuest(
       () => {
-        const p = placeGuest(code ?? "", nameRef.current.trim(), browserPlaceDeps(onStatus), { fresh: first });
+        if (mode.kind === "signed_in") return placeSignedIn(showRef.current ?? "", browserPlaceDeps(onStatus));
+        const p = placeGuest(mode.code, nameRef.current.trim(), browserPlaceDeps(onStatus), { fresh: first });
         first = false;
         return p;
       },
@@ -305,7 +399,7 @@ export function App() {
         if (epoch.current !== mine) return;
         const f = failure(err);
         if ("stop" in f) {
-          setLink({ kind: "stopped", status: f.stop });
+          setLink({ kind: "stopped", status: f.stop, ...(f.stop === "Signed out" ? { signIn: true } : {}) });
           return;
         }
         if (f.stage.kind === "final" && f.stage.reload) {
@@ -321,13 +415,18 @@ export function App() {
 
   const join = async () => {
     const mine = ++epoch.current;
-    saveName(name.trim());
-    setStage({ kind: "join", busy: "Joining", status: null, nameError: false });
+    const signedIn = mode.kind === "signed_in";
+    // A /api/me answer still in flight must not land once the Join has started.
+    meReq.cancel();
+    if (!signedIn) saveName(name.trim());
+    const show = showRef.current;
+    const busy = (b: string): Stage => (signedIn ? { kind: "shows", joining: show, status: null } : { kind: "join", busy: b, status: null, nameError: false });
+    setStage(busy("Joining"));
     try {
       const s = await joinOnce((st) => {
         if (epoch.current !== mine) return;
         if (st.kind === "starting") setStage({ kind: "starting", since: st.since });
-        else if (st.kind === "rate_limited") setStage({ kind: "join", busy: "Busy", status: null, nameError: false });
+        else if (st.kind === "rate_limited") setStage(busy("Busy"));
       }, true);
       if (epoch.current !== mine) {
         s.close();
@@ -337,8 +436,34 @@ export function App() {
     } catch (e) {
       if (epoch.current !== mine) return;
       const f = failure(e);
-      setStage("stop" in f ? { kind: "final", title: f.stop, retry: false } : f.stage);
+      if (!signedIn) {
+        setStage("stop" in f ? { kind: "final", title: f.stop, retry: false } : f.stage);
+        return;
+      }
+      // Signed in: a stop names what happened and leads back (Sign in, or Your shows); a status the
+      // person can retry goes on Your shows.
+      if ("stop" in f) setStage({ kind: "final", title: f.stop, retry: false, then: f.stop === "Signed out" ? "signin" : "shows" });
+      else if (f.stage.kind === "join") setStage({ kind: "shows", joining: null, status: f.stage.status ?? "Server error" });
+      else setStage(f.stage);
     }
+  };
+
+  /** Signed in: Join on a row of Your shows. */
+  const joinShow = (show: string) => {
+    showRef.current = show;
+    void join();
+  };
+
+  const doSignOut = async () => {
+    setSigningOut(true);
+    const ok = await signOut((url, init) => fetch(url, init));
+    setSigningOut(false);
+    if (!ok) {
+      setStage((st) => (st.kind === "shows" ? { ...st, status: "Sign-out failed" } : st));
+      return;
+    }
+    setMe(null);
+    setStage({ kind: "signin" });
   };
 
   const retryNow = () => {
@@ -411,18 +536,22 @@ export function App() {
     sessionRef.current = null;
     storeRef.current = null;
     setLive(null);
+    if (mode.kind === "signed_in") {
+      setStage({ kind: "loading" });
+      stageRef.current = { kind: "loading" };
+      void loadMe();
+      return;
+    }
     setStage({ kind: "join", busy: null, status: null, nameError: false });
   };
-
-  if (code === null) return <StateCard title="Link not valid" />;
-  if (!code) return <StateCard title="No link" />;
 
   if (stage.kind === "panel" && live) {
     return (
       <Panel
         store={live.store}
         session={live.session}
-        myName={name.trim()}
+        myName={mode.kind === "signed_in" ? (me?.person.name ?? "") : name.trim()}
+        signedIn={mode.kind === "signed_in"}
         mic={mic && "stream" in mic ? { stream: mic.stream, label: inputs.find((d) => d.deviceId === mic.deviceId)?.label || "Mic" } : { why: mic && "why" in mic ? mic.why : "absent" }}
         link={link}
         sinkId={sinkId}
@@ -443,8 +572,22 @@ export function App() {
   if (stage.kind === "starting") return <StartingCard since={stage.since} />;
   if (stage.kind === "final") {
     if (stage.reload) return <StateCard title={stage.title} action="Reload" onAction={() => location.reload()} />;
+    if (stage.then === "signin") return <StateCard title={stage.title} action="Sign in" onAction={() => setStage({ kind: "signin" })} />;
+    const back = () => {
+      setStage({ kind: "loading" });
+      stageRef.current = { kind: "loading" };
+      void loadMe();
+    };
+    if (stage.then === "shows" && !stage.retry) return <StateCard title={stage.title} action="Back" onAction={back} />;
+    if (stage.then === "shows") return <StateCard title={stage.title} action="Try again" onAction={back} />;
     return <StateCard title={stage.title} action={stage.retry ? "Try again" : undefined} onAction={() => void join()} />;
   }
+  if (stage.kind === "loading") return <main className="gate" aria-busy="true" />;
+  if (stage.kind === "signin") return <SignInCard />;
+  if (stage.kind === "shows" && me) {
+    return <ShowsPage me={me} joining={stage.joining} status={stage.status} signingOut={signingOut} onJoin={joinShow} onSignOut={() => void doSignOut()} />;
+  }
+  if (mode.kind === "signed_in") return <main className="gate" aria-busy="true" />;
   const j = stage.kind === "join" ? stage : { busy: null, status: null, nameError: false };
   return (
     <JoinCard
