@@ -85,7 +85,11 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   per session that mixes alone; libopus via `opusic-sys`, state copied on stream moves so a
   listener's Opus stream stays continuous, `media/codec.rs`) run on a rayon pool.
   Commands go in on a crossbeam channel; everything a client is told comes back on its own bounded
-  tokio mpsc, in order. Padding-only RTP is dropped before decode. An offer has one audio m-line
+  tokio mpsc, in order. Padding-only RTP is dropped before decode, and the jitter buffer skips the
+  sequence numbers it took (a missing number whose next packet continues the RTP time without a gap
+  held no audio: Chrome probes with padding on the audio SSRCs when transport-cc is negotiated,
+  interleaved with the frames at a talk onset, and concealing those numbers smeared every onset;
+  e2e `padding_probes_never_cost_a_burst`). An offer has one audio m-line
   (voice: mic up, mix down) or two (`media/rtc.rs` `prepare_offer`, by SDP order: voice, then the
   feed uplink, made `sendonly` from the client so it is answered `recvonly`; more than two, no
   `a=mid`, or a feed line offered `recvonly`/`inactive` is refused). The feed m-line
@@ -148,7 +152,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   arrival with a fixed 20 ms playout buffer, seeded uplink packet loss; `sign_test_token` signs join
   tokens with the fixture key. `join_with_feed` also offers the feed m-line (`sendonly`), which
   `start_feed_probe` / `start_feed_tone(hz, dbfs)` / `stop_feed` drive from a second talker thread
-  (Opus mono 64 kbit/s 10 ms FEC, as the panel sends program audio). Latency definition (the spike's): emit = capture time of the onset
+  (Opus mono 64 kbit/s 10 ms FEC, as the panel sends program audio). Uplink RTP is written with
+  str0m's direct API (the client numbers its packets); `set_onset_padding(n)` sends `n` padding-only
+  packets interleaved with each probe burst's first frames, as Chrome does with transport-cc. Latency definition (the spike's): emit = capture time of the onset
   sample, receive = decoded at arrival, playout buffer subtracted
 - `tests/fixtures/` test-only Connect signing key (`connect-test-key.jwk.json`, never trusted in production)
   and signed join-token vectors (`join-tokens.json`) shared by the Rust verifier and the Worker signer tests.
@@ -363,7 +369,7 @@ Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Ac
   mix, 10 ms frames, ~64 kbit/s.
 - Mixer tick 10 ms (480 samples at 48 kHz). Server jitter buffer 0-30 ms extra (floor = play at the
   first tick after arrival); client 20-60 ms. Server SDP answer carries `a=ptime:10`; padding-only RTP
-  packets are dropped before decode. LAN gate 75 ms p95 wired native (spike: docs/spikes/2026-12-latency-budget.md).
+  packets are dropped before decode and their sequence numbers are never concealed as lost frames. LAN gate 75 ms p95 wired native (spike: docs/spikes/2026-12-latency-budget.md).
 - Up to 128 channels and 100 members per show.
 - WebRTC DTLS-SRTP on every media path, WSS on control; **no unencrypted mode exists** (local dev uses
   `ws://localhost` only; the server refuses non-loopback plain WS).

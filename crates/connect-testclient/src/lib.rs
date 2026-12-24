@@ -21,6 +21,9 @@
 //! - Feed uplink ([`TestClient::join_with_feed`]): a second audio m-line, offered `sendonly`, fed
 //!   by its own talker thread (the probe or a tone, Opus mono 64 kbit/s, 10 ms, FEC) on the same
 //!   10 ms grid, as the web panel publishes program audio.
+//! - Uplink packets are written with str0m's direct RTP API: the client numbers its own packets, so
+//!   it can also send padding-only packets that take sequence numbers on the audio SSRC, as Chrome
+//!   does when transport-cc is negotiated ([`TestClient::set_onset_padding`]).
 //!
 //! Join tokens are signed with the committed test key (`tests/fixtures/connect-test-key.jwk.json`):
 //! [`sign_test_token`]. A node trusts that key only in test builds.
@@ -42,8 +45,9 @@ use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
 use str0m::change::SdpAnswer;
 use str0m::format::Codec;
-use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid, Pt};
+use str0m::media::{Direction, MediaKind, Mid, Pt};
 use str0m::net::{Protocol, Receive};
+use str0m::rtp::RtpWrite;
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc as tmpsc;
@@ -223,6 +227,8 @@ struct Shared {
     loss_ppm: AtomicU64,
     sent: AtomicU64,
     dropped: AtomicU64,
+    /// Padding-only packets sent before each of a burst's first frames (0: none).
+    onset_padding: AtomicU64,
 }
 
 /// One encoded uplink frame for the network thread.
@@ -231,6 +237,9 @@ struct OutFrame {
     rtp: u64,
     /// On the feed m-line (else the voice m-line).
     feed: bool,
+    /// Send a padding-only packet (same SSRC, next sequence number, the previous packet's RTP
+    /// time) just before this frame.
+    pad_before: bool,
 }
 
 /// What a talker thread sends.
@@ -390,6 +399,7 @@ impl TestClient {
             loss_ppm: AtomicU64::new(0),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            onset_padding: AtomicU64::new(0),
         });
 
         let (sink, mut source) = stream.split();
@@ -587,10 +597,10 @@ impl TestClient {
         let (source, plan) = match (p, tone) {
             (Some(p), _) => {
                 let blen = burst_len(&p, RATE);
-                let plan: Vec<(Instant, usize)> = (0..)
+                let plan: Vec<(Instant, usize, usize)> = (0..)
                     .map(|k| ProbeStream::onset(&p, k))
                     .take_while(|&s| s + blen <= total)
-                    .map(|s| (at(s), s + blen))
+                    .map(|s| (at(s), s, s + blen))
                     .collect();
                 (Source::Probe(Box::new(ProbeStream::new(p))), plan)
             }
@@ -604,7 +614,7 @@ impl TestClient {
             ),
             (None, None) => unreachable!("a probe or a tone"),
         };
-        let emits = plan.iter().map(|&(e, _)| e).collect();
+        let emits = plan.iter().map(|&(e, _, _)| e).collect();
 
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -615,6 +625,7 @@ impl TestClient {
                 rtp0,
                 total,
                 plan,
+                onset_padding: self.shared.onset_padding.load(Ordering::SeqCst) as usize,
                 stop: stop.clone(),
                 shared: self.shared.clone(),
                 frames: self.frames.clone(),
@@ -654,6 +665,15 @@ impl TestClient {
     pub fn set_send_loss(&self, fraction: f64) {
         let ppm = (fraction.clamp(0.0, 1.0) * 1e6).round() as u64;
         self.shared.loss_ppm.store(ppm, Ordering::SeqCst);
+    }
+
+    /// Sends `n` padding-only RTP packets around each probe burst's onset, on the SSRC the probe
+    /// talks on, interleaved with the burst's first `n` frames: each takes the next sequence
+    /// number and repeats the previous packet's RTP time. This is what Chrome sends when the offer
+    /// negotiates transport-cc (send-side bandwidth probing as the audio bitrate steps up at a
+    /// talk onset; seen in the browser e2e, 2026-12-24). Applies to probes started afterwards.
+    pub fn set_onset_padding(&self, n: usize) {
+        self.shared.onset_padding.store(n as u64, Ordering::SeqCst);
     }
 
     /// (audio packets sent, audio packets dropped by [`TestClient::set_send_loss`]).
@@ -720,8 +740,10 @@ struct TalkJob {
     d0: Instant,
     rtp0: u64,
     total: usize,
-    /// Probe bursts: (onset capture time, sample index just past the burst).
-    plan: Vec<(Instant, usize)>,
+    /// Probe bursts: (onset capture time, onset sample index, sample index just past the burst).
+    plan: Vec<(Instant, usize, usize)>,
+    /// Padding-only packets before each of a burst's first frames.
+    onset_padding: usize,
     stop: Arc<AtomicBool>,
     shared: Arc<Shared>,
     frames: mpsc::Sender<OutFrame>,
@@ -736,6 +758,7 @@ fn talker_loop(job: TalkJob) {
         rtp0,
         total,
         plan,
+        onset_padding,
         stop,
         shared,
         frames,
@@ -772,8 +795,15 @@ fn talker_loop(job: TalkJob) {
             Ok(n) => n,
             Err(_) => continue,
         };
-        let end = (k as usize + 1) * FRAME;
-        while next_burst < plan.len() && plan[next_burst].1 <= end {
+        let start = k as usize * FRAME;
+        let end = start + FRAME;
+        // One of the first `onset_padding` frames from a burst's onset on.
+        let pad_before = onset_padding > 0
+            && plan.iter().any(|&(_, onset, _)| {
+                let first = onset / FRAME * FRAME;
+                start >= first && start < first + onset_padding * FRAME
+            });
+        while next_burst < plan.len() && plan[next_burst].2 <= end {
             emitted.lock().unwrap().push(plan[next_burst].0);
             next_burst += 1;
         }
@@ -782,6 +812,7 @@ fn talker_loop(job: TalkJob) {
                 data: pkt[..n].to_vec(),
                 rtp: rtp0 + k * FRAME as u64,
                 feed,
+                pad_before,
             })
             .is_err()
         {
@@ -805,6 +836,23 @@ fn is_rtp_with(pt: Option<Pt>, d: &[u8]) -> bool {
     d.len() >= 12 && (128..=191).contains(&d[0]) && (d[1] & 0x7f) == *pt
 }
 
+/// One uplink's RTP numbering (the client writes RTP itself).
+struct UpSeq {
+    /// Extended sequence number of the next packet.
+    seq: u64,
+    /// RTP time of the last packet sent.
+    last_time: Option<u32>,
+}
+
+impl UpSeq {
+    fn new(seq: u64) -> Self {
+        UpSeq {
+            seq,
+            last_time: None,
+        }
+    }
+}
+
 fn net_loop(
     mut rtc: Rtc,
     socket: UdpSocket,
@@ -822,27 +870,41 @@ fn net_loop(
     let mut dec = opus::Decoder::new(RATE, opus::Channels::Stereo).expect("Opus decoder");
     let mut pcm = vec![0f32; 5760 * 2];
     let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+    let (mut voice_up, mut feed_up) = (UpSeq::new(1_000), UpSeq::new(30_000));
     'run: while !shared.stop.load(Ordering::SeqCst) {
         // 1. Queued uplink frames.
         while let Ok(f) = frames.try_recv() {
             if !shared.connected.load(Ordering::SeqCst) {
                 continue;
             }
-            let (m, slot) = match (f.feed, feed_mid) {
-                (false, _) => (mid, &mut pt),
-                (true, Some(fm)) => (fm, &mut feed_pt),
+            let (m, slot, up) = match (f.feed, feed_mid) {
+                (false, _) => (mid, &mut pt, &mut voice_up),
+                (true, Some(fm)) => (fm, &mut feed_pt, &mut feed_up),
                 (true, None) => continue,
             };
-            let Some(w) = rtc.writer(m) else { continue };
             if slot.is_none() {
-                *slot = w
-                    .payload_params()
-                    .find(|p| p.spec().codec == Codec::Opus)
-                    .map(|p| p.pt());
+                *slot = rtc.writer(m).and_then(|w| {
+                    w.payload_params()
+                        .find(|p| p.spec().codec == Codec::Opus)
+                        .map(|p| p.pt())
+                });
             }
             let Some(p) = *slot else { continue };
-            let t = MediaTime::new(f.rtp, Frequency::FORTY_EIGHT_KHZ);
-            let _ = w.write(p, Instant::now(), t, f.data);
+            let mut api = rtc.direct_api();
+            let Some(stream) = api.stream_tx_by_mid(m, None) else {
+                continue;
+            };
+            let now = Instant::now();
+            let time = f.rtp as u32;
+            if f.pad_before {
+                // Padding only: the next sequence number, the previous packet's RTP time.
+                let prev = up.last_time.unwrap_or(time.wrapping_sub(FRAME as u32));
+                stream.write_rtp(RtpWrite::new(p, up.seq.into(), prev, now, Vec::new()));
+                up.seq += 1;
+            }
+            stream.write_rtp(RtpWrite::new(p, up.seq.into(), time, now, f.data));
+            up.seq += 1;
+            up.last_time = Some(time);
         }
         // 2. Output.
         let timeout = loop {

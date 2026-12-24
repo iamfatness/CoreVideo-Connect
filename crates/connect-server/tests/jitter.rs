@@ -4,12 +4,18 @@
 
 use std::sync::Arc;
 
-use connect_server::media::jitter::{DRAIN_TICKS, JitterBuffer, MAX_EXTRA, Play};
+use connect_server::media::jitter::{DRAIN_TICKS, FRAME, JitterBuffer, MAX_EXTRA, Play};
 
 /// A payload that names its sequence number.
 fn p(seq: u16) -> Arc<[u8]> {
     let [a, b] = seq.to_be_bytes();
     Arc::from(vec![0xfc, a, b])
+}
+
+/// RTP time of the packet with this sequence number in a stream without padding: one 10 ms frame
+/// (480 samples) per number, continuous across the 16-bit wrap.
+fn t(seq: u16) -> u32 {
+    (i32::from(seq as i16) * FRAME as i32) as u32
 }
 
 fn seq_of(payload: &[u8]) -> u16 {
@@ -28,7 +34,7 @@ fn packet(play: &Play) -> Option<u16> {
 fn in_order_stream_plays_every_frame() {
     let mut j = JitterBuffer::new();
     for i in 0..300u16 {
-        assert!(j.push(i, p(i)));
+        assert!(j.push(i, t(i), p(i)));
         assert_eq!(packet(&j.tick()), Some(i), "tick {i}");
     }
     assert_eq!(j.underruns(), 0);
@@ -38,13 +44,13 @@ fn in_order_stream_plays_every_frame() {
 #[test]
 fn reordered_pair_plays_in_order() {
     let mut j = JitterBuffer::new();
-    j.push(0, p(0));
+    j.push(0, t(0), p(0));
     assert_eq!(packet(&j.tick()), Some(0));
     // 2 overtakes 1 inside one tick interval.
-    j.push(2, p(2));
-    j.push(1, p(1));
+    j.push(2, t(2), p(2));
+    j.push(1, t(1), p(1));
     assert_eq!(packet(&j.tick()), Some(1));
-    j.push(3, p(3));
+    j.push(3, t(3), p(3));
     assert_eq!(packet(&j.tick()), Some(2));
     assert_eq!(packet(&j.tick()), Some(3));
     assert_eq!(j.underruns(), 0);
@@ -53,17 +59,17 @@ fn reordered_pair_plays_in_order() {
 #[test]
 fn single_loss_uses_fec_from_next() {
     let mut j = JitterBuffer::new();
-    j.push(0, p(0));
+    j.push(0, t(0), p(0));
     assert_eq!(packet(&j.tick()), Some(0));
-    j.push(1, p(1));
+    j.push(1, t(1), p(1));
     assert_eq!(packet(&j.tick()), Some(1));
     // 2 is lost; 3 is already here when 2 is due.
-    j.push(3, p(3));
+    j.push(3, t(3), p(3));
     match j.tick() {
         Play::Fec(d) => assert_eq!(seq_of(&d), 3, "FEC must come from the next packet"),
         other => panic!("expected FEC from 3, got {other:?}"),
     }
-    j.push(4, p(4));
+    j.push(4, t(4), p(4));
     assert_eq!(packet(&j.tick()), Some(3));
     assert_eq!(packet(&j.tick()), Some(4));
 }
@@ -75,7 +81,7 @@ fn burst_loss_of_5_uses_plc_no_panic() {
     for i in 0..40u16 {
         // 10..=14 never arrive.
         if !(10..15).contains(&i) {
-            j.push(i, p(i));
+            j.push(i, t(i), p(i));
         }
         plays.push(j.tick());
         assert!(j.extra() <= MAX_EXTRA);
@@ -102,21 +108,21 @@ fn sequence_wraps_at_65535() {
     let mut j = JitterBuffer::new();
     let mut seq = 65_530u16;
     for _ in 0..20 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         assert_eq!(packet(&j.tick()), Some(seq));
         seq = seq.wrapping_add(1);
     }
     assert_eq!(seq, 14);
     // Reordering across the wrap.
     let mut j = JitterBuffer::new();
-    j.push(65_535, p(65_535));
+    j.push(65_535, t(65_535), p(65_535));
     assert_eq!(packet(&j.tick()), Some(65_535));
-    j.push(1, p(1));
-    j.push(0, p(0));
+    j.push(1, t(1), p(1));
+    j.push(0, t(0), p(0));
     assert_eq!(packet(&j.tick()), Some(0));
     assert_eq!(packet(&j.tick()), Some(1));
     // A packet from before the wrap arriving after it is late and refused.
-    assert!(!j.push(65_534, p(65_534)));
+    assert!(!j.push(65_534, t(65_534), p(65_534)));
 }
 
 #[test]
@@ -133,7 +139,7 @@ fn depth_never_exceeds_target_plus_2_under_bursty_arrival() {
         );
     };
     for _ in 0..50 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         seq += 1;
         check(&mut j);
     }
@@ -142,12 +148,12 @@ fn depth_never_exceeds_target_plus_2_under_bursty_arrival() {
         check(&mut j);
     }
     for _ in 0..30 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         seq += 1;
     }
     check(&mut j);
     for _ in 0..100 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         seq += 1;
         check(&mut j);
     }
@@ -161,7 +167,7 @@ fn steady_arrival_plays_at_first_tick_with_zero_extra() {
     // Nothing yet: silence, not concealment.
     assert_eq!(j.tick(), Play::Silence);
     for i in 100..200u16 {
-        j.push(i, p(i));
+        j.push(i, t(i), p(i));
         // Consumed at the first tick after it arrives.
         assert_eq!(packet(&j.tick()), Some(i));
         assert_eq!(j.depth(), 0);
@@ -174,7 +180,7 @@ fn underrun_grows_one_frame_then_drains_after_500ms() {
     let mut j = JitterBuffer::new();
     let mut seq = 0u16;
     for _ in 0..20 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         assert_eq!(packet(&j.tick()), Some(seq));
         seq += 1;
     }
@@ -183,25 +189,25 @@ fn underrun_grows_one_frame_then_drains_after_500ms() {
     assert_eq!(j.underruns(), 1);
     assert_eq!(j.extra(), 1);
     // It arrives with the next one; both play, one tick behind.
-    j.push(seq, p(seq));
-    j.push(seq + 1, p(seq + 1));
+    j.push(seq, t(seq), p(seq));
+    j.push(seq + 1, t(seq + 1), p(seq + 1));
     assert_eq!(packet(&j.tick()), Some(seq));
     seq += 2;
     let mut ticks = 1u32;
     while ticks < DRAIN_TICKS - 1 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         seq += 1;
         assert!(packet(&j.tick()).is_some());
         ticks += 1;
         assert_eq!(j.extra(), 1, "after {ticks} ticks");
     }
-    j.push(seq, p(seq));
+    j.push(seq, t(seq), p(seq));
     seq += 1;
     j.tick();
     assert_eq!(j.extra(), 0, "drained after {} ticks (0.5 s)", DRAIN_TICKS);
     // The standing frame is gone: back to playing at the first tick after arrival.
     for _ in 0..5 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         assert_eq!(packet(&j.tick()), Some(seq));
         assert_eq!(j.depth(), 0);
         seq += 1;
@@ -214,7 +220,7 @@ fn extra_delay_capped_at_3_frames() {
     let mut j = JitterBuffer::new();
     // One packet every other tick: an underrun as soon as each refill plays out.
     for seq in 0..400u16 {
-        j.push(seq, p(seq));
+        j.push(seq, t(seq), p(seq));
         j.tick();
         assert!(j.extra() <= MAX_EXTRA);
         j.tick();
@@ -227,7 +233,7 @@ fn extra_delay_capped_at_3_frames() {
 #[test]
 fn empty_payload_is_refused() {
     let mut j = JitterBuffer::new();
-    assert!(!j.push(0, Arc::from(Vec::new())));
+    assert!(!j.push(0, t(0), Arc::from(Vec::new())));
     assert_eq!(j.depth(), 0);
     assert_eq!(j.tick(), Play::Silence);
 }
@@ -235,7 +241,70 @@ fn empty_payload_is_refused() {
 #[test]
 fn duplicate_is_refused() {
     let mut j = JitterBuffer::new();
-    assert!(j.push(5, p(5)));
-    assert!(!j.push(5, p(5)));
+    assert!(j.push(5, t(5), p(5)));
+    assert!(!j.push(5, t(5), p(5)));
     assert_eq!(j.depth(), 1);
+}
+
+/// Chrome with transport-cc probes with padding-only packets on the audio SSRC: each takes a
+/// sequence number and repeats the previous packet's RTP time, interleaved with the frames at a
+/// talk onset (browser e2e capture, 2026-12-24: pad, frame, pad, frame, pad, frame). The node drops
+/// padding before the buffer, so those numbers are gaps; they hold no audio and must never be
+/// concealed (FEC or PLC frames inserted into a burst onset smear it).
+#[test]
+fn padding_sequence_numbers_are_not_lost_frames() {
+    // (sequence number, frame index): frames 20, 21, 22 each follow one padding number.
+    let mut stream: Vec<(u16, u32)> = (0..20u16).map(|i| (i, u32::from(i))).collect();
+    stream.extend([(21, 20), (23, 21), (25, 22)]);
+    stream.extend((26..60u16).map(|s| (s, u32::from(s) - 3)));
+    let mut j = JitterBuffer::new();
+    let mut plays = Vec::new();
+    for &(seq, frame) in &stream {
+        assert!(j.push(seq, frame * FRAME as u32, p(seq)));
+        plays.push(j.tick());
+    }
+    let played: Vec<u16> = plays.iter().filter_map(packet).collect();
+    let sent: Vec<u16> = stream.iter().map(|&(s, _)| s).collect();
+    assert_eq!(
+        played, sent,
+        "one packet per tick, nothing concealed: {plays:?}"
+    );
+    assert_eq!(j.underruns(), 0);
+    assert_eq!(j.extra(), 0);
+}
+
+/// The same padding when the frames around it arrive together (Chrome's pacer sends the probe
+/// cluster in a few ms): the gap is still skipped, and the bunch plays out one frame per tick.
+#[test]
+fn padding_gap_skipped_when_frames_arrive_bunched() {
+    let mut j = JitterBuffer::new();
+    for i in 0..10u16 {
+        j.push(i, t(i), p(i));
+        assert_eq!(packet(&j.tick()), Some(i));
+    }
+    // 10 and 12 are padding; frames 11 and 13 (RTP frames 10 and 11) arrive in one bunch.
+    j.push(11, 10 * FRAME as u32, p(11));
+    j.push(13, 11 * FRAME as u32, p(13));
+    assert_eq!(packet(&j.tick()), Some(11));
+    assert_eq!(packet(&j.tick()), Some(13));
+    for s in 14..30u16 {
+        j.push(s, (u32::from(s) - 2) * FRAME as u32, p(s));
+        assert_eq!(packet(&j.tick()), Some(s));
+    }
+    assert_eq!(j.underruns(), 0);
+}
+
+/// A real loss (the RTP time skips a frame too) is still rebuilt from the next packet's FEC.
+#[test]
+fn lost_frame_with_time_gap_still_uses_fec() {
+    let mut j = JitterBuffer::new();
+    for i in 0..10u16 {
+        j.push(i, t(i), p(i));
+        j.tick();
+    }
+    // 10 never arrives; 11 carries frame 11.
+    j.push(11, t(11), p(11));
+    j.push(12, t(12), p(12));
+    assert!(matches!(j.tick(), Play::Fec(d) if seq_of(&d) == 11));
+    assert_eq!(packet(&j.tick()), Some(11));
 }
