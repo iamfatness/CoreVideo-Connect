@@ -236,7 +236,11 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   and the node, and seeds a 12-channel show, five guest members (A Producer: IFB, all-talk, controller; B and talent
   T hear the Program feed D publishes; T has tally PIN 1685), the feed, the IFB and their one-use guest
   links through the harness (ConnectAdmin, as Manage calls it), with the Worker's `TALLY_DEV_URL` at the
-  harness's fake tally; scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
+  harness's fake tally and `PLATFORM_DEV_URL` at its fake Manage SSO: two crew persons (`seed.persons`,
+  crew 1 Jo Park talks and listens on 1, crew 2 Ana Ruiz listens on 1) on the e2e show, which is
+  scheduled live for the run (static mode places nothing); crew 1 is also on a show opening within 2 h,
+  one days away, one unscheduled and, in a second org, a live show (`seed.crewShows`); crew 2 is in the
+  e2e org only; scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
   90% of bursts; C on 2 only: zero detections and nothing above -60 dBFS RMS while A talks, then a
   positive control: A talks on 2 and C hears it), `rejoin` (one-use link: the connection drops, the panel reconnects
   through the rejoin credential and hears again), `comms` (Off and Esc, sticky dock on a phone, ring + title,
@@ -262,9 +266,22 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   Playwright seed, and the fake CVP tally (`src/fakeTally.ts`, Durable Object `FAKE_TALLY` per show
   name): `GET /tally/<show>/watch-all` (WebSocket, the internal stream contract, 16 sockets then 429
   retry-after 30) and `POST /tally/<show>/publish` (one internal message as text, schema-checked, sent
-  verbatim; on connect the last one with its age moved on, stale after 5 s). Never deployed: no routes, `workers_dev: false`, `preview_urls: false`, 404 to any
+  verbatim; on connect the last one with its age moved on, stale after 5 s), and the fake Manage SSO
+  (`src/fakePlatform.ts`, one Durable Object `FAKE_PLATFORM`; signed-in joins plan Task 5):
+  `GET /platform/authorize` (R67's parameters for client `connect`; any other `redirect_uri` than
+  `<connect_origin>/auth/callback` or a bad parameter is a 400 page, never a redirect; signs in as the
+  person set by `POST /platform/as {person_id}`, 409 when none; 303 with a 60 s single-use code),
+  `POST /platform/rpc/redeem|access|revoke` (PlatformSso's bodies and answers; PKCE and redirect_uri
+  checked, a code spent whatever follows), `GET /platform/jwks.json` (kid `platform-test-1`, the
+  test-only `tests/fixtures/platform-test-key.jwk.json`) and `POST /platform/seed {persons, orgs,
+  memberships, connect_origin}` (replaces everything; one C1 person token per membership with
+  `connect`, product `["connect"]`, `iss` `<harness origin>/platform`). Connect uses it only through
+  `PLATFORM_DEV_URL` (a loopback origin) with `ALLOW_TEST_KEY = "1"`: authorize, RPC over HTTP, the
+  JWKS (the one loopback http JWKS allowed) and the issuer then all come from the harness
+  (`src/web/platform.ts`); set without the test key, or not a loopback origin, `/auth/*`, `/api/me` and
+  `/api/join` answer 500 misconfigured; `wrangler.jsonc` says `""`. Never deployed: no routes, `workers_dev: false`, `preview_urls: false`, 404 to any
   non-loopback host (all pinned by `services/connect/test/harness.test.ts`). vitest bundles it with
-  esbuild as an auxiliary worker (`TEST_HARNESS` binding) for the relay tests
+  esbuild as an auxiliary worker (`TEST_HARNESS` binding) for the relay and fake platform tests
 - `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it
   trusts the committed test key (examples build with dev-dependencies) and refuses a non-loopback Worker
   or a `CONNECT_NODE_ID`. Never a node build; the `connect-server` binary still refuses the test key
@@ -457,6 +474,11 @@ and administer it through the dev harness (`tests/dev-harness`, never deployed):
 For tally, set `TALLY_DEV_URL=http://127.0.0.1:8788/tally` in `.dev.vars` (the `TALLY` binding stays
 unresolved under `wrangler dev`) and publish with `POST http://127.0.0.1:8788/tally/<slug>/publish`
 `{"v":1,"status":"live","program":[…],"preview":[…],"known":[…],"ageMs":0}`.
+For sign-in, `.dev.vars` sets `PLATFORM_DEV_URL=http://127.0.0.1:8788` and
+`PUBLIC_ORIGIN=http://localhost:8787`; seed the fake Manage with `POST http://127.0.0.1:8788/platform/seed`
+`{"connect_origin":"http://localhost:8787","persons":[…],"orgs":[…],"memberships":[{"person_id","org_id","products":["connect"],"shows":null}]}`,
+pick who signs in with `POST /platform/as {"person_id":"p_…"}`, and enable shows with that person in the crew
+(a show needs a schedule to open: nothing is placed under `STATIC_NODE_URL`).
 The harness answers only on loopback, has no routes, workers.dev or preview URLs, and binds the
 running Connect session through wrangler's dev registry. Production has no admin path but Manage.
 

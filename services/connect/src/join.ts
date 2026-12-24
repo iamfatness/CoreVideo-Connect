@@ -20,6 +20,7 @@ import { mintJoinToken, SHOW_ID } from "./sign";
 import { iceServers, type IceServer } from "./turn";
 import type { Ctx } from "./index";
 import { hasConnect, joinable, PlatformKeysError, sessionTokensInfo, signedOut, verifiedClaims } from "./web/me";
+import { platformIssuer } from "./web/platform";
 import { loadWebSession } from "./web/session";
 
 /** Name used when a stored member name normalizes to nothing (never from admin writes). */
@@ -66,7 +67,7 @@ export async function signedInJoin(req: Request, c: Ctx): Promise<Response> {
   const now = c.deps.now();
   let claims: AccessClaims;
   try {
-    claims = await verifyAccessToken(token, { jwks, issuer: c.env.PLATFORM_ISSUER, nowS: now });
+    claims = await verifyAccessToken(token, { jwks, issuer: platformIssuer(c.env), nowS: now });
   } catch (e) {
     if (e instanceof TokenError) return fail(401, "unauthorized");
     throw e;

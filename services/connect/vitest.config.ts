@@ -84,7 +84,7 @@ export default defineConfig({
             name: "corevideo-connect-dev-harness",
             modules: [{ type: "ESModule", path: "harness.mjs", contents: harnessBundle }],
             compatibilityDate: wranglerConfig.compatibility_date,
-            durableObjects: { FAKE_TALLY: "FakeTallyShow" },
+            durableObjects: { FAKE_TALLY: "FakeTallyShow", FAKE_PLATFORM: "FakePlatformState" },
           },
         ],
       },

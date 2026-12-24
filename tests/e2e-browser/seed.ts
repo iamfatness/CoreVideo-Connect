@@ -13,6 +13,11 @@
 //    Manage does over its service binding (every fresh browser context spends one link; reconnects
 //    inside a page rejoin without spending, which `rejoin.spec.ts` proves). The Worker's tally relay
 //    reads the harness's fake CVP tally (TALLY_DEV_URL), which `tally.spec.ts` publishes to.
+// 5. Signed-in joins: the Worker's PLATFORM_DEV_URL is the harness's fake Manage SSO, seeded with two
+//    crew persons (`seed.persons`) on the e2e show, which is scheduled live (static mode places
+//    nothing, so a signed-in Join needs a schedule). Crew 1 is also on a show starting within 2 h, one
+//    days away and one unscheduled, and in a second org with its own live show; crew 2 is in the e2e
+//    org only and on the e2e show only. `POST <harness>/platform/as {person_id}` picks who signs in.
 //
 // Everything lives under target/e2e-browser/ (gitignored). The returned teardown stops both
 // processes. Tests read target/e2e-browser/seed.json and CONNECT_E2E_ORIGIN.
@@ -36,9 +41,17 @@ export function withCargoPath(env: NodeJS.ProcessEnv = process.env): NodeJS.Proc
   return existsSync(cargoBin) && !path.includes(cargoBin) ? { ...env, PATH: `${cargoBin}${delimiter}${path}`, Path: `${cargoBin}${delimiter}${path}` } : env;
 }
 
+export type Person = { id: string; name: string };
 export type Seed = {
   origin: string;
   show: string;
+  /** Platform persons the fake Manage signs in as (POST <harness>/platform/as). */
+  persons: Record<"crew1" | "crew2", Person>;
+  /** Crew 1's other shows, by what Your shows should make of them. */
+  crewShows: Record<"soon" | "later" | "unscheduled" | "otherOrg", { id: string; name: string }>;
+  /** The e2e show's name and its org's name, and the second org's. */
+  showName: string;
+  orgNames: { main: string; other: string };
   /** The dev harness (loopback): `POST <harness>/tally/<slug>/publish` drives tally. */
   harness: string;
   slug: string;
@@ -62,6 +75,19 @@ export const TALLY_PIN = 1685;
 
 const SHOW = "s_e2eshow000000000";
 const ORG = "o_e2eorg0000000000";
+/** A second org: crew 1 is a member, crew 2 never. */
+const ORG2 = "o_e2eorg2000000000";
+const ORG_NAMES = { main: "Harbour Lights", other: "Riverside Arts" };
+const PERSONS: Seed["persons"] = {
+  crew1: { id: "p_e2ecrew100000000", name: "Jo Park" },
+  crew2: { id: "p_e2ecrew200000000", name: "Ana Ruiz" },
+};
+const CREW_SHOWS: Seed["crewShows"] = {
+  soon: { id: "s_e2esoon000000000", name: "Morning Briefing" },
+  later: { id: "s_e2elater00000000", name: "Saturday Matinee" },
+  unscheduled: { id: "s_e2eunsched000000", name: "Rehearsal Room" },
+  otherOrg: { id: "s_e2eother00000000", name: "Riverside Arts Night" },
+};
 /** One-use links per member: one per fresh browser context the specs open. */
 const LINKS_PER_MEMBER = 32;
 const NODE_SECRET = "e2e-node-secret-not-a-secret-0123456789";
@@ -117,6 +143,10 @@ const MEMBERS: Record<"a" | "b" | "c" | "d" | "t", Grant> = {
 /** The org admin the harness calls as (what Manage passes for a signed-in admin). */
 const CALLER = { person_id: "p_e2eadmin00000000", org_id: ORG, org_role: "owner", platform_roles: [], acting: false };
 const PLATFORM_SHOW = { id: SHOW, org_id: ORG, name: "Harbour Lights Live", slug: "harbour-lights-live", archived: false };
+type Crew = { person_id: string; name: string; crew_role: null }[];
+const crewOf = (...p: Person[]): Crew => p.map((x) => ({ person_id: x.id, name: x.name, crew_role: null }));
+/** The e2e show's crew: both persons (every call on the show passes it: Manage reconciles the crew each time). */
+const CREW = crewOf(PERSONS.crew1, PERSONS.crew2);
 
 function freePort(): Promise<number> {
   return new Promise((ok, fail) => {
@@ -203,6 +233,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       "AWS_SECRET_ACCESS_KEY=e2e-aws-secret-not-a-secret-0123456789",
       "CF_DNS_TOKEN=e2e-dns-token-not-a-secret-0123456789",
       `TALLY_DEV_URL=http://127.0.0.1:${harnessPort}/tally`,
+      `PLATFORM_DEV_URL=http://127.0.0.1:${harnessPort}`,
       "",
     ].join("\n"),
   );
@@ -250,12 +281,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     });
     await waitFor(`http://127.0.0.1:${nodePort}/healthz`, "devnode", 60_000, node);
 
-    /** One ConnectAdmin call through the harness, as the org admin. */
-    const rpc = async <T>(method: string, ...args: unknown[]): Promise<T> => {
+    /** One ConnectAdmin call through the harness, as an admin of `show`'s org. */
+    const rpcOn = async <T>(show: typeof PLATFORM_SHOW, crew: Crew, method: string, ...args: unknown[]): Promise<T> => {
       const r = await fetch(`http://127.0.0.1:${harnessPort}/rpc/${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ caller: CALLER, args: [PLATFORM_SHOW, [], ...args] }),
+        body: JSON.stringify({ caller: { ...CALLER, org_id: show.org_id }, args: [show, crew, ...args] }),
       });
       const text = await r.text();
       let body: RpcResult<T>;
@@ -267,6 +298,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       if (!body.ok) throw new Error(`${method}: ${body.status} ${body.error}`);
       return body.value;
     };
+    /** One ConnectAdmin call on the e2e show. */
+    const rpc = <T>(method: string, ...args: unknown[]): Promise<T> => rpcOn<T>(PLATFORM_SHOW, CREW, method, ...args);
     // The harness starts once Connect is up, on its own inspector port (two wrangler sessions
     // booting at once both claimed the default inspector port on CI); a start that still exits
     // early is retried on a fresh inspector port (same HTTP port: the Worker's TALLY_DEV_URL names
@@ -299,7 +332,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         await new Promise((r) => setTimeout(r, 500));
       }
     }
-    await rpc("enableShow", { region: "us-east-1", guest_slots: 10, starts_at: null, ends_at: null, ifb_duck_db: -12 });
+    // Scheduled live for the whole run: under STATIC_NODE_URL nothing records a live placement, so a
+    // signed-in Join needs the schedule (guest links do not look at it).
+    const nowS = Math.floor(Date.now() / 1000);
+    const settings = (starts_at: number | null, ends_at: number | null) => ({ region: "us-east-1", guest_slots: 10, starts_at, ends_at, ifb_duck_db: -12 });
+    await rpc("enableShow", settings(nowS - 600, nowS + 12 * 3600));
     await rpc("putChannels", CHANNELS.map(([id, name, color]) => ({ id, name, color })));
     for (const id of ["producer", "talent"]) await rpc("putRole", { id, assigns: [], feeds: [], ifbs: [], controller: false, all_talk: false });
     const members = {} as Seed["members"];
@@ -332,7 +369,55 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       }
       members[k] = { id, name: m.name, codes };
     }
-    const seed: Seed = { origin, show: SHOW, harness: `http://127.0.0.1:${harnessPort}`, slug: PLATFORM_SHOW.slug, members };
+    // Signed-in crew (person members, from the crew): crew 1 talks and listens on 1, crew 2 listens on 1.
+    const show = await rpc<AdminShow>("getShow");
+    const personMember = (p: Person) => show.members.find((x) => x.kind === "person" && x.name === p.name)!.member;
+    const crewAssigns: [Person, Assign[]][] = [
+      [PERSONS.crew1, [a(1, true, true), a(2, false, true)]],
+      [PERSONS.crew2, [a(1, false, true)]],
+    ];
+    for (const [p, assigns] of crewAssigns) {
+      await rpc("putMember", { member: personMember(p), role: null, overrides: { assigns, feeds: [], ifbs: [], controller: null, all_talk: null }, tally_pin: null });
+    }
+    // Crew 1's other shows: one opening within 2 h, one days away, one unscheduled, one in the second org (live).
+    const other = (id: string, org: string, name: string) => ({ id, org_id: org, name, slug: name.toLowerCase().replace(/ /g, "-"), archived: false });
+    const crew1 = crewOf(PERSONS.crew1);
+    const c = CREW_SHOWS;
+    await rpcOn(other(c.soon.id, ORG, c.soon.name), crew1, "enableShow", settings(nowS + 3600, nowS + 3 * 3600));
+    await rpcOn(other(c.later.id, ORG, c.later.name), crew1, "enableShow", settings(nowS + 3 * 24 * 3600, nowS + 3 * 24 * 3600 + 7200));
+    await rpcOn(other(c.unscheduled.id, ORG, c.unscheduled.name), crew1, "enableShow", settings(null, null));
+    await rpcOn(other(c.otherOrg.id, ORG2, c.otherOrg.name), crew1, "enableShow", settings(nowS - 300, nowS + 6 * 3600));
+    // The fake Manage: both persons in the e2e org, crew 1 also in the second org (connect in each).
+    const platform = async (path: string, body: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${harnessPort}/platform/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      if (r.status !== 200) throw new Error(`platform ${path}: ${r.status} ${await r.text()}`);
+    };
+    await platform("seed", {
+      connect_origin: origin,
+      persons: [PERSONS.crew1, PERSONS.crew2],
+      orgs: [
+        { id: ORG, name: ORG_NAMES.main },
+        { id: ORG2, name: ORG_NAMES.other },
+      ],
+      memberships: [
+        { person_id: PERSONS.crew1.id, org_id: ORG, products: ["connect"], shows: null },
+        { person_id: PERSONS.crew1.id, org_id: ORG2, products: ["connect"], shows: null },
+        { person_id: PERSONS.crew2.id, org_id: ORG, products: ["connect"], shows: null },
+      ],
+    });
+    await platform("as", { person_id: PERSONS.crew1.id });
+
+    const seed: Seed = {
+      origin,
+      show: SHOW,
+      persons: PERSONS,
+      crewShows: CREW_SHOWS,
+      showName: PLATFORM_SHOW.name,
+      orgNames: ORG_NAMES,
+      harness: `http://127.0.0.1:${harnessPort}`,
+      slug: PLATFORM_SHOW.slug,
+      members,
+    };
     writeFileSync(SEED_FILE, JSON.stringify(seed, null, 2));
     process.env.CONNECT_E2E_ORIGIN = origin;
   } catch (e) {

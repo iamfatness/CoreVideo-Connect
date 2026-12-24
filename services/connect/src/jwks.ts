@@ -23,7 +23,7 @@ const RETRY_MS = 30_000;
 const STORED_MAX_AGE_S = 7 * 24 * 3600;
 
 /**
- * Fetches and caches the platform JWKS (PLATFORM_JWKS_URL, https only). One cache per isolate: the
+ * Fetches and caches the platform JWKS (PLATFORM_JWKS_URL, https only; dev mode: the harness's fake on loopback). One cache per isolate: the
  * keys are public and identical for every request, so this is not request state. A failed refresh
  * keeps serving the last good set until it is an hour old. A failed fetch is not retried for 30 s.
  *
@@ -38,7 +38,20 @@ export class PlatformJwksCache {
   /** After a failed fetch, no new fetch before this time (ms): bad tokens cannot drive a fetch storm. */
   private retryAt = 0;
 
-  constructor(private readonly url: string) {}
+  private readonly loopbackHttp: boolean;
+  private readonly fetcher: (u: URL, init: RequestInit) => Promise<Response>;
+
+  /**
+   * `loopbackHttp`: also accept an http URL on a loopback host (dev mode only: the dev harness's fake
+   * platform, src/web/platform.ts). `fetch` is for tests only.
+   */
+  constructor(
+    private readonly url: string,
+    o: { loopbackHttp?: boolean; fetch?: (u: URL, init: RequestInit) => Promise<Response> } = {},
+  ) {
+    this.loopbackHttp = o.loopbackHttp === true;
+    this.fetcher = o.fetch ?? ((u, init) => fetch(u, init));
+  }
 
   async get(db?: D1Database): Promise<Jwks> {
     const now = Date.now();
@@ -97,8 +110,9 @@ export class PlatformJwksCache {
 
   private async fetchJwks(): Promise<Jwks> {
     const u = new URL(this.url);
-    if (u.protocol !== "https:") throw new Error("PLATFORM_JWKS_URL must be https");
-    const res = await fetch(u, { redirect: "manual", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { accept: "application/json" } });
+    const loopback = this.loopbackHttp && u.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
+    if (u.protocol !== "https:" && !loopback) throw new Error("PLATFORM_JWKS_URL must be https");
+    const res = await this.fetcher(u, { redirect: "manual", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { accept: "application/json" } });
     // Redirects are not followed ("manual"): a 3xx is a failure like any other non-200.
     if (res.status !== 200 || !res.body) {
       await res.body?.cancel();
