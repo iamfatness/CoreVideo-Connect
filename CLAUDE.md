@@ -235,12 +235,14 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   (`src/pages/Shows.tsx`; `src/net/me.ts` `fetchMe` (401 `signed_out`, anything else `unavailable`),
   `nextTime`, `signOut`): the Worker's order, live rows with the large Join, open scheduled rows an
   outlined Join and their time, the rest their time or nothing, org names only when `multi_org`,
-  "No shows", refreshed every 30 s; the guest join card has a "Sign in" link. A Join enters the same
+  "No shows", refreshed every 10 s while visible (30 s hidden) and on visibilitychange/focus, only the
+  latest answer used and none after a Join started (`latestOnly`, `meStage`); the guest join card has a "Sign in" link. A Join enters the same
   panel (the person's name in the top bar; Leave returns to Your shows); `placeSignedIn`
   (`src/net/join.ts`: `POST /api/join {show}`, same-origin credentials, no Authorization; 202/503/429
   as guests, 401 `signed_out`, 403 `not_on_show`, 409 `not_open` as not started, other 503 a server
   error) places it and every reconnect; a reconnect refused as signed out stops with "Signed out" and
-  a Sign in action. No explanatory UI copy (owner rule)
+  a Sign in action, "Not on this show" with no action (`src/ui/stopped.ts`); signed in, the name stays
+  in the panel's top bar on phones. No explanatory UI copy (owner rule)
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
   `devnode` example and the chirp CLI, starts `wrangler dev` (fresh local D1, test key allowed,
   `STATIC_NODE_URL` at the node), the dev harness beside it (a wrangler dev registry private to the run)
@@ -267,7 +269,7 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   and comes back, C hears nothing, positive control), `tally` (fake tally program,
   preview, clear; "No signal" within 7 s of the source going quiet and at once when it is not live),
   `signin` (fake Manage: sign in as crew 1, live show first with the large Join, join in one tap and
-  hear A on 1; crew 2 never sees the second org's show and its join is 403; sign-out in a second tab
+  hear A on 1; a late /api/me answer never replaces the panel; crew 2 never sees the second org's show and its join is 403; sign-out in a second tab
   leaves the panel hearing A for 10 s on the same session; the next reconnect stops "Signed out";
   a second person on the same browser sees only their shows; axe on the sign-in card, failed,
   Your shows with, without and with three live shows (all on a 360 px screen), empty, the signed-in
@@ -296,7 +298,8 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `PLATFORM_DEV_URL` (a loopback origin) with `ALLOW_TEST_KEY = "1"`: authorize, RPC over HTTP, the
   JWKS (the one loopback http JWKS allowed) and the issuer then all come from the harness
   (`src/web/platform.ts`); set without the test key, or not a loopback origin, `/auth/*`, `/api/me` and
-  `/api/join` answer 500 misconfigured; `wrangler.jsonc` says `""`. Never deployed: no routes, `workers_dev: false`, `preview_urls: false`, 404 to any
+  `/api/join` answer 500 misconfigured; `wrangler.jsonc` says `""`; nothing under `services/connect/src`
+  imports `tests/` (`connect_src_never_imports_the_dev_harness`, on the `TEST_CONNECT_SRC` binding). Never deployed: no routes, `workers_dev: false`, `preview_urls: false`, 404 to any
   non-loopback host (all pinned by `services/connect/test/harness.test.ts`). vitest bundles it with
   esbuild as an auxiliary worker (`TEST_HARNESS` binding) for the relay and fake platform tests
 - `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it

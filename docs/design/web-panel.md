@@ -134,7 +134,7 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 | Listen only (no mic or permission denied) | Mic chip in the alert colour; alert bar; talk keys dashed and disabled with a crossed mic | "Listen only", "Mic blocked" / "No mic", "Allow mic" |
 | Connection lost | Alert bar; panel desaturated; link chip "Offline"; every key released | "Reconnecting · attempt N", "Retry now" |
 | Media never connected (node's 20 s limit) | Alert bar, no automatic retry | "Audio did not connect", "Retry" |
-| Reconnect refused | Alert bar | "Link used up", "Link not valid", "Not on this show", "Retry" |
+| Reconnect refused | Alert bar | "Link used up", "Link not valid", "Retry"; "Not on this show" (no action: Leave) |
 | Signed out (signed-in reconnect after sign-out) | Alert bar, no automatic retry | "Signed out", "Sign in" |
 | Sign-in card / failed | Card with two equal buttons (see "Signed-in joins") | "Sign in" / "Sign-in failed", "Google", "Microsoft" |
 | Your shows | Top bar with name and Sign out; one row per show (see "Signed-in joins") | "Your shows", "Live", next time, "Join", "No shows", "Sign out", "Sign-out failed" |
@@ -384,13 +384,16 @@ their shows. Guests keep `/j#<code>`; the guest join card gains a quiet "Sign in
   - Empty: "No shows". A failed sign-out stays on the page with "Sign-out failed" (the page never
     looks signed out while the session lives).
   - Every Join is named for screen readers ("Join Harbour Lights Live"); while one is in flight it
-    reads "Joining" and the others are disabled. The page asks the Worker again every 30 s while it is
-    on screen, so a show that opens or goes live gets its Join without a reload.
+    reads "Joining" and the others are disabled. The page asks the Worker again every 10 s while it is
+    visible (30 s hidden) and at once when the tab becomes visible or focused, so a show that opens or
+    goes live gets its Join without a reload. Only the latest answer counts, and none once a Join
+    started: a late answer never replaces the panel.
   - Three live shows, their Joins and Sign out fit a 360 × 740 phone without scrolling (a11y spec).
-- **Signed-in panel**: the same panel; the top bar shows the person's name. Leave returns to Your
-  shows (still signed in). Sign-out (here or in another tab) never touches a connected panel; a
+- **Signed-in panel**: the same panel; the top bar shows the person's name, on phones too
+  (truncated). Leave returns to Your shows (still signed in). Sign-out (here or in another tab) never touches a connected panel; a
   reconnect is a new join, and once signed out it stops with the alert bar "Signed out" and a
-  "Sign in" action instead of Retry. "Not on this show" stops it the same way (Retry).
+  "Sign in" action instead of Retry. "Not on this show" stops it with no action (retrying cannot
+  succeed; Leave is in the top bar).
 - Joining from Your shows: "Starting" as for guests; "Signed out" (Sign in) and "Not on this show"
   (Back) as state cards; "Server error" / "No connection" / "Server unavailable" as a status line on
   Your shows; "Not started" and "Show full" as state cards with "Try again".
@@ -415,4 +418,4 @@ Judged as a comms engineer at call time, a crew member on a phone:
 - Never on air: signing out (here or in another tab) leaves a connected panel talking; only its next
   reconnect stops, with "Signed out" and Sign in on the alert bar.
 - Recorded, not fixed: times follow the browser's locale (12 h in en-US); Your shows refreshes every
-  30 s, so a show that opens may take up to 30 s to show its Join.
+  10 s while visible, so a show that opens may take up to 10 s to show its Join.

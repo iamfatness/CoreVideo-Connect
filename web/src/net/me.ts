@@ -64,3 +64,38 @@ export async function signOut(fetch: PlaceDeps["fetch"]): Promise<boolean> {
     return false;
   }
 }
+
+/** Your shows is asked again this often while the page is visible, and while it is hidden. */
+export const ME_REFRESH_VISIBLE_MS = 10_000;
+export const ME_REFRESH_HIDDEN_MS = 30_000;
+export const meRefreshMs = (visibility: DocumentVisibilityState | string): number => (visibility === "visible" ? ME_REFRESH_VISIBLE_MS : ME_REFRESH_HIDDEN_MS);
+
+/**
+ * Only the latest request counts: `begin()` before each GET /api/me, `current(token)` before using
+ * its answer, `cancel()` when a Join starts (a late answer must never replace the panel).
+ */
+export function latestOnly() {
+  let n = 0;
+  return { begin: () => ++n, current: (t: number) => t === n, cancel: () => void ++n };
+}
+
+/** The signed-in page stages a /api/me answer may land on (App's Stage is a superset). */
+export type MeStageLike =
+  | { kind: "loading" }
+  | { kind: "signin" }
+  | { kind: "shows"; joining: string | null; status: string | null }
+  | { kind: "final"; title: string; retry: boolean; then?: "signin" | "shows" }
+  | { kind: "panel" | "starting" | "join" };
+
+/**
+ * Where a /api/me answer takes the page, or null to drop it: never over the panel, a join in flight,
+ * "Starting" or a final state of a join; only on loading, sign-in, Your shows, or its own
+ * "Server unavailable".
+ */
+export function meStage(st: MeStageLike, r: Me | "signed_out" | "unavailable", status: string | null = null): MeStageLike | null {
+  const own = st.kind === "loading" || st.kind === "signin" || (st.kind === "shows" && st.joining === null) || (st.kind === "final" && st.then === "shows" && st.retry);
+  if (!own) return null;
+  if (r === "signed_out") return { kind: "signin" };
+  if (r === "unavailable") return st.kind === "shows" ? { ...st, status: "Server unavailable" } : { kind: "final", title: "Server unavailable", retry: true, then: "shows" };
+  return { kind: "shows", joining: null, status };
+}

@@ -163,3 +163,30 @@ test("shared_machine_second_person_sees_own_shows", async ({ browser }) => {
   expect(await rowNames(page)).toEqual([s.showName]);
   await ctx.close();
 });
+
+test("late_me_answer_never_replaces_the_panel", async ({ browser }) => {
+  const s = seed();
+  const ctx = await freshContext(browser, { viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  await signIn(page, s.persons.crew1);
+  // The next /api/me (asked on focus) is held until the panel is up.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let held = 0;
+  await page.route("**/api/me", async (route) => {
+    held++;
+    await gate;
+    await route.continue();
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => held).toBe(1);
+  await joinRow(page, s.showName);
+  release();
+  await page.waitForTimeout(1500);
+  await expect(page.locator("main.grid")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your shows" })).toHaveCount(0);
+  // On a phone the signed-in name stays in the panel's top bar.
+  await expect(page.getByTestId("me")).toBeVisible();
+  await expect(page.getByTestId("me")).toContainText(s.persons.crew1.name);
+  await ctx.close();
+});

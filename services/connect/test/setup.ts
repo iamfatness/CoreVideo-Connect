@@ -16,6 +16,8 @@ declare global {
       TEST_WRANGLER_JSONC: string;
       /** tests/dev-harness/wrangler.jsonc text. Test-only binding. */
       TEST_HARNESS_WRANGLER_JSONC: string;
+      /** Every file under src/ as {path: text} JSON. Test-only binding. */
+      TEST_CONNECT_SRC: string;
       /** tests/fixtures/tally-watch-all.json, as text. Test-only binding. */
       TEST_TALLY_FIXTURE: string;
       /** The dev harness Worker (auxiliary in vitest.config.ts; its fake tally). Test-only binding. */

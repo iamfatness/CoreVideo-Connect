@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ShowsPage } from "../pages/Shows";
-import { fetchMe, nextTime, type Me } from "./me";
+import { stoppedAction } from "../ui/stopped";
+import { fetchMe, latestOnly, meRefreshMs, meStage, nextTime, type Me } from "./me";
 
 const reply = (status: number, body?: unknown) => async () => new Response(body === undefined ? null : JSON.stringify(body), { status });
 
@@ -69,5 +70,40 @@ describe("fetchMe", () => {
     const empty = renderToStaticMarkup(createElement(ShowsPage, { me: { ...ME, shows: [] }, joining: null, onJoin: () => {}, onSignOut: () => {} }));
     expect(empty).toContain("No shows");
     expect(empty).not.toContain("data-join");
+  });
+});
+
+describe("Your shows refresh", () => {
+  it("me_refresh_every_10s_visible_30s_hidden", () => {
+    expect(meRefreshMs("visible")).toBe(10_000);
+    expect(meRefreshMs("hidden")).toBe(30_000);
+  });
+
+  it("stale_me_result_never_replaces_the_panel", async () => {
+    // Two /api/me requests in flight, then a Join: neither answer may apply afterwards.
+    const g = latestOnly();
+    const a = g.begin();
+    const b = g.begin();
+    expect(g.current(a)).toBe(false); // a newer request superseded it
+    expect(g.current(b)).toBe(true);
+    g.cancel(); // Join pressed / panel attached
+    expect(g.current(b)).toBe(false);
+    // And the stage rule: a Me answer only lands on the signed-in pages, never on the panel or a join.
+    const me = ME;
+    expect(meStage({ kind: "panel" }, me)).toBeNull();
+    expect(meStage({ kind: "starting" }, me)).toBeNull();
+    expect(meStage({ kind: "shows", joining: "s_live", status: null }, me)).toBeNull();
+    expect(meStage({ kind: "loading" }, me)).toEqual({ kind: "shows", joining: null, status: null });
+    expect(meStage({ kind: "shows", joining: null, status: "Server unavailable" }, me)).toEqual({ kind: "shows", joining: null, status: null });
+    expect(meStage({ kind: "loading" }, "signed_out")).toEqual({ kind: "signin" });
+    expect(meStage({ kind: "panel" }, "signed_out")).toBeNull();
+    expect(meStage({ kind: "loading" }, "unavailable")).toEqual({ kind: "final", title: "Server unavailable", retry: true, then: "shows" });
+    expect(meStage({ kind: "shows", joining: null, status: null }, "unavailable")).toEqual({ kind: "shows", joining: null, status: "Server unavailable" });
+  });
+
+  it("stopped_not_on_show_has_no_retry", () => {
+    expect(stoppedAction({ kind: "stopped", status: "Not on this show" })).toBe("none");
+    expect(stoppedAction({ kind: "stopped", status: "Signed out", signIn: true })).toBe("signin");
+    expect(stoppedAction({ kind: "stopped", status: "Link used up" })).toBe("retry");
   });
 });

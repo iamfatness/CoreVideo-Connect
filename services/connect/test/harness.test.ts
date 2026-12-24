@@ -215,6 +215,18 @@ describe("dev fake platform", () => {
     expect(JSON.stringify(connectConfig())).not.toMatch(/FakePlatform|FAKE_PLATFORM|platform-test/);
   });
 
+  it("connect_src_never_imports_the_dev_harness", () => {
+    // The fake platform and its key live only in tests/: nothing the Worker ships imports them.
+    const files = JSON.parse(env.TEST_CONNECT_SRC) as Record<string, string>;
+    expect(Object.keys(files).length).toBeGreaterThan(20);
+    expect(Object.keys(files)).toContain("web/platform.ts");
+    for (const [path, text] of Object.entries(files)) {
+      const imports = [...text.matchAll(/(?:import|export)[^;]*?from\s+["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1] ?? m[2]!);
+      for (const i of imports) expect(i, `${path} imports ${i}`).not.toMatch(/dev-harness|fakePlatform|fakeTally|fixtures|tests\//);
+      expect(text, path).not.toMatch(/platform-test-key|platform-test-1/);
+    }
+  });
+
   it("platform_dev_url_refused_without_test_key", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     // A real (non-test) signing key, so ALLOW_TEST_KEY "0" leaves the Worker otherwise working.

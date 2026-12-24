@@ -423,3 +423,7 @@ a.btn { text-decoration: none; color: var(--ink); }
 }
 .btn.signin-link { justify-self: center; border-color: transparent; background: transparent; color: var(--ink-2); }
 .btn.signin-link:hover { color: var(--ink); border-color: var(--line); }
+/* Signed in, the person's name stays in the panel's top bar on phones (truncated). */
+@container app (max-width: 720px) {
+  .top .me.me-signed { display: block; flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
