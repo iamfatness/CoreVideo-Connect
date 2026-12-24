@@ -7,7 +7,7 @@
   --inverse: oklch(18% 0.03 260); --on-inverse: oklch(98% 0 0);
   --ok: oklch(52% 0.13 150); --warn: oklch(55% 0.14 70); --bad: oklch(53% 0.19 25);
   --ch-l: 50%; --ch-c: 0.16; --glow: 42%; --on-ch: oklch(99% 0 0);
-  --ifb: oklch(50% 0.17 300); --on-bad: oklch(99% 0 0);
+  --ifb: oklch(50% 0.17 300); --on-bad: oklch(99% 0 0); --call: oklch(50% 0.15 250);
   --tally-pgm: oklch(55% 0.22 27); --tally-pvw: oklch(50% 0.16 148); --on-tally: oklch(99% 0 0);
   color-scheme: light;
 }
@@ -17,7 +17,7 @@
   --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
   --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
   --ch-l: 76%; --ch-c: 0.15; --glow: 55%; --on-ch: oklch(16% 0.03 262);
-  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262);
+  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262); --call: oklch(76% 0.13 250);
   --tally-pgm: oklch(66% 0.22 27); --tally-pvw: oklch(76% 0.19 148); --on-tally: oklch(16% 0.03 262);
   color-scheme: dark;
 } }
@@ -27,7 +27,7 @@
   --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
   --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
   --ch-l: 76%; --ch-c: 0.15; --glow: 55%; --on-ch: oklch(16% 0.03 262);
-  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262);
+  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262); --call: oklch(76% 0.13 250);
   --tally-pgm: oklch(66% 0.22 27); --tally-pvw: oklch(76% 0.19 148); --on-tally: oklch(16% 0.03 262);
   color-scheme: dark;
 }
@@ -85,36 +85,36 @@ kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-weight: 600; }
 .btn.primary { background: var(--inverse); color: var(--on-inverse); border-color: var(--inverse); }
 .btn.primary:disabled { opacity: .6; cursor: progress; }
-.btn.go { background: var(--ok); color: var(--on-ch); border-color: var(--ok); }
+.btn.go { background: var(--call); color: var(--on-ch); border-color: var(--call); }
 .btn.stop { border-color: var(--bad); color: var(--bad); background: transparent; }
 
 /* Calls + crew row */
 .row { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); min-height: 64px; }
 .row h2 { margin: 0; font: 700 13px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); width: 44px; flex: none; }
 .crew { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: thin; padding: 2px; margin: -2px; list-style: none; }
-.crew li { display: contents; }
+.crew li { display: inline-flex; }
 .crew-empty { color: var(--ink-3); }
 .person { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px 0 10px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); white-space: nowrap; }
 .person .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
 .person[aria-disabled="true"] { opacity: .5; cursor: default; }
 .person[aria-disabled="true"] .dot { background: var(--ink-3); }
 .call { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; padding: 8px 8px 8px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
-.call.ringing { border-color: var(--ok); background: color-mix(in oklch, var(--ok) 14%, var(--surface)); }
+.call.ringing { border-color: var(--call); background: color-mix(in oklch, var(--call) 14%, var(--surface)); }
 .call .who { font: 700 18px/1.1 "Barlow Semi Condensed", sans-serif; }
 .call .role { color: var(--ink-2); }
-.call .ic.ring { width: 24px; height: 24px; color: var(--ok); }
+.call .ic.ring { width: 24px; height: 24px; color: var(--call); }
 @media (prefers-reduced-motion: no-preference) { .call.ringing .ring { animation: ring 1s ease-in-out infinite; } }
 @keyframes ring { 0%,100% { transform: rotate(0) } 20% { transform: rotate(-14deg) } 40% { transform: rotate(12deg) } 60% { transform: rotate(-6deg) } }
 .call .acts { margin-left: auto; display: flex; gap: 8px; }
 .call .acts .stop { margin-left: 16px; }
 /* The call's talk key is a full talk key (same height as a channel's), green like the call. */
-.call .calltalk { --ch: var(--ok); position: relative; width: 240px; min-height: 96px; }
+.call .calltalk { --ch: var(--call); position: relative; width: 240px; min-height: 96px; }
 .call .calltalk kbd { position: absolute; top: 8px; right: 8px; min-width: 26px; height: 26px; font: 700 20px/1 Barlow, sans-serif; color: var(--ink); }
 /* A ring the browser will not play (no gesture yet): the call row pulses instead (colour only). */
-@keyframes ringpulse { 0%, 100% { background: color-mix(in oklch, var(--ok) 14%, var(--surface)); } 50% { background: color-mix(in oklch, var(--ok) 42%, var(--surface)); } }
+@keyframes ringpulse { 0%, 100% { background: color-mix(in oklch, var(--call) 14%, var(--surface)); } 50% { background: color-mix(in oklch, var(--call) 42%, var(--surface)); } }
 .app[data-ring-audible="no"] .call.ringing { border-width: 3px; }
 @media (prefers-reduced-motion: no-preference) { .app[data-ring-audible="no"] .call.ringing { animation: ringpulse 1s ease-in-out infinite; } }
-@media (prefers-reduced-motion: reduce) { .app[data-ring-audible="no"] .call.ringing { background: color-mix(in oklch, var(--ok) 36%, var(--surface)); } }
+@media (prefers-reduced-motion: reduce) { .app[data-ring-audible="no"] .call.ringing { background: color-mix(in oklch, var(--call) 36%, var(--surface)); } }
 
 /* Channel tiles */
 .grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 16px 20px 96px; }
@@ -188,9 +188,9 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .chip.tally b { color: inherit; }
 .chip.tally[data-tally="program"] { background: var(--tally-pgm); border-color: var(--tally-pgm); color: var(--on-tally); }
 .chip.tally[data-tally="preview"] { background: var(--tally-pvw); border-color: var(--tally-pvw); color: var(--on-tally); }
-.chip.tally[data-tally="no-signal"] { border: 2px dashed var(--bad); color: var(--bad); background: color-mix(in oklch, var(--bad) 10%, var(--surface)); }
+.chip.tally[data-tally="no-signal"] { border: 2px dashed var(--ink-3); color: var(--ink-2); background: var(--surface); }
 .chip.tally[data-tally="no-signal"] b { color: var(--ink); }
-.chip.tally[data-tally="no-signal"] i { background: transparent; border: 2px solid var(--bad); }
+.chip.tally[data-tally="no-signal"] i { background: transparent; border: 2px solid var(--ink-3); }
 .chip.tally[data-tally="clear"] { visibility: hidden; }
 /* The talent's IFB: solid in the IFB colour while someone talks into the ear (activity is bright). */
 .chip.ifbear { background: var(--ifb); border-color: var(--ifb); color: var(--on-ch); font-weight: 700; }
@@ -214,7 +214,9 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .kill { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 0 10px; margin-left: -1px; border: 1px solid var(--line); border-radius: 0 20px 20px 0; background: var(--surface); color: var(--ink-2); white-space: nowrap; font-weight: 600; font-size: 14px; }
 .kill .ic { width: 18px; height: 18px; }
 .kill:hover { border-color: var(--bad); color: var(--bad); }
-.crew li[data-keyed="on"] .kill { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
+.crew li { position: relative; }
+.crew li[data-keyed="on"] .person { background: var(--inverse); border-color: var(--inverse); color: var(--on-inverse); }
+.crew li[data-keyed="on"] .person .dot { background: var(--on-inverse); box-shadow: 0 0 0 3px color-mix(in oklab, var(--on-inverse) 30%, transparent); }
 .crew li[data-killed="on"] .kill { border: 2px solid var(--bad); color: var(--bad); background: color-mix(in oklch, var(--bad) 14%, var(--surface)); }
 .kill[aria-disabled="true"] { opacity: .5; cursor: default; }
 
@@ -260,6 +262,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .btn.publish[aria-pressed="true"] { background: var(--ch); border-color: var(--ch); color: var(--on-ch); }
 .btn.publish[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .pubstate { font-weight: 600; white-space: nowrap; }
+.pub .meter { width: 56px; height: 8px; flex: none; }
 
 /* Call signal: a Call key in each talk strip's header; a received signal flashes the strip 3 s. */
 .whorow { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -270,10 +273,14 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .sig:hover { border-color: var(--ch); }
 .sig[aria-pressed="true"] { background: var(--ch); border-color: var(--ch); color: var(--on-ch); }
 .sig[aria-disabled="true"]:not([aria-pressed="true"]) { opacity: .5; cursor: default; }
-.tile[data-signal="on"] { border-color: var(--ch); box-shadow: inset 0 0 0 3px var(--ch); }
+.tile[data-signal="flash"], .tile[data-signal="on"] { border-color: var(--ch); box-shadow: inset 0 0 0 3px var(--ch); cursor: pointer; }
+.tile[data-signal="on"] { background: color-mix(in oklab, var(--ch) 30%, var(--surface)); }
+.tile[data-signal="on"][data-active="on"] { background: color-mix(in oklab, var(--ch) var(--glow), var(--surface)); }
 @keyframes sigflash { 0%, 100% { background: color-mix(in oklab, var(--ch) 70%, var(--surface)); } 50% { background: var(--surface); } }
-@media (prefers-reduced-motion: no-preference) { .tile[data-signal="on"] { animation: sigflash 500ms steps(2, jump-none) 6; } }
-@media (prefers-reduced-motion: reduce) { .tile[data-signal="on"] { background: color-mix(in oklab, var(--ch) 50%, var(--surface)); } }
+@media (prefers-reduced-motion: no-preference) { .tile[data-signal="flash"] { animation: sigflash 500ms steps(2, jump-none) 6; } }
+@media (prefers-reduced-motion: reduce) { .tile[data-signal="flash"] { background: color-mix(in oklab, var(--ch) 50%, var(--surface)); } }
+/* The node refused the signal (one per 3 s per member): the key is dashed in the alert colour. */
+.sig[data-refused="on"] { border: 1px dashed var(--bad); color: var(--bad); opacity: 1; }
 
 /* Phone */
 @container app (max-width: 720px) {
@@ -283,9 +290,15 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
   .chip.ifbear .ifbwho { display: none; }
   .killbar { padding: 0 14px; font-size: 18px; }
   .kill span { display: none; }
-  .pkeys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .pkey { width: auto; min-width: 0; max-width: none; min-height: 64px; padding-right: 12px; }
-  .pkey kbd { display: none; }
+  .dock .keysrow { padding: 6px 14px; min-height: 0; }
+  .dock .pkeys { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; max-height: 102px; overflow-y: auto; overscroll-behavior: contain; }
+  .dock .pkey { width: auto; min-width: 0; max-width: none; min-height: 48px; height: 48px; padding: 4px 6px; column-gap: 4px; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto; }
+  .dock .pkey .ic { grid-row: auto; width: 18px; height: 18px; }
+  .dock .pkey .pk-label { font-size: 15px; letter-spacing: .02em; }
+  .dock .pkey small, .dock .pkey kbd { display: none; }
+  .dock .pkey.reply { grid-column: span 2; }
+  .dock .pkey.reply[data-target="yes"] .pk-label { display: none; }
+  .dock .pkey.reply[data-target="yes"] small { display: block; font-size: 13px; font-weight: 700; color: inherit; }
   .feed { width: 100%; }
   .keys, .top .me { display: none; }
   .top .spacer { display: none; }

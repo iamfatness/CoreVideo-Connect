@@ -57,7 +57,7 @@ test("ifb: talent hears the producer with the feed ducked 12 dB; C hears nothing
     `ifb: ${emits.length} bursts; T detected ${got}; feed tone ${before.toneDbfs.toFixed(1)} -> ${during.toneDbfs.toFixed(1)} -> ${after.toneDbfs.toFixed(1)} dBFS (duck ${duck.toFixed(1)} dB); ` +
       `C detected ${hc.onsetsWall.length}, max ${hc.maxRmsDbfs.toFixed(1)} dBFS`,
   );
-  expect(before.toneDbfs).toBeGreaterThan(-40);
+  expect(before.toneDbfs).toBeGreaterThan(-26);
   expect(got / emits.length).toBeGreaterThanOrEqual(MIN_COVERAGE);
   expect(duck).toBeGreaterThanOrEqual(-14);
   expect(duck).toBeLessThanOrEqual(-10);

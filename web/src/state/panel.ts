@@ -19,7 +19,8 @@ export const MIN_LEVEL_DB = -60;
 export const MAX_LEVEL_DB = 6;
 /** An incoming call rings (tone, tab title) for at most this long. */
 export const RING_TIMEOUT_MS = 30_000;
-/** A received call signal flashes its strip this long (spec 7). */
+/** A received call signal flashes its strip this long, then holds a steady indication until the
+ *  recipient acknowledges it (clicks the strip or talks on it; controller ruling R41). */
 export const SIGNAL_FLASH_MS = 3_000;
 /** The node takes one call signal per member per 3 s; the panel never sends faster. */
 export const SIGNAL_EVERY_MS = 3_000;
@@ -92,8 +93,10 @@ export type PanelState = {
   reply: Reply | null;
   replyHeld: ReplyHeld | null;
 
-  /** Call signals received: channel to who and when (`at` clock). */
+  /** Call signals received and not yet acknowledged: channel to who and when (`at` clock). */
   signals: Record<number, { from: number; at: number }>;
+  /** The node refused the last call signal sent (`RateLimited`): that channel, until the next send. */
+  signalRefused: number | null;
   /** Last call signal sent (`at` clock), for the 3 s limit. */
   signalSentAt: number | null;
   /** Bumped per call signal to send. */
@@ -133,6 +136,7 @@ export type PanelEvent =
   | { type: "feed_pan"; feed: number; pan: number }
   | { type: "feed_publish"; feed: number; on: boolean }
   | { type: "ifb_press"; ifb: number; at: number }
+  /** IFB keys are hold-only (ruling R40): a tap never latches; Shift+key latches on purpose. */
   | { type: "ifb_release"; ifb: number; at: number }
   | { type: "ifb_latch"; ifb: number }
   /** All-talk is guarded: held only, latched only on purpose (Shift+A). */
@@ -142,6 +146,8 @@ export type PanelEvent =
   | { type: "reply_press"; at: number }
   | { type: "reply_release"; at: number }
   | { type: "call_signal"; channel: number; at: number }
+  /** The recipient saw the call signal on this strip (clicked it). Talking on it also acknowledges. */
+  | { type: "signal_ack"; channel: number }
   | { type: "mic_kill"; session: number }
   | { type: "kill_dismiss" };
 
@@ -209,6 +215,7 @@ export function initialPanel(w: Welcome, mic: "ok" | "none"): PanelState {
     reply: null,
     replyHeld: null,
     signals: {},
+    signalRefused: null,
     signalSentAt: null,
     signalOut: null,
     killOut: null,
@@ -353,6 +360,8 @@ function server(s: PanelState, msg: ServerMsg, at: number): PanelState {
       if (msg.code === "bad_version") return { ...s, reload: true };
       // Another session holds the feed: the publish did not happen.
       if (msg.code === "busy" && s.publishing !== null) return { ...s, feedBusy: s.publishing, publishing: null };
+      // The only rate-limited message a panel sends is a call signal: it did not go.
+      if (msg.code === "rate_limited" && s.signalOut !== null) return { ...s, signalRefused: s.signalOut.channel };
       // A refused call_start never rings.
       return s.pendingCallTo !== null && msg.code === "not_permitted" ? { ...s, pendingCallTo: null } : s;
     case "pong":
@@ -373,6 +382,11 @@ function server(s: PanelState, msg: ServerMsg, at: number): PanelState {
   }
 }
 
+/** A call signal on `ch` acknowledged (the strip clicked, or talked on). */
+function acked(s: PanelState, ch: number): PanelState {
+  return s.signals[ch] ? { ...s, signals: withoutKey(s.signals, ch) } : s;
+}
+
 /** Any key press: the mic-killed alert has done its job. */
 const touched = (s: PanelState): PanelState => (s.killedBy === null ? s : { ...s, killedBy: null });
 
@@ -387,6 +401,7 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
       talking: {},
       ifbTalking: {},
       feedLive: [],
+      signals: {},
       pendingCallTo: null,
       // Never a tally colour from a dead link.
       tally: s.tally === null ? null : "no_signal",
@@ -401,8 +416,8 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
     case "press": {
       if (!canTalk(s, e.channel)) return s;
       const t = pressKey(s.talk[e.channel], e.at);
-      // Remember an unlatch so the matching release is a no-op.
-      return touched({ ...s, talk: setKey(s.talk, e.channel, t) });
+      // Remember an unlatch so the matching release is a no-op. Talking answers a call signal.
+      return touched({ ...acked(s, e.channel), talk: setKey(s.talk, e.channel, t) });
     }
     case "release": {
       const t = releaseKey(s.talk[e.channel], e.at);
@@ -412,7 +427,7 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
     case "latch": {
       if (s.talk[e.channel]?.mode === "latched") return { ...s, talk: withoutKey(s.talk, e.channel) };
       if (!canTalk(s, e.channel)) return s;
-      return touched({ ...s, talk: { ...s.talk, [e.channel]: { mode: "latched" } } });
+      return touched({ ...acked(s, e.channel), talk: { ...s.talk, [e.channel]: { mode: "latched" } } });
     }
     case "release_momentary": {
       const talk: PanelState["talk"] = {};
@@ -488,12 +503,9 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
       if (!canKey(s) || !s.ifbs.some((i) => i.id === e.ifb)) return s;
       return touched({ ...s, ifbKeys: setKey(s.ifbKeys, e.ifb, pressKey(s.ifbKeys[e.ifb], e.at)) });
     }
-    case "ifb_release": {
-      const cur = s.ifbKeys[e.ifb];
-      const t = releaseKey(cur, e.at);
-      if ((t ?? undefined) === cur) return s;
-      return { ...s, ifbKeys: setKey(s.ifbKeys, e.ifb, t) };
-    }
+    case "ifb_release":
+      // Hold-only: a tap never latches an IFB into a talent's ear.
+      return s.ifbKeys[e.ifb]?.mode === "momentary" ? { ...s, ifbKeys: withoutKey(s.ifbKeys, e.ifb) } : s;
     case "ifb_latch": {
       if (s.ifbKeys[e.ifb]?.mode === "latched") return { ...s, ifbKeys: withoutKey(s.ifbKeys, e.ifb) };
       if (!canKey(s) || !s.ifbs.some((i) => i.id === e.ifb)) return s;
@@ -520,7 +532,7 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
       if (t.type === "channel") {
         // A key already on stays as it is (a reply never unlatches it).
         if (!canTalk(s, t.channel) || s.talk[t.channel]) return s;
-        return touched({ ...s, talk: { ...s.talk, [t.channel]: { mode: "momentary", since: e.at } }, replyHeld: { type: "channel", channel: t.channel } });
+        return touched({ ...acked(s, t.channel), talk: { ...s.talk, [t.channel]: { mode: "momentary", since: e.at } }, replyHeld: { type: "channel", channel: t.channel } });
       }
       const c = s.calls.find((x) => x.call === t.call && x.state === "active");
       if (!c || c.key || s.mic !== "ok") return s;
@@ -543,8 +555,10 @@ export function panelReducer(prev: PanelState, e: PanelEvent): PanelState {
     case "call_signal": {
       if (view(s, e.channel)?.talk !== true) return s;
       if (s.signalSentAt !== null && e.at - s.signalSentAt < SIGNAL_EVERY_MS) return s;
-      return { ...s, signalSentAt: e.at, signalOut: { channel: e.channel, seq: (s.signalOut?.seq ?? 0) + 1 } };
+      return { ...s, signalSentAt: e.at, signalRefused: null, signalOut: { channel: e.channel, seq: (s.signalOut?.seq ?? 0) + 1 } };
     }
+    case "signal_ack":
+      return acked(s, e.channel);
     case "mic_kill":
       if (!s.controller || e.session === s.session) return s;
       return { ...s, killOut: { session: e.session, seq: (s.killOut?.seq ?? 0) + 1 } };
@@ -568,10 +582,15 @@ export function ringingFrom(s: PanelState, now: number): string | null {
   return s.roster.find((r) => r.session === c.peer)?.name ?? "";
 }
 
-/** The session whose call signal flashes channel `ch` now (`now` in the `server` events' clock), or null. */
-export function callSignalFrom(s: PanelState, ch: number, now: number): number | null {
+/** The session whose unacknowledged call signal is on channel `ch`, or null. */
+export function callSignalFrom(s: PanelState, ch: number): number | null {
+  return s.signals[ch]?.from ?? null;
+}
+
+/** Whether the call signal on `ch` is still in its 3 s flash (`now` in the `server` events' clock). */
+export function callSignalFlashing(s: PanelState, ch: number, now: number): boolean {
   const sig = s.signals[ch];
-  return sig && now - sig.at < SIGNAL_FLASH_MS && now >= sig.at ? sig.from : null;
+  return sig !== undefined && now - sig.at < SIGNAL_FLASH_MS;
 }
 
 /** Sessions keying an IFB into this member's ear (IFBs it is the talent of), in order. */

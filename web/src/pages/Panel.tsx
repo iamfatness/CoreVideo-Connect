@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ConnectSession } from "../net/session";
 import { meter } from "../net/media";
-import { activeCall, callSignalFrom, canTalk, ifbToMe, keyedSessions, ringingFrom, SIGNAL_EVERY_MS, SIGNAL_FLASH_MS, stripChannel } from "../state/panel";
+import { activeCall, callSignalFlashing, callSignalFrom, canTalk, ifbToMe, keyedSessions, ringingFrom, SIGNAL_EVERY_MS, SIGNAL_FLASH_MS, stripChannel } from "../state/panel";
 import type { PanelStore } from "../state/store";
 import { CallRows } from "../ui/CallRow";
 import { FeedRow } from "../ui/FeedRow";
@@ -37,7 +37,26 @@ type Props = {
   onFeedInput: (deviceId: string) => void;
   /** Start or stop publishing a feed (App owns the capture and the feed track). */
   onPublish: (feed: number, on: boolean) => void;
+  /** The feed capture while publishing (the publisher's input meter). */
+  feedStream: MediaStream | null;
+  /** Why the last publish could not start ("Input blocked", "No input"), or null. */
+  feedStatus: string | null;
 };
+
+/** Phone widths (the container query's 720 px): the pro keys move into the sticky dock. */
+const PHONE = "(max-width: 720px)";
+function usePhone(): boolean {
+  const [phone, setPhone] = useState(() => typeof matchMedia === "function" && matchMedia(PHONE).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const m = matchMedia(PHONE);
+    const on = () => setPhone(m.matches);
+    on();
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return phone;
+}
 
 /** Hold to talk on the active private call (the key left of 1; tap under 260 ms latches). */
 const CALL_KEY_CODE = "Backquote";
@@ -47,7 +66,8 @@ const KILL_SHOWN_MS = 3_000;
 const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.matches("input:not([type=range]):not([type=button]), select, textarea"));
 
-export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish }: Props) {
+export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish, feedStream, feedStatus }: Props) {
+  const phone = usePhone();
   const s = useSyncExternalStore(store.subscribe, store.get);
   const appRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -222,9 +242,9 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
     };
   }, [ringing, caller, silentRing]);
 
-  // Call signals: each one received plays the tone once and flashes its strip for 3 s. The panel
-  // re-renders when a flash ends, when its own Call keys come back after the 3 s limit, and when a
-  // controller's kill confirmation ends.
+  // Call signals: each one received plays the tone once, flashes its strip for 3 s, then holds until
+  // acknowledged (R41). The panel re-renders when a flash ends, when its own Call keys come back
+  // after the 3 s limit, and when a controller's kill confirmation ends.
   const [clock, setClock] = useState(() => ({ wall: Date.now(), mono: performance.now() }));
   const tick = () => setClock({ wall: Date.now(), mono: performance.now() });
   const signaller = useRef<Signaller | null>(null);
@@ -294,6 +314,25 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
   const showReply = s.channels.some((c) => c.talk);
   const reload = s.reload || (link.kind === "stopped" && link.reload === true);
   const killer = s.killedBy === null ? "" : name(s.killedBy);
+
+  const proKeys = (
+    <ProKeys
+      reply={r}
+      replyWho={replyWho}
+      replyWhat={replyWhat}
+      replyColor={replyCh?.channel.color}
+      replyEnabled={replyEnabled}
+      replyOn={replyOn}
+      showReply={showReply}
+      allTalkGrant={s.allTalkGrant}
+      allTalk={s.allTalk}
+      hasIfbs={s.ifbs.length > 0}
+      canKey={canKey}
+      dispatch={store.dispatch}
+    >
+      <IfbKeys ifbs={s.ifbs} keys={s.ifbKeys} busy={ifbBusy} canKey={canKey} dispatch={store.dispatch} />
+    </ProKeys>
+  );
 
   return (
     <div
@@ -376,8 +415,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
           {s.killedBy !== null && (
             <div className="killbar" role="alert">
               <MicOff />
-              <span>Mic off</span>
-              {killer && <span className="by">{killer}</span>}
+              <span>{killer ? `Mic off · ${killer}` : "Mic off"}</span>
               <button className="ok" type="button" onClick={() => store.dispatch({ type: "kill_dismiss" })}>
                 OK
               </button>
@@ -430,36 +468,23 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
           </div>
         )}
         {s.calls.length > 0 && <CallRows calls={s.calls} roster={s.roster} me={s.session} canCall={up} micOk={canKey} dispatch={store.dispatch} />}
+        {/* On a phone the pro keys ride in the dock (compact, R37), so IFB is never scrolled away. */}
+        {phone && proKeys}
       </div>
-      {s.calls.length === 0 && (
-        <CallRows
-          calls={s.calls}
-          roster={s.roster}
-          me={s.session}
-          canCall={up}
-          micOk={canKey}
-          controller={s.controller}
-          keyed={transmitting}
-          killed={killedRecently}
-          dispatch={store.dispatch}
-        />
-      )}
-      <ProKeys
-        reply={r}
-        replyWho={replyWho}
-        replyWhat={replyWhat}
-        replyColor={replyCh?.channel.color}
-        replyEnabled={replyEnabled}
-        replyOn={replyOn}
-        showReply={showReply}
-        allTalkGrant={s.allTalkGrant}
-        allTalk={s.allTalk}
-        hasIfbs={s.ifbs.length > 0}
-        canKey={canKey}
+      {/* The crew stays in the page during calls too: a controller's Mic off keys never go away. */}
+      <CallRows
+        crew
+        calls={s.calls}
+        roster={s.roster}
+        me={s.session}
+        canCall={up}
+        micOk={canKey}
+        controller={s.controller}
+        keyed={transmitting}
+        killed={killedRecently}
         dispatch={store.dispatch}
-      >
-        <IfbKeys ifbs={s.ifbs} keys={s.ifbKeys} busy={ifbBusy} canKey={canKey} dispatch={store.dispatch} />
-      </ProKeys>
+      />
+      {!phone && proKeys}
       <FeedRow
         feeds={s.feeds}
         listen={s.feedListen}
@@ -472,13 +497,15 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
         onFeedInput={onFeedInput}
         canPublish={up}
         onPublish={onPublish}
+        meterStream={feedStream}
+        status={feedStatus}
         dispatch={store.dispatch}
       />
       <main className="grid">
         {s.channels.map((c, i) => {
           const id = c.channel.id;
           const sessions = s.talking[id] ?? [];
-          const from = callSignalFrom(s, id, clock.wall);
+          const from = callSignalFrom(s, id);
           return (
             <Tile
               key={id}
@@ -495,6 +522,8 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
               active={sessions.length > 0}
               micMissing={!micStream}
               signalFrom={from === null ? null : name(from)}
+              signalFlashing={callSignalFlashing(s, id, clock.wall)}
+              signalRefused={s.signalRefused === id && signalLocked}
               signalSent={signalLocked && s.signalOut?.channel === id}
               canSignal={up && c.talk && !signalLocked}
               dispatch={store.dispatch}

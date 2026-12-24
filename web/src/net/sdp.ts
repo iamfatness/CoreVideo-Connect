@@ -1,5 +1,16 @@
 // Offer munging (spec: Opus 48 kHz, uplink mono 10 ms frames with in-band FEC, downlink stereo).
-// Only the Opus fmtp lines change; every other line is passed through byte for byte. The offer has
+// The Opus fmtp lines change and transport-wide congestion control is left out; every other line
+// is passed through byte for byte.
+//
+// Why no transport-cc: with a second active audio stream (the feed publishing, or even an idle
+// active encoding) a talker's voice reached listeners with some bursts weak or smeared: the browser
+// specs heard 9-11 of 15 bursts. Leaving transport-cc out of the offer brings it to 15 of 15
+// (2026-12-24, feeds.spec.ts "publisher that also talks"); Chrome's stats showed no loss either way.
+// Most likely mechanism (inferred, not traced in the node): transport-cc turns on Chrome's send-side
+// bandwidth estimation for audio, which probes with padding-only RTP on the audio SSRCs; those take
+// RTP sequence numbers, the node drops padding before its jitter buffer, and the buffer counts each
+// as a lost frame (FEC or concealment, then a standing frame dropped). The panel sends fixed-rate
+// Opus (32 / 64 kbit/s) and needs no estimate. The offer has
 // one audio m-line per transceiver, in order: voice (mic up ~32 kbit/s, mix down), then the feed
 // uplink (program audio, ~64 kbit/s). Each m-section gets its own fmtp line: under BUNDLE both
 // sections share the Opus payload type, so the parameters are set per section, never globally.
@@ -36,8 +47,14 @@ export function mungeOffer(sdp: string): string {
     audio++;
     out.push(...mungeSection(sec, rate));
   }
-  return out.join(eol);
+  // No Opus anywhere: nothing of ours to send, the offer is passed through untouched.
+  if (!lines.some((l) => OPUS_RTPMAP.test(l))) return sdp;
+  return out.filter((l) => !TRANSPORT_CC.test(l)).join(eol);
 }
+
+const OPUS_RTPMAP = /^a=rtpmap:\d+ opus\/48000(\/\d+)?$/i;
+/** The transport-wide congestion control feedback and header extension lines. */
+const TRANSPORT_CC = /^a=(rtcp-fb:\d+ transport-cc|extmap:\d+ \S*transport-wide-cc\S*)$/;
 
 function mungeSection(lines: string[], rate: string): string[] {
   const pts = new Set<string>();

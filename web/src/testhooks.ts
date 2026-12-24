@@ -26,9 +26,9 @@ const SEED = 0x5eed;
 
 type MicMode = "chirp" | "deny" | "absent";
 type FeedMode = "chirp" | "tone";
-/** The feed tone: 1 kHz at -34 dBFS (under the chirp probe's -12 dBFS bursts, so a talker over it is still detected) (the IFB duck spec measures its level at the talent). */
+/** The feed tone: 1 kHz at -20 dBFS (the IFB duck spec measures its level at the talent). */
 const TONE_HZ = 1000;
-const TONE_DBFS = -34;
+const TONE_DBFS = -20;
 
 declare global {
   interface Window {

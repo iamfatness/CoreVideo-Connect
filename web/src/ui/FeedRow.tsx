@@ -2,7 +2,8 @@
 // normal state (as on a strip); a feed without a source is loud ("No source", dashed, dimmed), and a
 // feed ducked under an IFB says so. A publisher picks the input and presses Publish.
 
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
+import { meter } from "../net/media";
 import type { FeedView } from "../protocol/FeedView";
 import { MAX_LEVEL_DB, MIN_LEVEL_DB, type FeedListen, type PanelEvent } from "../state/panel";
 import { Ear, EarOff, Program } from "./icons";
@@ -23,8 +24,23 @@ export type FeedRowProps = {
   onFeedInput: (deviceId: string) => void;
   canPublish: boolean;
   onPublish: (feed: number, on: boolean) => void;
+  /** The publisher's capture, metered on its card while publishing. */
+  meterStream: MediaStream | null;
+  /** Why the last publish did not start ("Input blocked", "No input"), or null. */
+  status: string | null;
   dispatch: (e: PanelEvent) => void;
 };
+
+/** The feed input's level while publishing (the same meter as the mic chip). */
+function InputMeter({ stream }: { stream: MediaStream }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => (ref.current ? meter(stream, ref.current) : undefined), [stream]);
+  return (
+    <span className="meter" ref={ref} aria-hidden="true">
+      <i />
+    </span>
+  );
+}
 
 export function FeedRow(p: FeedRowProps) {
   if (p.feeds.length === 0) return null;
@@ -128,7 +144,8 @@ export function FeedRow(p: FeedRowProps) {
                   >
                     Publish
                   </button>
-                  {p.busy === f.id && <span className="status-bad pubstate">In use</span>}
+                  {mine && p.meterStream && <InputMeter stream={p.meterStream} />}
+                  {!mine && (p.busy === f.id || p.status) && <span className="status-bad pubstate">{p.busy === f.id ? "In use" : p.status}</span>}
                 </div>
               )}
             </li>

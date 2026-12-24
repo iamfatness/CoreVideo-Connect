@@ -36,7 +36,7 @@ body[data-frame="phone"] .app { width: 390px; height: 844px; min-height: 0; over
   --inverse: oklch(18% 0.03 260); --on-inverse: oklch(98% 0 0);
   --ok: oklch(52% 0.13 150); --warn: oklch(55% 0.14 70); --bad: oklch(53% 0.19 25);
   --ch-l: 56%; --ch-c: 0.16; --glow: 34%; --on-ch: oklch(99% 0 0);
-  --ifb: oklch(50% 0.17 300); --on-bad: oklch(99% 0 0);
+  --ifb: oklch(50% 0.17 300); --on-bad: oklch(99% 0 0); --call: oklch(50% 0.15 250);
   --tally-pgm: oklch(55% 0.22 27); --tally-pvw: oklch(50% 0.16 148); --on-tally: oklch(99% 0 0);
   color-scheme: light;
 }
@@ -46,7 +46,7 @@ body[data-frame="phone"] .app { width: 390px; height: 844px; min-height: 0; over
   --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
   --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
   --ch-l: 76%; --ch-c: 0.15; --glow: 42%; --on-ch: oklch(16% 0.03 262);
-  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262);
+  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262); --call: oklch(76% 0.13 250);
   --tally-pgm: oklch(66% 0.22 27); --tally-pvw: oklch(76% 0.19 148); --on-tally: oklch(16% 0.03 262);
   color-scheme: dark;
 } }
@@ -56,7 +56,7 @@ body[data-frame="phone"] .app { width: 390px; height: 844px; min-height: 0; over
   --inverse: oklch(97% 0.005 255); --on-inverse: oklch(16% 0.03 262);
   --ok: oklch(78% 0.15 150); --warn: oklch(82% 0.14 80); --bad: oklch(72% 0.17 25);
   --ch-l: 76%; --ch-c: 0.15; --glow: 42%; --on-ch: oklch(16% 0.03 262);
-  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262);
+  --ifb: oklch(76% 0.14 300); --on-bad: oklch(16% 0.03 262); --call: oklch(76% 0.13 250);
   --tally-pgm: oklch(66% 0.22 27); --tally-pvw: oklch(76% 0.19 148); --on-tally: oklch(16% 0.03 262);
   color-scheme: dark;
 }
@@ -100,7 +100,7 @@ kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; 
 .alertbar .btn { margin-left: auto; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-weight: 600; }
 .btn.primary { background: var(--inverse); color: var(--on-inverse); border-color: var(--inverse); }
-.btn.go { background: var(--ok); color: var(--on-ch); border-color: var(--ok); }
+.btn.go { background: var(--call); color: var(--on-ch); border-color: var(--call); }
 .btn.stop { border-color: var(--bad); color: var(--bad); background: transparent; }
 
 /* Calls + crew row */
@@ -113,10 +113,10 @@ kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; 
 .person[aria-disabled="true"] .dot { background: var(--ink-3); }
 .person small { color: var(--ink-3); font-size: 13px; }
 .call { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; padding: 8px 8px 8px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
-.call.ringing { border-color: var(--ok); background: color-mix(in oklch, var(--ok) 14%, var(--surface)); }
+.call.ringing { border-color: var(--call); background: color-mix(in oklch, var(--call) 14%, var(--surface)); }
 .call .who { font: 700 18px/1.1 "Barlow Semi Condensed", sans-serif; }
 .call .role { color: var(--ink-2); }
-.call .ic.ring { width: 24px; height: 24px; color: var(--ok); }
+.call .ic.ring { width: 24px; height: 24px; color: var(--call); }
 @media (prefers-reduced-motion: no-preference) { .call.ringing .ring { animation: ring 1s ease-in-out infinite; } }
 @keyframes ring { 0%,100% { transform: rotate(0) } 20% { transform: rotate(-14deg) } 40% { transform: rotate(12deg) } 60% { transform: rotate(-6deg) } }
 .call .acts { margin-left: auto; display: flex; gap: 8px; }
@@ -138,12 +138,12 @@ kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; 
 .talk:hover { background: color-mix(in oklch, var(--ch) 12%, transparent); }
 .talk[aria-pressed="true"] { background: var(--ch); color: var(--on-ch); }
 .talk[aria-disabled="true"] { border-style: dashed; border-color: var(--line); color: var(--ink-3); cursor: not-allowed; background: transparent; }
-.plate { display: grid; place-items: center; min-height: 96px; border-radius: 10px; border: 1px solid var(--line); color: var(--ink-3); font: 700 15px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; text-transform: uppercase; }
 .lis { display: flex; align-items: center; gap: 10px; }
 .ear { display: grid; place-items: center; width: 44px; height: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--raise); color: var(--ink-3); flex: none; }
 .ear .on, .ear[aria-pressed="true"] .off { display: none; }
 .ear[aria-pressed="true"] .on { display: block; }
-.ear[aria-pressed="true"] { background: var(--ch); border-color: var(--ch); color: var(--on-ch); }
+.ear[aria-pressed="true"] { background: color-mix(in oklab, var(--ch) 16%, var(--raise)); border-color: color-mix(in oklab, var(--ch) 60%, var(--line)); color: var(--ch); }
+.tile[data-talk="no"] .lis { grid-row: 4; }
 .tile[data-listening="off"] { --glow: 8%; }
 .tile[data-listening="off"] h2, .tile[data-listening="off"] .who { color: var(--ink-3); }
 input[type=range] { --v: 50%; -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 40px; background: transparent; cursor: pointer; }
@@ -184,7 +184,7 @@ body[data-frame="phone"] .tally-frame { position: absolute; border-radius: 28px;
 .chip.tally b { color: inherit; }
 .chip.tally[data-tally="program"] { background: var(--tally-pgm); border-color: var(--tally-pgm); color: var(--on-tally); }
 .chip.tally[data-tally="preview"] { background: var(--tally-pvw); border-color: var(--tally-pvw); color: var(--on-tally); }
-.chip.tally[data-tally="no-signal"] { border: 2px dashed var(--bad); color: var(--bad); }
+.chip.tally[data-tally="no-signal"] { border: 2px dashed var(--ink-3); color: var(--ink-2); }
 .chip.tally[data-tally="no-signal"] b { color: var(--ink); }
 .chip.ifbear { background: var(--ifb); border-color: var(--ifb); color: var(--on-ch); font-weight: 700; }
 .chip.ifbear b { color: inherit; font: 700 15px/1 "Barlow Semi Condensed", sans-serif; letter-spacing: .08em; }
@@ -196,7 +196,8 @@ body[data-frame="phone"] .tally-frame { position: absolute; border-radius: 28px;
 .pp .person { border-radius: 20px 0 0 20px; }
 .kill { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 0 10px; margin-left: -1px; border: 1px solid var(--line); border-radius: 0 20px 20px 0; background: var(--surface); color: var(--ink-2); white-space: nowrap; font-weight: 600; font-size: 14px; }
 .kill .ic { width: 18px; height: 18px; }
-.pp[data-keyed="on"] .kill { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
+.pp[data-keyed="on"] .person { background: var(--inverse); border-color: var(--inverse); color: var(--on-inverse); }
+.pp[data-keyed="on"] .person small { color: inherit; }
 .pkeys { display: flex; flex-wrap: wrap; gap: 10px; flex: 1; min-width: 0; }
 .pkey { position: relative; width: auto; min-width: 196px; max-width: 300px; min-height: 72px; grid-template-columns: auto minmax(0, 1fr); place-items: center start; column-gap: 10px; row-gap: 2px; padding: 10px 40px 10px 14px; text-align: left; border-color: color-mix(in oklab, var(--ch) 55%, var(--line)); }
 .pkey .ic { grid-row: 1 / 3; width: 24px; height: 24px; }
@@ -238,9 +239,16 @@ body[data-frame="phone"] .tally-frame { position: absolute; border-radius: 28px;
   .top .br { display: block; flex: 1 0 100%; height: 0; }
   .chip.ifbear .who { display: none; }
   .kill span { display: none; }
-  .pkeys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .pkey { width: auto; min-height: 64px; padding-right: 12px; }
-  .pkey kbd { display: none; }
+  /* R37: on a phone the Keys row sits in the sticky dock (the real panel's dock): compact 48 px keys. */
+  .pkeys { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; max-height: 102px; overflow-y: auto; }
+  .talk.pkey { width: auto; min-width: 0; max-width: none; min-height: 48px; height: 48px; padding: 4px 6px; column-gap: 4px; }
+  .pkey span, .pkey small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; letter-spacing: .01em; }
+  .pkey .ic { grid-row: auto; width: 18px; height: 18px; }
+  .pkey span { font-size: 15px; }
+  .pkey small, .pkey kbd { display: none; }
+  .pkey.reply { grid-column: span 2; }
+  .pkey.reply span { display: none; }
+  .pkey.reply small { display: block; font-weight: 700; color: inherit; }
   .feed { width: 100%; }
   .keys, .top .me { display: none; }
   .top .spacer { display: none; }
@@ -260,7 +268,7 @@ body[data-frame="phone"] .tally-frame { position: absolute; border-radius: 28px;
   .who { font-size: 16px; }
   .tile kbd { display: none; }
   .tile h2 { font-size: 18px; }
-  .talk, .plate { min-height: 72px; }
+  .talk { min-height: 72px; }
 }
 </style>
 </head>
@@ -509,8 +517,8 @@ function tile(c) {
   const key = c.n <= 9 ? `<kbd>${c.n}</kbd>` : '';
   const mid = c.talk
     ? `<button class="talk" type="button" data-talk="${c.n}" aria-label="Talk ${c.name}">${S.mic ? '' : ICON.micOff}<span>Talk</span><small data-latch="${c.n}"></small></button>`
-    : `<div class="plate">Listen</div>`;
-  return `<section class="tile" data-strip="${c.n}" data-signal="${S.signal === c.n ? 'on' : 'off'}" aria-label="${c.n} ${esc(c.name)}">
+    : '';
+  return `<section class="tile" data-strip="${c.n}" data-talk="${c.talk ? 'yes' : 'no'}" data-signal="${S.signal === c.n ? 'on' : 'off'}" aria-label="${c.n} ${esc(c.name)}">
     <header><span class="num" aria-hidden="true">${c.n}</span><h2>${esc(c.name)}</h2>${key}</header>
     <div class="whorow"><p class="who" data-talkers="${c.n}"></p>${c.talk ? `<button class="sig" type="button" aria-label="Call ${esc(c.name)}">${ICON.flash}<span>Call</span></button>` : ''}</div>
     ${mid}
@@ -582,7 +590,7 @@ window.RENDER = {
       ${S.link === 'up' ? `<span class="chip"><span class="status-ok">${ICON.link}</span><b>42 ms</b></span>` : `<span class="chip"><span class="status-bad">${ICON.linkOff}</span><b>Offline</b></span>`}
       <button class="leave" type="button" data-action="leave" aria-label="Leave">${ICON.leave}<span>Leave</span></button>
       <div class="livebar" role="status">${ICON.mic}<span>Mic on</span><span data-live-label></span><span class="meter"><i></i></span></div>
-      ${S.killed ? `<div class="killbar" role="alert">${ICON.micOff}<span>Mic off</span><span class="by">${esc(S.killed)}</span><button class="ok" type="button" data-action="retry">OK</button></div>` : ''}
+      ${S.killed ? `<div class="killbar" role="alert">${ICON.micOff}<span>Mic off · ${esc(S.killed)}</span><button class="ok" type="button" data-action="retry">OK</button></div>` : ''}
     </header>
     ${S.link === 'down' ? `<div class="alertbar bad" role="alert">${ICON.linkOff}<span>Reconnecting · attempt 3</span><button class="btn" type="button" data-action="reconnect">Retry now</button></div>` : ''}
     ${!S.mic ? `<div class="alertbar bad" role="alert">${ICON.micOff}<span>Mic blocked</span><button class="btn" type="button" data-action="allow-mic">Allow mic</button></div>` : ''}

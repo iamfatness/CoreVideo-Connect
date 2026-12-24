@@ -23,19 +23,22 @@ type Props = {
   me: number;
   canCall: boolean;
   micOk: boolean;
+  /** Render the crew row (always in the page, calls or not, so a controller's Mic off keys never
+   *  go away); otherwise the call rows. */
+  crew?: boolean;
   /** This member may kill other mics: each crew pill gets a Mic off key. */
   controller?: boolean;
-  /** Sessions transmitting now (their Mic off key is lit). */
+  /** Sessions transmitting now (their pill is lit). */
   keyed?: Set<number>;
   /** Sessions killed in the last few seconds (the controller's confirmation). */
   killed?: Set<number>;
   dispatch: (e: PanelEvent) => void;
 };
 
-/** Calls while there are any (one row each), otherwise the crew to call. */
-export function CallRows({ calls, roster, me, canCall, micOk, controller = false, keyed, killed, dispatch }: Props) {
+/** The crew row (`crew`), or one row per call. */
+export function CallRows({ calls, roster, me, canCall, micOk, crew: crewRow = false, controller = false, keyed, killed, dispatch }: Props) {
   const name = (s: number) => roster.find((r) => r.session === s)?.name ?? "";
-  if (calls.length === 0) {
+  if (crewRow) {
     const crew = roster.filter((r) => r.session !== me);
     return (
       <section className="row" aria-label="Crew">

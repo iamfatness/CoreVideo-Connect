@@ -7,6 +7,7 @@ import type { FeedView } from "../protocol/FeedView";
 import type { IfbView } from "../protocol/IfbView";
 import {
   activeCall,
+  callSignalFlashing,
   callSignalFrom,
   canTalk,
   ifbToMe,
@@ -300,6 +301,17 @@ describe("phase 1 keys, feeds and tally", () => {
     r = run(r.s, { type: "ifb_release", ifb: 2, at: 1000 });
     expect(txEnabled(r.s)).toBe(false);
     expect(r.sent).toEqual([{ type: "ifb_key", ifb: 2, action: "up" }]);
+    // Hold-only (ruling R40): a tap never latches an IFB; Shift latches on purpose.
+    r = run(r.s, { type: "ifb_press", ifb: 2, at: 2000 }, { type: "ifb_release", ifb: 2, at: 2010 });
+    expect(r.s.ifbKeys).toEqual({});
+    expect(txEnabled(r.s)).toBe(false);
+    expect(r.sent).toEqual([
+      { type: "ifb_key", ifb: 2, action: "down" },
+      { type: "ifb_key", ifb: 2, action: "up" },
+    ]);
+    r = run(r.s, { type: "ifb_latch", ifb: 2 }, { type: "ifb_release", ifb: 2, at: 3000 });
+    expect(r.s.ifbKeys[2]).toEqual({ mode: "latched" });
+    expect(run(r.s, { type: "ifb_latch", ifb: 2 }).s.ifbKeys).toEqual({});
     // Without the grants (or an IFB not in the view) nothing keys.
     const plain = run(live(), { type: "all_press", at: 0 }, { type: "ifb_press", ifb: 1, at: 0 });
     expect(txEnabled(plain.s)).toBe(false);
@@ -391,15 +403,28 @@ describe("phase 1 keys, feeds and tally", () => {
     expect(run(s, srv({ type: "reply_target", target: null }), { type: "reply_release", at: 900 }).sent).toEqual([{ type: "key", channel: 2, action: "up" }]);
   });
 
-  it("reducer_call_signal_flash_expires_3s", () => {
+  it("reducer_call_signal_holds_until_acknowledged", () => {
     const s = run(pro(), srv({ type: "call_signal", channel: 2, from: 9 }, 1000)).s;
-    expect(callSignalFrom(s, 2, 1000)).toBe(9);
-    expect(callSignalFrom(s, 2, 1000 + SIGNAL_FLASH_MS - 1)).toBe(9);
-    expect(callSignalFrom(s, 2, 1000 + SIGNAL_FLASH_MS)).toBeNull();
-    expect(callSignalFrom(s, 1, 1000)).toBeNull();
-    // A second signal restarts the flash.
-    const again = run(s, srv({ type: "call_signal", channel: 2, from: 11 }, 3500)).s;
-    expect(callSignalFrom(again, 2, 5000)).toBe(11);
+    expect(callSignalFrom(s, 2)).toBe(9);
+    expect(callSignalFrom(s, 1)).toBeNull();
+    // Flashes 3 s, then holds a steady indication until acknowledged (ruling R41).
+    expect(callSignalFlashing(s, 2, 1000 + SIGNAL_FLASH_MS - 1)).toBe(true);
+    expect(callSignalFlashing(s, 2, 1000 + SIGNAL_FLASH_MS)).toBe(false);
+    expect(callSignalFrom(s, 2)).toBe(9);
+    // A second signal restarts the flash and names the new caller.
+    const again = run(s, srv({ type: "call_signal", channel: 2, from: 11 }, 60_000)).s;
+    expect(callSignalFrom(again, 2)).toBe(11);
+    expect(callSignalFlashing(again, 2, 61_000)).toBe(true);
+    // Acknowledged by a click on the strip, or by talking on it (key, latch or reply).
+    expect(callSignalFrom(run(s, { type: "signal_ack", channel: 2 }).s, 2)).toBeNull();
+    expect(callSignalFrom(run(s, { type: "press", channel: 2, at: 5000 }).s, 2)).toBeNull();
+    expect(callSignalFrom(run(s, { type: "latch", channel: 2 }).s, 2)).toBeNull();
+    const rep = run(s, srv({ type: "reply_target", target: { type: "channel", channel: 2, from: 9 } }), { type: "reply_press", at: 0 });
+    expect(callSignalFrom(rep.s, 2)).toBeNull();
+    // Talking on another strip leaves it.
+    expect(callSignalFrom(run(s, { type: "press", channel: 1, at: 5000 }).s, 2)).toBe(9);
+    // A lost link clears it.
+    expect(callSignalFrom(run(s, { type: "connection_lost" }).s, 2)).toBeNull();
     // Sending: once per 3 s, only on a channel this member may talk on.
     let r = run(pro(), { type: "call_signal", channel: 1, at: 0 });
     expect(r.sent).toEqual([{ type: "call_signal", channel: 1 }]);
@@ -408,6 +433,11 @@ describe("phase 1 keys, feeds and tally", () => {
     r = run(r.s, { type: "call_signal", channel: 2, at: 3000 });
     expect(r.sent).toEqual([{ type: "call_signal", channel: 2 }]);
     expect(run(pro(), { type: "call_signal", channel: 3, at: 0 }).sent).toEqual([]);
+    // The node's RateLimited refusal marks that strip's signal as not sent.
+    r = run(r.s, srv({ type: "error", code: "rate_limited", message: "call signal" }));
+    expect(r.s.signalRefused).toBe(2);
+    expect(r.s.link).toBe("up");
+    expect(run(r.s, { type: "call_signal", channel: 1, at: 7000 }).s.signalRefused).toBeNull();
   });
 
   it("reducer_tally_no_signal_never_keeps_colour", () => {

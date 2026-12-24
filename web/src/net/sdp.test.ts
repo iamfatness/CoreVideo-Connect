@@ -67,7 +67,8 @@ describe("mungeOffer", () => {
   });
 
   it("munge_leaves_non_opus_lines_untouched", () => {
-    const before = OFFER.split("\r\n");
+    // transport-cc is left out on purpose (sdp.ts); every other line is kept as it was.
+    const before = OFFER.split("\r\n").filter((l) => !l.includes("transport-cc"));
     const after = mungeOffer(OFFER).split("\r\n");
     expect(after.length).toBe(before.length);
     before.forEach((line, i) => {
@@ -114,6 +115,16 @@ describe("mungeOffer", () => {
     const f2 = o2.filter((l) => l.startsWith("a=fmtp:111 "));
     expect(f2.map((l) => params(l).get("maxaveragebitrate"))).toEqual(["32000", "64000"]);
     expect(o2.indexOf(f2[1]!)).toBeGreaterThan(o2.indexOf("a=mid:1"));
+  });
+
+  it("munge_leaves_out_transport_cc", () => {
+    const offer = OFFER.replace("a=rtcp-mux\r\n", "a=rtcp-mux\r\na=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n");
+    expect(offer).toContain("transport-wide-cc");
+    expect(offer).toContain("a=rtcp-fb:111 transport-cc");
+    const out = mungeOffer(offer);
+    expect(out).not.toMatch(/transport-cc|transport-wide-cc/);
+    expect(out).toContain("a=rtcp-mux");
+    expect(out).toContain("a=rtpmap:111 opus/48000/2");
   });
 
   it("munge_without_opus_is_identity", () => {

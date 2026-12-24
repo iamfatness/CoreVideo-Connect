@@ -6,7 +6,7 @@
 import { expect, test } from "@playwright/test";
 import { join, latch } from "./helpers";
 
-test("call signal flashes B's strip and plays the tone; A's Call key holds off 3 s", async ({ browser }) => {
+test("call signal flashes B's strip, plays the tone once and holds until B acknowledges; A's Call key holds off 3 s", async ({ browser }) => {
   const a = await join(browser, "a");
   const b = await join(browser, "b");
   const c = await join(browser, "c");
@@ -14,7 +14,8 @@ test("call signal flashes B's strip and plays the tone; A's Call key holds off 3
   expect(await tones()).toBe(0);
   const call = a.getByRole("button", { name: "Call Production" });
   await call.click();
-  await expect(b.locator('[data-channel="1"]')).toHaveAttribute("data-signal", "on");
+  const strip = b.locator('[data-channel="1"]');
+  await expect(strip).toHaveAttribute("data-signal", "flash");
   await expect(b.locator('[data-channel="1"] .who')).toHaveText("Call · Kim Hale");
   await expect.poll(tones).toBe(1);
   // C does not listen on 1: nothing.
@@ -22,10 +23,25 @@ test("call signal flashes B's strip and plays the tone; A's Call key holds off 3
   // The sender's Call key shows it went and holds off (the node allows one per 3 s).
   await expect(call).toHaveAttribute("aria-pressed", "true");
   await expect(a.getByRole("button", { name: "Call Director" })).toHaveAttribute("aria-disabled", "true");
-  // The flash ends after 3 s; the Call keys come back.
-  await expect(b.locator('[data-channel="1"]')).toHaveAttribute("data-signal", "off", { timeout: 4500 });
+  // The flash ends after 3 s and the strip holds the call until B acknowledges it (R41); the
+  // sender's Call keys come back. The tone played once.
+  await expect(strip).toHaveAttribute("data-signal", "on", { timeout: 4500 });
   await expect(call).toHaveAttribute("aria-pressed", "false", { timeout: 4500 });
   await expect(call).not.toHaveAttribute("aria-disabled", "true");
+  await b.waitForTimeout(1500);
+  await expect(strip).toHaveAttribute("data-signal", "on");
+  await expect(b.locator('[data-channel="1"] .who')).toHaveText("Call · Kim Hale");
+  expect(await tones()).toBe(1);
+  // A click on the strip acknowledges it.
+  await strip.locator("h2").click();
+  await expect(strip).toHaveAttribute("data-signal", "off");
+  // So does talking on it.
+  await a.getByRole("button", { name: "Call Production" }).click();
+  await expect(strip).toHaveAttribute("data-signal", "flash");
+  await expect.poll(tones).toBe(2);
+  await latch(b, 1);
+  await expect(strip).toHaveAttribute("data-signal", "off");
+  await latch(b, 1);
   for (const p of [a, b, c]) await p.context().close();
 });
 
@@ -45,7 +61,7 @@ test("mic kill clears B's latched key and B's keys stay cleared; B stays connect
   await expect(b.locator(".app")).toHaveAttribute("data-killed", "on");
   const alert = b.getByRole("alert").filter({ hasText: "Mic off" });
   await expect(alert).toBeVisible();
-  await expect(alert).toContainText("Kim Hale");
+  await expect(alert).toContainText("Mic off · Kim Hale");
   await expect(b.getByRole("button", { name: "Talk Production" })).toHaveAttribute("aria-pressed", "false");
   await expect(b.getByRole("button", { name: "Talk TD" })).toHaveAttribute("aria-pressed", "false");
   // The controller sees the kill land: B no longer transmits.
@@ -66,6 +82,37 @@ test("mic kill clears B's latched key and B's keys stay cleared; B stays connect
   await expect(a.locator('[data-channel="1"]')).toHaveAttribute("data-active", "on");
   await b.keyboard.press("Escape");
   for (const p of [a, b]) await p.context().close();
+});
+
+test("a controller in a call still kills B's mic from the crew row", async ({ browser }) => {
+  const a = await join(browser, "a");
+  const b = await join(browser, "b");
+  const c = await join(browser, "c");
+  await a.getByRole("button", { name: "Call Ray Moss" }).click();
+  await c.getByRole("button", { name: "Answer" }).click();
+  await expect(a.getByRole("button", { name: "Talk to Ray Moss" })).toBeVisible();
+  await latch(b, 1);
+  const pill = a.locator(".crew li").filter({ hasText: "Sam Ortiz" });
+  await expect(pill).toHaveAttribute("data-keyed", "on");
+  await a.getByRole("button", { name: "Mic off Sam Ortiz" }).click();
+  await expect(b.locator(".app")).toHaveAttribute("data-killed", "on");
+  await expect(b.locator(".app")).toHaveAttribute("data-live", "off");
+  await expect(b.getByRole("alert").filter({ hasText: "Mic off · Kim Hale" })).toBeVisible();
+  await expect(pill).toHaveAttribute("data-keyed", "off");
+  // The call is untouched.
+  await expect(a.getByRole("button", { name: "Talk to Ray Moss" })).toBeVisible();
+  // Also while ringing: B rings C, A kills B's key again.
+  await a.getByRole("button", { name: "Hang up" }).click();
+  // Past the node's 500 ms kill guard (a press inside it is undone and re-killed, as it should be).
+  await b.waitForTimeout(800);
+  await latch(b, 1);
+  await expect(pill).toHaveAttribute("data-keyed", "on");
+  await a.getByRole("button", { name: "Call Sam Ortiz" }).click();
+  await expect(b.getByRole("button", { name: "Answer" })).toBeVisible();
+  await a.getByRole("button", { name: "Mic off Sam Ortiz" }).click();
+  await expect(b.locator(".app")).toHaveAttribute("data-killed", "on");
+  await expect(b.locator(".app")).toHaveAttribute("data-live", "off");
+  for (const p of [a, b, c]) await p.context().close();
 });
 
 test("reply binds to the last talker; all-talk lights every talk strip and never latches on a tap", async ({ browser }) => {

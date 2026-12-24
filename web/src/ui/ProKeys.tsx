@@ -25,6 +25,8 @@ type KeyProps = {
   onRelease: (at: number) => void;
   onLatch: () => void;
   testId?: string;
+  /** Reply with a bound target: the compact (phone dock) key shows the target, not the label. */
+  hasTarget?: boolean;
 };
 
 export function PanelKey(p: KeyProps) {
@@ -52,6 +54,7 @@ export function PanelKey(p: KeyProps) {
       type="button"
       data-testid={p.testId}
       data-active={p.active ? "on" : "off"}
+      data-target={p.hasTarget ? "yes" : undefined}
       aria-pressed={p.on ? "true" : "false"}
       aria-disabled={p.enabled ? undefined : "true"}
       aria-keyshortcuts={p.cap ? `${p.cap} Shift+${p.cap}` : undefined}
@@ -104,6 +107,7 @@ export function ProKeys(p: ProKeysProps) {
           <PanelKey
             className="reply"
             testId="reply"
+            hasTarget={p.reply !== null}
             label="Reply"
             sub={p.reply ? target : "—"}
             on={p.replyOn}

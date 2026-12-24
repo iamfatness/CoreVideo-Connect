@@ -96,10 +96,11 @@ export class ConnectSession {
     if (track) track.enabled = false;
     const tr = pc.addTransceiver(track ?? "audio", { direction: "sendrecv", streams: [] });
     // The feed m-line is offered by every panel (the node answers it recvonly) so publishing never
-    // renegotiates; it carries nothing until `setFeedTrack`. Its encoding stays inactive until then:
-    // an idle but active second audio sender made Chrome's voice packets arrive unevenly (node
-    // jitter-buffer underruns; the browser isolation spec heard 11 of 15 bursts, against 15 of 15
-    // with the encoding inactive or no feed line).
+    // renegotiates; it carries nothing until `setFeedTrack`, and its encoding stays inactive until
+    // then. Cause, found by elimination, of the voice damage a second audio sender did (bursts weak or smeared, 9-11
+    // of 15 heard): Chrome's transport-cc send-side bandwidth probing, which the offer now leaves out
+    // (see sdp.ts for the evidence and the likely mechanism); publishing and talking at once is
+    // proven by tests/e2e-browser/feeds.spec.ts.
     const feedTr = pc.addTransceiver("audio", { direction: "sendonly", streams: [], sendEncodings: [{ active: false }] });
     const remote = new MediaStream();
     pc.addEventListener("track", (e) => {

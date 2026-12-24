@@ -68,6 +68,33 @@ test("feeds: B assigned hears D's program feed, C unassigned hears nothing", asy
   for (const p of [b, c, d]) await p.context().close();
 });
 
+// A panel that publishes a feed and talks at once: its voice must arrive as cleanly as without the
+// feed (the feed sender's encoding is inactive until publishing, see web/src/net/session.ts). D
+// publishes the chirp feed (to B) and latches Production; A, on Production without the feed, hears
+// every voice burst.
+test("feeds: a publisher that also talks is heard on every burst", async ({ browser }) => {
+  const d = await join(browser, "d", "chirp", { feed: "chirp" });
+  const a = await join(browser, "a");
+  const b = await join(browser, "b");
+  await publishFeed(d);
+  await latch(d, 1);
+  await expect(a.locator('[data-channel="1"]')).toHaveAttribute("data-active", "on");
+  await expect(b.locator('.feed[data-feed="1"]')).toHaveAttribute("data-live", "on");
+  await a.waitForTimeout(1500);
+  await a.evaluate(() => window.__connectTest!.reset());
+  const from = Date.now();
+  await a.waitForTimeout(31_000);
+  const emits = (await d.evaluate(() => window.__connectTest!.emits())).filter((t) => t >= from + 100 && t <= Date.now() - 1000).slice(0, 15);
+  const ha = await heard(a, "feeds-publish-and-talk-a");
+  const got = match(emits, ha.onsetsWall).filter((x) => x !== null).length;
+  console.log(`feeds publish+talk: A detected ${got}/${emits.length} of D's voice (max ${ha.maxRmsDbfs.toFixed(1)} dBFS)`);
+  expect(emits.length).toBe(15);
+  expect(got).toBe(15);
+  // The feed kept flowing to B meanwhile.
+  await expect(b.locator('.feed[data-feed="1"]')).toHaveAttribute("data-live", "on");
+  for (const p of [a, b, d]) await p.context().close();
+});
+
 test("feeds: a publisher's tab closing marks the feed not live within 3 s", async ({ browser }) => {
   const d = await join(browser, "d", "chirp", { feed: "chirp" });
   const b = await join(browser, "b");

@@ -17,6 +17,10 @@ declare global {
   }
 }
 
+/** The feed this panel publishes. `retry`: a re-publish after a reconnect may wait 1 s and try once
+ *  more when the node still holds the feed for the old session ("available", then "waiting"). */
+type FeedCapture = { feed: number; stream: MediaStream; retry: "none" | "available" | "waiting" };
+
 type Stage =
   | { kind: "join"; busy: string | null; status: string | null; nameError: boolean }
   | { kind: "starting"; since: number }
@@ -102,7 +106,16 @@ export function App() {
   const [feedInput, setFeedInput] = useState("");
   /** The feed this panel publishes and its capture: kept across reconnects, so program audio
    *  resumes on the new session without the operator pressing Publish again. */
-  const feedRef = useRef<{ feed: number; stream: MediaStream } | null>(null);
+  const feedRef = useRef<FeedCapture | null>(null);
+  /** The capture's stream for the publisher's meter, and why the last publish did not start. */
+  const [feedStream, setFeedStream] = useState<MediaStream | null>(null);
+  const [feedStatus, setFeedStatus] = useState<string | null>(null);
+  /** One publish change at a time: a second press while capturing is ignored (no overlapping captures). */
+  const publishBusy = useRef(false);
+  const setFeed = (f: FeedCapture | null) => {
+    feedRef.current = f;
+    setFeedStream(f?.stream ?? null);
+  };
 
   const micRef = useRef<MicChoice>(null);
   micRef.current = mic;
@@ -175,25 +188,43 @@ export function App() {
       }
     }
     session.onMessage((msg) => store.dispatch({ type: "server", msg, at: Date.now() }));
-    // The node refused or dropped the publish (Busy, the grant removed): release the capture.
+    // The node refused or dropped the publish (Busy, the grant removed): release the capture. After a
+    // reconnect the node may still hold the feed for the old session for a moment: one retry, 1 s on.
     store.subscribe(() => {
       const f = feedRef.current;
-      if (f && storeRef.current === store && store.get().publishing !== f.feed) {
-        feedRef.current = null;
-        void session.setFeedTrack(null).catch(() => {});
-        stopStream(f.stream);
+      if (!f || storeRef.current !== store) return;
+      const st = store.get();
+      if (st.publishing === f.feed || f.retry === "waiting") return;
+      if (st.feedBusy === f.feed && f.retry === "available") {
+        f.retry = "waiting";
+        setTimeout(() => {
+          if (feedRef.current !== f || storeRef.current !== store) return;
+          f.retry = "none";
+          store.dispatch({ type: "feed_publish", feed: f.feed, on: true });
+        }, 1000);
+        return;
       }
+      setFeed(null);
+      void session.setFeedTrack(null).catch(() => {});
+      stopStream(f.stream);
     });
     // A reconnect resumes publishing on the new session.
     const f = feedRef.current;
-    feedRef.current = null;
+    setFeed(null);
     if (f && f.stream.getAudioTracks().some((t) => t.readyState === "live")) {
-      void session.setFeedTrack(f.stream.getAudioTracks()[0]!).then(() => {
-        if (storeRef.current !== store) return stopStream(f.stream);
-        store.dispatch({ type: "feed_publish", feed: f.feed, on: true });
-        if (store.get().publishing === f.feed) feedRef.current = f;
-        else stopStream(f.stream);
-      });
+      session
+        .setFeedTrack(f.stream.getAudioTracks()[0]!)
+        .then(() => {
+          if (storeRef.current !== store) return stopStream(f.stream);
+          // Watched before the publish goes out: the dispatch updates the state before listeners run.
+          setFeed({ feed: f.feed, stream: f.stream, retry: "available" });
+          store.dispatch({ type: "feed_publish", feed: f.feed, on: true });
+          if (store.get().publishing !== f.feed) {
+            setFeed(null);
+            stopStream(f.stream);
+          }
+        })
+        .catch(() => stopStream(f.stream));
     } else if (f) {
       stopStream(f.stream);
     }
@@ -309,41 +340,59 @@ export function App() {
   };
 
   /** Publish on: capture the input (no speech processing), put it on the feed uplink, then tell the
-   *  node (the node drops a publisher whose feed carries no audio for 3 s). Off: the reverse. */
+   *  node (the node drops a publisher whose feed carries no audio for 3 s). Off: the reverse. One
+   *  change at a time; a replaced capture is always stopped; a refused input says why. */
   const publish = async (feed: number, on: boolean) => {
     const session = sessionRef.current;
     const store = storeRef.current;
-    if (!session || !store) return;
-    const old = feedRef.current;
-    if (!on) {
-      store.dispatch({ type: "feed_publish", feed, on: false });
-      if (old) {
-        feedRef.current = null;
-        await session.setFeedTrack(null).catch(() => {});
-        stopStream(old.stream);
+    if (!session || !store || publishBusy.current) return;
+    publishBusy.current = true;
+    try {
+      const old = feedRef.current;
+      if (!on) {
+        store.dispatch({ type: "feed_publish", feed, on: false });
+        if (old) {
+          setFeed(null);
+          await session.setFeedTrack(null).catch(() => {});
+          stopStream(old.stream);
+        }
+        return;
       }
-      return;
+      setFeedStatus(null);
+      const r = await getFeedInput(feedInput);
+      if (!r.ok) {
+        setFeedStatus(r.why === "denied" ? "Input blocked" : "No input");
+        return;
+      }
+      if (sessionRef.current !== session || storeRef.current !== store) {
+        stopStream(r.stream);
+        return;
+      }
+      try {
+        await session.setFeedTrack(r.stream.getAudioTracks()[0]!);
+      } catch {
+        stopStream(r.stream);
+        setFeedStatus("No input");
+        return;
+      }
+      // Watched before the publish goes out (the store updates its state before listeners run).
+      setFeed({ feed, stream: r.stream, retry: "none" });
+      store.dispatch({ type: "feed_publish", feed, on: true });
+      if (store.get().publishing !== feed) {
+        setFeed(null);
+        await session.setFeedTrack(null).catch(() => {});
+        stopStream(r.stream);
+      }
+      if (old && old.stream !== r.stream) stopStream(old.stream);
+    } finally {
+      publishBusy.current = false;
     }
-    const r = await getFeedInput(feedInput);
-    if (!r.ok || sessionRef.current !== session) {
-      if (r.ok) stopStream(r.stream);
-      return;
-    }
-    // Out of the release watch while the track moves (the watch would see the switch as a refusal).
-    feedRef.current = null;
-    await session.setFeedTrack(r.stream.getAudioTracks()[0]!);
-    store.dispatch({ type: "feed_publish", feed, on: true });
-    if (store.get().publishing === feed) feedRef.current = { feed, stream: r.stream };
-    else {
-      await session.setFeedTrack(null).catch(() => {});
-      stopStream(r.stream);
-    }
-    if (old) stopStream(old.stream);
   };
 
   const leave = () => {
     const f = feedRef.current;
-    feedRef.current = null;
+    setFeed(null);
+    setFeedStatus(null);
     if (f) stopStream(f.stream);
     epoch.current++;
     wake.current?.();
@@ -373,6 +422,8 @@ export function App() {
         feedInput={feedInput}
         onFeedInput={setFeedInput}
         onPublish={(feed, on) => void publish(feed, on)}
+        feedStream={feedStream}
+        feedStatus={feedStatus}
       />
     );
   }

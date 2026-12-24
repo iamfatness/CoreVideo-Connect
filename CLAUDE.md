@@ -166,10 +166,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   through the Worker once; the `rejoin` credential is kept per tab in sessionStorage by code and sent on every
 later placement, so reconnects never spend a use). `src/net/session.ts` `ConnectSession` (WSS control read continuously,
   2 s pings, WebRTC peer with two audio transceivers: voice `sendrecv` and the feed uplink `sendonly`,
-  whose encoding stays inactive until `setFeedTrack` puts a track on it (an idle active second sender
-  made Chrome's voice packets arrive unevenly and the browser isolation spec miss bursts); the offer
-  is munged by `src/net/sdp.ts` per m-section: Opus `maxaveragebitrate` 32000 on voice, 64000 on the
-  feed; `NotPermitted`, `Busy` and `RateLimited` errors never end the session); `src/net/media.ts`
+  whose encoding stays inactive until `setFeedTrack` puts a track on it; the offer is munged by
+  `src/net/sdp.ts` per m-section: Opus `maxaveragebitrate` 32000 on voice, 64000 on the feed, and
+  transport-cc left out (with it a second active audio stream made Chrome damage a talker's voice:
+  9-11 of 15 bursts heard; evidence and likely mechanism in sdp.ts); `NotPermitted`, `Busy` and `RateLimited` errors never end the session); `src/net/media.ts`
   `getFeedInput` captures a feed input with echo cancellation, noise suppression and AGC off;
   `src/state/panel.ts` pure reducer,
   `outbound(prev, next)` derives every message sent and `txEnabled` is Gate 1 (mic track on only while a
@@ -177,13 +177,19 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   -60..=6, feed pan to -1..=1 (a feed listen sends level and pan only once moved here: left out = the
   assign's). Phase 1 panel (design: `docs/design/web-panel.md` "Phase 1 additions"): Keys row (Reply,
   bound at press to the node's `ReplyTarget` and released on that key whatever the target is by then;
-  All talk, held only, Shift+A latches; one IFB key per IFB, named by its talent), Feeds row (listen,
-  level, pan, "No source" when not live; the publisher's input and Publish, App re-publishes after a
-  reconnect), tally edge (`src/ui/TallyEdge.tsx`: red program / green preview 6 px viewport frame and
-  top-bar chip, "No signal" chip, never a colour from stale data or a lost link), the talent's IFB chip
-  and "Duck" on its feeds, a Call key per talk strip (flash 3 s and a three-beep tone, `src/ui/signal.ts`;
-  one per 3 s), controller "Mic off" on crew pills, and `MicKilled` for this session drops every key and
-  shows the kill bar over the top bar until the next press (the node's re-sent `MicKilled` clears again).
+  All talk and IFB keys held only, Shift latches; one IFB key per IFB, named by its talent; on phone
+  widths the Keys row rides in the sticky dock as compact 48 px keys), Feeds row (listen, level, pan,
+  "No source" when not live; the publisher's input, Publish and input meter, "Input blocked" / "No
+  input" / "In use"; one publish change at a time; App re-publishes after a reconnect and retries
+  once after 1 s on `Busy`), tally edge (`src/ui/TallyEdge.tsx`: red program / green preview 6 px
+  viewport frame and top-bar chip, a neutral dashed "No signal" chip, never a colour from stale data or
+  a lost link), the talent's IFB chip and "Duck" on its feeds, a Call key per talk strip (received: one
+  three-beep tone, `src/ui/signal.ts`, a 3 s flash, then held until the strip is clicked or talked on;
+  sent: one per 3 s, a `RateLimited` refusal shown on the key), the crew row always in the page (calls
+  too) with a pill lit while that person transmits and the controller's "Mic off" on each pill, and
+  `MicKilled` for this session drops every key and shows the kill bar ("Mic off · <name>") over the top
+  bar until the next press (the node's re-sent `MicKilled` clears again). Private calls are blue,
+  green is only tally preview and small health signs.
   Keyboard: 1-9 strips 1-9, 0 / - / = strips 10-12, Shift latches, a tap under 260 ms latches; R reply,
   A all-talk (Shift+A latches), Z X C V B N M IFB keys 1-7 (`src/ui/keys.ts`); Esc (and
   the live bar's Off) drops every talk and call key (`release_all`); Backquote talks on the active private
@@ -192,7 +198,7 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   flags the tab title for up to 30 s (`ringingFrom`); a ring the browser will not play falls back to a
   pulsing call row and flipping title (`data-ring-audible="no"`). The dock is capped at half the screen;
   the call row is compact (48 px keys) on phones and short screens.
-  `src/testhooks.ts` (chirp mic, a feed input as the chirp or a 1 kHz -34 dBFS tone, remote-mix recorder) is built only by `vite build --mode e2e` into
+  `src/testhooks.ts` (chirp mic, a feed input as the chirp or a 1 kHz -20 dBFS tone, remote-mix recorder) is built only by `vite build --mode e2e` into
   `target/e2e-web/dist`, never into `web/dist`. No explanatory UI copy (owner rule)
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
   `devnode` example and the chirp CLI, starts `wrangler dev` (fresh local D1, test key allowed,
@@ -210,11 +216,13 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   did not connect, light and dark; phase 1: Keys row, Feeds row, IFB ear, tally edges, call signal and
   mic-killed alert, desktop and phone: no serious or critical violations; screenshots in
   `target/e2e-browser/shots/`), `feeds` (D publishes the chirp feed; B assigned hears at least 90%; C
-  unassigned: zero detections, under -60 dBFS, then a positive control; the feed goes "No source"
-  when D stops or closes), `ifb` (A holds the IFB key: talent T hears at least 90%, T's feed tone
-  falls 12 +/- 2 dB and comes back, C hears nothing, positive control), `tally` (fake tally program,
+  unassigned: zero detections, under -60 dBFS, then a positive control; a panel that publishes and
+  talks at once is heard on 15 of 15 bursts; the feed goes "No source" when D stops or closes),
+  `ifb` (A holds the IFB key: talent T hears at least 90%, T's -20 dBFS feed tone falls 12 +/- 2 dB
+  and comes back, C hears nothing, positive control), `tally` (fake tally program,
   preview, clear; "No signal" within 7 s of the source going quiet and at once when it is not live),
-  `prokeys` (call signal flash and tone, mic kill clears B's latched keys and they stay cleared, reply
+  `prokeys` (call signal flash, tone once, held until clicked or talked on; mic kill clears B's
+  latched keys and they stay cleared, also from a controller in a call or a ring; reply
   binds to the last talker, all-talk lights every talk strip and never latches on a tap)
 - `tests/dev-harness/` dev-only Worker `corevideo-connect-dev-harness`: `POST /rpc/<method> {caller, args}`
   on loopback to the `ConnectAdmin` entrypoint (allowlist = its methods), for local seeding and the

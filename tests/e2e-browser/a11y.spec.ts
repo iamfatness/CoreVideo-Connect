@@ -124,9 +124,25 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(a.getByTestId("reply")).toContainText("Sam Ortiz");
     await expect(a.locator(".crew li").filter({ hasText: "Sam Ortiz" })).toHaveAttribute("data-keyed", "on");
     await evidence(a, `panel-keys-controller-desktop-${scheme}`);
-    await a.setViewportSize(phone);
-    await evidence(a, `panel-keys-controller-phone-${scheme}`, true);
-    await noOverflow(a);
+    // Phone (R37): the pro keys ride in the sticky dock, compact, the dock at most half the screen.
+    for (const [label, vp] of [["phone", phone], ["phone-landscape", { width: 844, height: 390 }]] as const) {
+      await a.setViewportSize(vp);
+      await a.waitForTimeout(200);
+      if (label === "phone") {
+        await expect(a.locator(".dock").getByTestId("reply")).toBeVisible();
+        await expect(a.locator(".dock").getByTestId("reply")).toContainText("Sam Ortiz");
+        expect((await a.getByTestId("ifb-1").boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      }
+      expect((await a.locator(".dock").boundingBox())!.height).toBeLessThanOrEqual(vp.height / 2 + 1);
+      await evidence(a, `panel-keys-controller-${label}-${scheme}`);
+      await noOverflow(a);
+      // Scrolled to the foot of the page, the IFB key is still on screen (portrait).
+      if (label === "phone") {
+        await a.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await expect(a.getByTestId("ifb-1")).toBeInViewport();
+        await a.evaluate(() => window.scrollTo(0, 0));
+      }
+    }
     await a.setViewportSize(desk);
 
     // A kills B: B's alert over the top bar.
@@ -144,8 +160,11 @@ for (const scheme of ["dark", "light"] as const) {
 
     // A call signal on Production at B (captured mid-flash; animations are frozen for the shot).
     await a.getByRole("button", { name: "Call Production" }).click();
-    await expect(b.locator('[data-channel="1"]')).toHaveAttribute("data-signal", "on");
+    await expect(b.locator('[data-channel="1"]')).toHaveAttribute("data-signal", "flash");
     await evidence(b, `panel-call-signal-desktop-${scheme}`);
+    await expect(b.locator('[data-channel="1"]')).toHaveAttribute("data-signal", "on", { timeout: 4500 });
+    await evidence(b, `panel-call-signal-held-desktop-${scheme}`);
+    await b.locator('[data-channel="1"] h2').click();
 
     // T: tally edges, then the IFB in T's ear with the feed ducked.
     await publishTally({ program: [1685] });
