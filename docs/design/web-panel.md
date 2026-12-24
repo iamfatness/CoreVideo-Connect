@@ -245,7 +245,7 @@ moves into the dock (below).
 - **Phone dock keys** (R37; widths up to 720 px, and landscape phones by height up to 520 px, as
   the compact call row): when the member has Reply, All talk or IFB keys, the Keys row rides in the
   sticky dock as compact 48 px keys, 3 columns on a portrait phone (more in landscape, Reply takes
-  two), at most two rows (it scrolls inside itself past that). Names wrap to two lines, never
+  two), at most two rows (it scrolls inside itself past that). Names wrap (up to three lines), never
   truncated (checked with seven IFBs to long names); icons, key caps and the second text line are
   hidden, except the Reply target, which replaces the word "Reply" once there is one. The dock stays
   at most half the screen in portrait and landscape.

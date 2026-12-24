@@ -238,7 +238,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 
 /* R37 phone dock keys (portrait, and landscape phones by height; Panel's usePhone): compact 48 px
    keys, 3 columns on a portrait phone (more when wider), at most two rows, scrolling inside past
-   that. Names wrap to two lines rather than truncate; the second text line and the key caps are
+   that. Names wrap (up to three lines, 13 px) rather than truncate; the second text line and the key caps are
    hidden, except the Reply target, which replaces the word "Reply" once there is one. */
 .keysrow.compact { padding: 6px 14px; min-height: 0; }
 .keysrow.compact h2 { display: none; }
@@ -246,7 +246,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .keysrow.compact .pkey { width: auto; min-width: 0; max-width: none; min-height: 48px; height: 48px; padding: 4px 8px; column-gap: 6px; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; place-items: center; text-align: center; }
 @media (min-width: 721px) { .keysrow.compact .pkeys { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); } }
 .keysrow.compact .pkey .ic { display: none; }
-.keysrow.compact .pkey .pk-label { font-size: 14px; line-height: 1.05; letter-spacing: .01em; white-space: normal; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.keysrow.compact .pkey .pk-label { font-size: 13px; line-height: 1.05; letter-spacing: .01em; white-space: normal; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .keysrow.compact .pkey.alltalk .pk-label { letter-spacing: .04em; }
 .keysrow.compact .pkey small, .keysrow.compact .pkey kbd { display: none; }
 .keysrow.compact .pkey.reply { grid-column: span 2; grid-template-columns: auto minmax(0, 1fr); place-items: center start; text-align: left; }

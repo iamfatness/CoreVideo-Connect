@@ -180,7 +180,7 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   bound at press to the node's `ReplyTarget` and released on that key whatever the target is by then;
   All talk and IFB keys held only, Shift latches; one IFB key per IFB, named by its talent; on phone
   widths and landscape phones the Keys row rides in the sticky dock as compact 48 px keys, names wrapped
-  to two lines, never truncated), Feeds row (listen, level, pan,
+  (up to three lines), never truncated), Feeds row (listen, level, pan,
   "No source" when not live; the publisher's input, Publish and input meter, "Input blocked" / "No
   input" / "In use"; one publish change at a time; App re-publishes after a reconnect and retries
   once after 1 s on `Busy`), tally edge (`src/ui/TallyEdge.tsx`: red program / green preview 6 px
