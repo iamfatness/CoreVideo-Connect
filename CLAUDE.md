@@ -157,9 +157,12 @@ and its member is still that guest_link member; anything else is 404 like a bad 
   launch (EC2 Query API signed with `aws4fetch`, launch template only; `infra/aws/`). A cron every minute
   ticks each region: scheduled starts 5 min early, show end 15 min after the last member, idle nodes drained
   then stopped (StopInstances only after the node answered `200 {drained: true}`), one stopped spare, extras
-  terminated after 24 h, unhealthy after 3 missed reports, DNS (`n-<id>.NODE_DOMAIN`, TTL 60) rewritten on
-  start. Nodes bootstrap with a single-use 10-minute code (user data) for a per-node secret (HMAC of
-  `NODE_SECRET_KEY`, only its SHA-256 in D1) that reads only shows placed on that node. Tests run on
+  terminated after 24 h, unhealthy after 3 missed reports, DNS (`n-<id>.NODE_DOMAIN`, TTL `DNS_TTL_S` 60)
+  rewritten on start. `ready` only once the record was written this boot and, if its address changed
+  (`nodes.dns_ip`/`dns_changed_at`, `migrations/0004_dns_settle.sql`), `DNS_SETTLE_S` (TTL + 10 s for
+  propagation and write latency) has passed (cold-start DNS race); `starting` meanwhile, with
+  `retry_after_s` = remaining wait. Nodes bootstrap with a single-use 10-minute code (user data) for a
+  per-node secret (HMAC of `NODE_SECRET_KEY`, only its SHA-256 in D1) that reads only shows placed on that node. Tests run on
   `FakeCloud`/`FakeDns`/fake node endpoints only (`test/alloc/`). The committed test key signs only with
   `ALLOW_TEST_KEY = "1"` (`.dev.vars` and `vitest.config.ts`; `wrangler.jsonc` must say `"0"`, which
   vitest enforces); otherwise every route answers 500. Nothing is deployed without the owner's yes
@@ -184,8 +187,8 @@ the launch template and DNS notes. `infra/node/` is the cloud node (README there
 (multi-stage, distroless, `nonroot`), `boot.sh` (IMDSv2 user data -> bootstrap -> root-only
 `/var/lib/corevideo-connect/node.env`; per boot `/run/corevideo-connect/{server.env,caddy.env,turnserver.conf}`),
 `Caddyfile` (TLS-ALPN-01 on 443, `/ws` and `/internal/*` to 127.0.0.1:8080), `turnserver.conf` (coturn,
-REST shared secret, relays only to the node's own mixer), `turn-certs.sh`, `systemd/` units (all three
-images baked into the AMI, `--pull=never`), `images.env` (Caddy and coturn by digest), `build-ami.sh` and
+REST shared secret, relays only to the node's own mixer, user-quota 48 / total-quota 1200),
+`turn-certs.sh`, `systemd/` units (all three images baked into the AMI, `--pull=never`), `images.env` (Caddy and coturn by digest), `build-ami.sh` and
 `launch-template.sh` (AWS; `--dry-run` prints every call, `--yes` runs; neither: refuse), and
 `test/boot-test.sh` (Docker only; CI job `node image`). TURN credentials for join answers: `src/turn.ts`
 in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConnection`

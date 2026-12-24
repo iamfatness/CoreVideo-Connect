@@ -26,7 +26,7 @@ import type { Placement } from "../placer";
 import { SHOW_ID } from "../sign";
 import { AwsCloud } from "./aws";
 import { CloudConfigError, type Cloud, type Instance } from "./cloud";
-import { CloudflareDns, DnsConfigError, type Dns } from "./dns";
+import { CloudflareDns, DNS_SETTLE_S, DnsConfigError, type Dns } from "./dns";
 import { BOOTSTRAP_TTL_S, HttpNodeClient, NODE_ID, nodeSecret, type DrainAnswer, type NodeClient, type NodeRef, type NodeReport } from "./nodes";
 
 export type { NodeReport } from "./nodes";
@@ -88,6 +88,10 @@ export type NodeRow = {
   last_overruns: number | null;
   last_cpu: number | null;
   public_ip: string | null;
+  /** The address the node's record holds (kept across stop/start). */
+  dns_ip: string | null;
+  /** When the record last changed to a different address (null: never, or only its first record). */
+  dns_changed_at: number | null;
   hours_month: number;
   hours_month_key: string;
   billed_since: number | null;
@@ -140,6 +144,23 @@ export function usedSlots(n: NodeRow, live: LiveRow[]): number {
 const fresh = (n: NodeRow, now: number) => n.last_report_at !== null && now - n.last_report_at <= CAPACITY.staleS;
 /** True once the node has reported since it was last launched or started. */
 const reportedThisBoot = (n: NodeRow) => n.last_report_at !== null && n.billed_since !== null && n.last_report_at >= n.billed_since;
+/**
+ * Seconds until every resolver has dropped the record's previous address: DNS_SETTLE_S (TTL plus
+ * margin) after the record's address changed, 0 when it did not change (a warm node, an elastic IP, a first record).
+ */
+const dnsWaitS = (n: NodeRow, now: number) => (n.dns_changed_at === null ? 0 : Math.max(0, n.dns_changed_at + DNS_SETTLE_S - now));
+/**
+ * A node may be handed to clients (`ready`) only when it reported this boot, its record was written
+ * for this boot (public_ip is cleared on every start) and that record has settled (dnsWaitS 0).
+ */
+const reachable = (n: NodeRow, now: number) => n.public_ip !== null && reportedThisBoot(n) && dnsWaitS(n, now) === 0;
+/** retry_after_s for a node not yet reachable: the remaining DNS wait once that is all that is left. */
+const retryFor = (n: NodeRow, now: number) =>
+  n.public_ip !== null && reportedThisBoot(n) && dnsWaitS(n, now) > 0
+    ? Math.ceil(dnsWaitS(n, now))
+    : n.state === "launching"
+      ? CAPACITY.retryLaunchingS
+      : CAPACITY.retryStartingS;
 const monthKey = (now: number) => new Date(now * 1000).toISOString().slice(0, 7);
 /** SQL twin of !reportedThisBoot (on the row being updated). */
 const SQL_NEVER_REPORTED = "(last_report_at IS NULL OR billed_since IS NULL OR last_report_at < billed_since)";
@@ -318,7 +339,7 @@ export class AllocatorCore implements AllocatorApi {
       if (live) {
         const n = await this.db.prepare("SELECT * FROM nodes WHERE id = ?1").bind(live.node_id).first<NodeRow>();
         if (n && (n.state === "running" || n.state === "unhealthy")) {
-          if (!n.public_ip || !reportedThisBoot(n)) return { result: { state: "starting", retry_after_s: CAPACITY.retryStartingS } };
+          if (!reachable(n, now)) return { result: { state: "starting", retry_after_s: retryFor(n, now) } };
           if (live.reserved !== res) await this.db.prepare("UPDATE placements SET reserved = ?2 WHERE id = ?1").bind(live.id, res).run();
           return { result: { state: "ready", node: this.url(n) } };
         }
@@ -344,7 +365,7 @@ export class AllocatorCore implements AllocatorApi {
         cands.filter(fits).sort((a, b) => usedSlots(b, allLive) - usedSlots(a, allLive) || (a.id < b.id ? -1 : 1))[0];
 
       // 2. The fullest running, healthy, reachable node that fits.
-      const ready = bestFit(nodes.filter((n) => n.state === "running" && fresh(n, now) && n.public_ip !== null && reportedThisBoot(n)));
+      const ready = bestFit(nodes.filter((n) => n.state === "running" && fresh(n, now) && reachable(n, now)));
       if (ready) {
         if (await this.insertPlacement(show, ready, res, now, alone(ready), ["running"])) {
           await this.clearAtCapacity();
@@ -357,13 +378,13 @@ export class AllocatorCore implements AllocatorApi {
         nodes.filter(
           (n) =>
             ((n.state === "launching" || n.state === "starting") && now - n.state_since < CAPACITY.bootTimeoutS) ||
-            (n.state === "running" && fresh(n, now) && (n.public_ip === null || !reportedThisBoot(n))),
+            (n.state === "running" && fresh(n, now) && !reachable(n, now)),
         ),
       );
       if (booting) {
         if (await this.insertPlacement(show, booting, res, now, alone(booting), ["launching", "starting", "running"])) {
           await this.clearAtCapacity();
-          return { result: { state: "starting", retry_after_s: booting.state === "launching" ? CAPACITY.retryLaunchingS : CAPACITY.retryStartingS } };
+          return { result: { state: "starting", retry_after_s: retryFor(booting, now) } };
         }
         continue;
       }
@@ -520,7 +541,11 @@ export class AllocatorCore implements AllocatorApi {
     return true;
   }
 
-  /** Points each node's name at its instance's current public IP, then records the IP. */
+  /**
+   * Points each node's name at its instance's current public IP, then records the IP. When the
+   * record's address changed (and it is not the first record of a node that never reported, which
+   * nobody can have resolved), dns_changed_at starts the DNS_SETTLE_S wait before `ready`.
+   */
   private async syncDns(nodes: NodeRow[], instances: Instance[] | null, now: number): Promise<void> {
     let list = instances;
     if (!list) {
@@ -540,10 +565,15 @@ export class AllocatorCore implements AllocatorApi {
         log("dns write failed", { region: this.region, node: n.id, error: errText(e) });
         continue;
       }
+      const firstRecord = n.dns_ip === null && n.last_report_at === null ? 1 : 0;
       await this.mutex.run(() =>
         this.db
-          .prepare("UPDATE nodes SET public_ip = ?2 WHERE id = ?1 AND state IN ('launching', 'starting', 'running', 'unhealthy', 'draining')")
-          .bind(n.id, inst.publicIp)
+          .prepare(
+            `UPDATE nodes SET public_ip = ?2, dns_ip = ?2,
+               dns_changed_at = CASE WHEN dns_ip IS ?2 THEN dns_changed_at WHEN dns_ip IS NULL AND ?3 = 1 THEN NULL ELSE ?4 END
+             WHERE id = ?1 AND state IN ('launching', 'starting', 'running', 'unhealthy', 'draining')`,
+          )
+          .bind(n.id, inst.publicIp, firstRecord, now)
           .run(),
       );
       log("dns rewritten", { region: this.region, node: n.id, ip: inst.publicIp, at: now });

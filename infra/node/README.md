@@ -48,7 +48,9 @@ was made with for the whole session). The web client passes it to its `RTCPeerCo
 static node of local dev and e2e gets `ice: []`.
 
 coturn relays only to this node's own public address (every other peer, the metadata service and
-the VPC included, is denied), so the node is never an open relay. Its TLS certificate is Caddy's,
+the VPC included, is denied), so the node is never an open relay. Quotas: `user-quota=48` per member
+(2 devices x ~3 allocations per Chrome peer connection x 8 quick rejoins while old allocations
+linger) and `total-quota=1200` per node (100 members x 2 x 3 x 2); reasoning in `turnserver.conf`. Its TLS certificate is Caddy's,
 copied by `turn-certs.sh`; renewals reach it by SIGUSR2 without dropping allocations.
 
 ### Real time

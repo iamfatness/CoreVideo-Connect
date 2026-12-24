@@ -48,6 +48,7 @@ grep -qx "external-ip=203.0.113.10/10.0.1.10" $r/turnserver.conf || fail "turn e
 grep -qx "allowed-peer-ip=203.0.113.10" $r/turnserver.conf || fail "turn peer"
 grep -qx "static-auth-secret=TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT_" $r/turnserver.conf || fail "turn secret"
 grep -qE "@[A-Z_]+@" $r/turnserver.conf && fail "unfilled placeholder"
+grep -qx "user-quota=48" $r/turnserver.conf && grep -qx "total-quota=1200" $r/turnserver.conf || fail "turn quotas"
 echo "first boot ok"
 
 # Stop/start: new addresses, the code is spent (the Worker would answer 401), tmpfs /run is empty.

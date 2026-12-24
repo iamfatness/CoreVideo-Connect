@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { DNS_SETTLE_S } from "../../src/alloc/dns";
 import { HttpNodeClient, nodeSecret } from "../../src/alloc/nodes";
 import {
   alerts,
@@ -293,7 +294,98 @@ describe("lifecycle", () => {
     expect(h.dns.records.get(name)).toBe(ip);
     expect(h.dns.calls.at(-1)).toEqual({ name, ip });
     expect((await nodeRow(n.id)).public_ip).toBe(ip);
+    // Resolvers may still hold the last boot's address for one TTL.
+    expect((await h.core.place(s, 5, h.clock.now)).state).toBe("starting");
+    h.clock.now += DNS_SETTLE_S;
+    await report(h, n.id);
     expect(await h.core.place(s, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
+  });
+
+  it("ready_waits_for_dns_ttl_after_ip_change", async () => {
+    const h = harness();
+    const n = await seedNode(h, { state: "stopped" });
+    const name = `n-${n.id}.${DOMAIN}`;
+    h.dns.records.set(name, "192.0.2.1"); // the address of its last boot, cached by resolvers
+    await env.DB.prepare("UPDATE nodes SET dns_ip = '192.0.2.1' WHERE id = ?1").bind(n.id).run();
+    const s = await seedShowRow();
+    expect((await h.core.place(s, 5, h.clock.now)).state).toBe("starting");
+    await boot(h, n.id);
+    const written = h.clock.now;
+    const ip = h.dns.records.get(name)!;
+    expect(ip).not.toBe("192.0.2.1");
+    expect((await nodeRow(n.id)).public_ip).toBe(ip);
+    // Record written for this boot, but the old address may still be cached: not ready yet, for
+    // its own show nor for another show placed on it meanwhile.
+    expect((await h.core.place(s, 5, h.clock.now)).state).toBe("starting");
+    const other = await seedShowRow();
+    expect((await h.core.place(other, 5, h.clock.now)).state).toBe("starting");
+    expect((await livePlacement(other))!.node_id).toBe(n.id);
+    expect(h.cloud.ops("launch")).toEqual([]);
+    for (const dt of [10, 20, 30, 40, 50, DNS_SETTLE_S - 1]) {
+      h.clock.now = written + dt;
+      await report(h, n.id);
+      expect((await h.core.place(s, 5, h.clock.now)).state).toBe("starting");
+      expect((await h.core.place(other, 5, h.clock.now)).state).toBe("starting");
+    }
+    h.clock.now = written + DNS_SETTLE_S;
+    await report(h, n.id);
+    expect(await h.core.place(s, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
+    expect(await h.core.place(other, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
+    // A third show now finds it ready at once.
+    const third = await seedShowRow();
+    expect(await h.core.place(third, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
+  });
+
+  it("ready_not_delayed_when_ip_unchanged", async () => {
+    // Warm: a running node that already has its record.
+    const h = harness();
+    const warm = await seedNode(h);
+    const s = await seedShowRow();
+    expect(await h.core.place(s, 5, h.clock.now)).toEqual({ state: "ready", node: nodeUrl(warm.id) });
+
+    // A stopped node that comes back on the same address (elastic IP): no wait.
+    await resetCapacity();
+    const h2 = harness();
+    const n = await seedNode(h2, { state: "stopped" });
+    const name = `n-${n.id}.${DOMAIN}`;
+    h2.cloud.instances.get(n.instance)!.elasticIp = "192.0.2.7";
+    h2.dns.records.set(name, "192.0.2.7");
+    await env.DB.prepare("UPDATE nodes SET dns_ip = '192.0.2.7' WHERE id = ?1").bind(n.id).run();
+    const t = await seedShowRow();
+    expect((await h2.core.place(t, 5, h2.clock.now)).state).toBe("starting");
+    await boot(h2, n.id);
+    expect(h2.dns.calls.at(-1)).toEqual({ name, ip: "192.0.2.7" }); // still written for this boot
+    expect((await nodeRow(n.id)).public_ip).toBe("192.0.2.7");
+    expect(await h2.core.place(t, 5, h2.clock.now)).toEqual({ state: "ready", node: nodeUrl(n.id) });
+
+    // A first launch: the name never resolved to anything, so no resolver holds an old address.
+    await resetCapacity();
+    const h3 = harness();
+    const u = await seedShowRow();
+    expect((await h3.core.place(u, 5, h3.clock.now)).state).toBe("starting");
+    const node = (await livePlacement(u))!.node_id;
+    await boot(h3, node);
+    expect(await h3.core.place(u, 5, h3.clock.now)).toEqual({ state: "ready", node: nodeUrl(node) });
+  });
+
+  it("retry_after_reflects_remaining_dns_wait", async () => {
+    const h = harness();
+    const n = await seedNode(h, { state: "stopped" });
+    const s = await seedShowRow();
+    const before = await h.core.place(s, 5, h.clock.now);
+    expect(before).toEqual({ state: "starting", retry_after_s: 15 }); // still booting
+    await boot(h, n.id);
+    const written = h.clock.now;
+    expect(await h.core.place(s, 5, written)).toEqual({ state: "starting", retry_after_s: DNS_SETTLE_S });
+    await report(h, n.id);
+    expect(await h.core.place(s, 5, written + 20)).toEqual({ state: "starting", retry_after_s: DNS_SETTLE_S - 20 });
+    h.clock.now = written + 25;
+    await report(h, n.id);
+    const other = await seedShowRow();
+    expect(await h.core.place(other, 5, h.clock.now)).toEqual({ state: "starting", retry_after_s: DNS_SETTLE_S - 25 });
+    h.clock.now = written + DNS_SETTLE_S - 1;
+    await report(h, n.id);
+    expect(await h.core.place(s, 5, h.clock.now)).toEqual({ state: "starting", retry_after_s: 1 });
   });
 
   it("launch_failure_retried_once_then_flagged", async () => {
