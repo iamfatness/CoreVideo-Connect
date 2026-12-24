@@ -37,7 +37,8 @@ half the screen height (it scrolls inside itself past that); on phones and short
 the call row is one compact line with 48 px keys (Hang up shows its icon only).
 
 1. **Top bar** (surface, 1 px bottom rule): brand mark and show name; the member's name; keyboard
-   legend (`1`-`9` Talk, `⇧` Latch, `Esc` Off); mic chip (mic name and a live level meter, or "Listen only" in
+   legend (`1`-`9` Talk, `⇧` Latch, `Esc` Off); Comms ear chip (headphones icon and a compact Both / Left / Right
+   segmented radio group, the same per-device setting as the join card, switched live); mic chip (mic name and a live level meter, or "Listen only" in
    the alert colour); link chip (control round trip in ms, or "Offline"); Leave.
    While any key is on, a full-width **live bar** covers the top bar: inverse colours, mic icon,
    "Mic on", the keyed channel names joined with " + ", the mic meter and an **Off** button (44 px)
@@ -116,7 +117,7 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 
 | State | What shows | Copy |
 | --- | --- | --- |
-| Join | Card: brand row, title, Name field, Mic select with level meter, Headphones select (where the browser can route output), Join | "CoreVideo Connect", "Join", "Name", "Mic", "Headphones", "Join" |
+| Join | Card: brand row, title, Name field, Mic select with level meter, Headphones select (where the browser can route output), Comms ear (three-way segmented radio group, Both by default, remembered on the device), Join. Phones (480 px and under): 16 px gutters, 20 px card padding, the mic meter under its select | "CoreVideo Connect", "Join", "Name", "Mic", "Headphones", "Comms ear", "Both", "Left", "Right", "Join" |
 | Join, mic blocked | Mic field shows status and an action | "Mic blocked" / "No mic", "Allow mic" |
 | Joining | Join button busy | "Joining" (or "Busy" while rate limited) |
 | Starting (node booting, Worker 202) | Card: big state, progress toward the usual minute, elapsed clock, "~1:00" | "Starting" |

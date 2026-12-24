@@ -280,6 +280,11 @@ Model (stored per show in the Connect Worker):
 - **Program feeds:** listen-only sources (show audio, mix-minus, a director's return). Sources: a desktop
   client or the local box publishing an audio input as a feed (first release); CVP publishing program
   audio directly (later, own spec). Up to 64 per show; per-listener volume and pan.
+- **Comms ear (owner 2026-12-24, "Comms ear: Both · Left · Right"):** a per-device panel setting so
+  crew can put all of Connect's audio in one ear while a Zoom meeting plays in both. Left / Right fold
+  the whole Connect output (channels, private calls, IFB, feeds, ring and call-signal tones) to mono in
+  that ear only, the other ear silent; Both is the stereo mix unchanged (the default). Remembered on the
+  device; client only, no server or protocol change. The native clients (phases 2-4) get the same setting.
 - **Tally:** members are bound to a source (camera or input). States: program (red), preview (green),
   none. Sources: **CVP via tally.corevideo.io** (cloud side, no LAN needed; signed-in Pro attached to the
   same show = tally with nothing typed, matching the platform ruling); **ATEM, vMix, OBS** over the LAN

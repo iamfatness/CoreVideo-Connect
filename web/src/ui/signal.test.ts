@@ -5,7 +5,10 @@ import { Signaller } from "./signal";
 function fakes(running: boolean) {
   const log: string[] = [];
   const node = () => ({
-    connect: (n: unknown) => n,
+    connect: (n: { merger?: boolean } | undefined, _o?: number, input?: number) => {
+      if (n?.merger) log.push(`merge:${input}`);
+      return n;
+    },
     frequency: { value: 0 },
     gain: { setValueAtTime: () => {}, linearRampToValueAtTime: () => {} },
     start: () => log.push("beep"),
@@ -18,6 +21,7 @@ function fakes(running: boolean) {
     createOscillator: node,
     createGain: node,
     createMediaStreamDestination: () => ({ stream: {} }),
+    createChannelMerger: () => ({ merger: true, connect: (n: unknown) => n }),
     close: async () => {},
   };
   const out: RingOutput = {
@@ -47,5 +51,14 @@ describe("Signaller", () => {
     const f = fakes(false);
     expect(await new Signaller(f.deps).play("")).toBe(false);
     expect(f.log).not.toContain("beep");
+  });
+
+  it("signal_tone_follows_the_comms_ear", async () => {
+    const f = fakes(true);
+    expect(await new Signaller(f.deps).play("", "left")).toBe(true);
+    expect(f.log.filter((l) => l.startsWith("merge:"))).toEqual(["merge:0", "merge:0", "merge:0"]);
+    const both = fakes(true);
+    await new Signaller(both.deps).play("");
+    expect(both.log.some((l) => l.startsWith("merge:"))).toBe(false);
   });
 });

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import type { Ear } from "../net/ear";
 import { meter } from "../net/media";
+import { EarPicker } from "../ui/EarPicker";
 import { Mark } from "../ui/icons";
 
 const mmss = (ms: number) => {
@@ -19,6 +21,8 @@ type JoinProps = {
   outputs: MediaDeviceInfo[] | null;
   sinkId: string;
   onSink: (id: string) => void;
+  ear: Ear;
+  onEar: (e: Ear) => void;
   busy: string | null;
   status: string | null;
   nameError: boolean;
@@ -102,6 +106,7 @@ export function JoinCard(p: JoinProps) {
             </select>
           </div>
         )}
+        <EarPicker ear={p.ear} onEar={p.onEar} />
         {p.status && (
           <p className="field-error" role="alert">
             {p.status}

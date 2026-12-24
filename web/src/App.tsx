@@ -2,6 +2,7 @@
 // only and travels in a POST body, never in a URL.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { browserPlaceDeps, connectGuest, JoinFailure, placeGuest, type JoinStatus } from "./net/join";
+import { readEar, saveEar, type Ear, type EarGains } from "./net/ear";
 import { canPickOutput, getFeedInput, getMic, listDevices, stopStream } from "./net/media";
 import { ConnectSession, SessionError, type SessionEnd } from "./net/session";
 import { JoinCard, StartingCard, StateCard, type MicChoice } from "./pages/Join";
@@ -13,7 +14,11 @@ import { PanelStore } from "./state/store";
 declare global {
   interface Window {
     /** Set by testhooks.ts in e2e builds only. */
-    __connectHooks?: { session: (s: ConnectSession) => void };
+    __connectHooks?: {
+      session: (s: ConnectSession) => void;
+      /** The panel's Comms ear routing, read by the e2e. */
+      ear?: (read: () => { ear: Ear; gains: EarGains; elementMuted: boolean; ctx: string | null; source: boolean }) => void;
+    };
   }
 }
 
@@ -100,6 +105,12 @@ export function App() {
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[] | null>(null);
   const [sinkId, setSinkId] = useState("");
+  /** Comms ear, remembered on this device. */
+  const [ear, setEarState] = useState<Ear>(() => readEar());
+  const setEar = (e: Ear) => {
+    setEarState(e);
+    saveEar(e);
+  };
   const [live, setLive] = useState<{ session: ConnectSession | null; store: PanelStore } | null>(null);
   const [link, setLink] = useState<LinkView>({ kind: "up" });
   /** The feed input chosen for publishing ("" = default). */
@@ -415,6 +426,8 @@ export function App() {
         mic={mic && "stream" in mic ? { stream: mic.stream, label: inputs.find((d) => d.deviceId === mic.deviceId)?.label || "Mic" } : { why: mic && "why" in mic ? mic.why : "absent" }}
         link={link}
         sinkId={sinkId}
+        ear={ear}
+        onEar={setEar}
         onLeave={leave}
         onRetry={retryNow}
         onAllowMic={() => void acquireMic()}
@@ -444,6 +457,8 @@ export function App() {
       outputs={outputs}
       sinkId={sinkId}
       onSink={setSinkId}
+      ear={ear}
+      onEar={setEar}
       busy={j.busy}
       status={j.status}
       nameError={j.nameError}

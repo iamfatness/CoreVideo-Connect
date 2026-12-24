@@ -4,7 +4,10 @@ import { installAudioUnlock, Ringer, ringLabel, type RingContext, type RingDeps,
 function fakes(opts: { unlocks: boolean; playRefused?: boolean }) {
   const log: string[] = [];
   const node = () => ({
-    connect: (n: unknown) => n,
+    connect: (n: { merger?: boolean } | undefined, _o?: number, input?: number) => {
+      if (n?.merger) log.push(`merge:${input}`);
+      return n;
+    },
     frequency: { value: 0 },
     gain: { setValueAtTime: () => {}, linearRampToValueAtTime: () => {} },
     start: () => log.push("tone"),
@@ -20,6 +23,7 @@ function fakes(opts: { unlocks: boolean; playRefused?: boolean }) {
     createOscillator: node,
     createGain: node,
     createMediaStreamDestination: () => ({ stream: {} }),
+    createChannelMerger: () => ({ merger: true, connect: (n: unknown) => n }),
     close: async () => {},
   };
   const out: RingOutput = {
@@ -68,6 +72,23 @@ describe("Ringer", () => {
     expect(r.sinkId).toBe("speakers-2");
     r.stop();
     expect(f.log.at(-1)).toBe("pause");
+  });
+
+  it("ring_follows_the_comms_ear", async () => {
+    const f = fakes({ unlocks: true });
+    f.ctx.state = "running";
+    const r = new Ringer(f.deps);
+    r.ear = "right";
+    await r.start("");
+    // Two tones per burst, each into the right ear (merger input 1) only.
+    expect(f.log.filter((l) => l.startsWith("merge:"))).toEqual(["merge:1", "merge:1"]);
+    r.stop();
+    const both = fakes({ unlocks: true });
+    both.ctx.state = "running";
+    const r2 = new Ringer(both.deps);
+    await r2.start("");
+    expect(both.log.some((l) => l.startsWith("merge:"))).toBe(false);
+    r2.stop();
   });
 
   it("first_gesture_unlocks_the_context", async () => {

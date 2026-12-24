@@ -3,6 +3,7 @@
 // deliberately unlike the two-tone call ring, so an operator tells "someone flashed my channel"
 // from "someone is calling me" by ear.
 
+import { toEar, type Ear } from "../net/ear";
 import type { RingContext, RingDeps, RingOutput } from "./ring";
 
 const BEEPS = 3;
@@ -29,8 +30,9 @@ export class Signaller {
 
   constructor(private readonly deps: RingDeps = browserDeps) {}
 
-  /** Plays the tone once on `sinkId` ("" = default). Resolves true when it was audible. */
-  async play(sinkId: string): Promise<boolean> {
+  /** Plays the tone once on `sinkId` ("" = default), in `ear` (the Comms ear). Resolves true when it
+   *  was audible. */
+  async play(sinkId: string, ear: Ear = "both"): Promise<boolean> {
     this.ctx ??= this.deps.context();
     this.dest ??= this.ctx.createMediaStreamDestination();
     if (!this.out) {
@@ -69,7 +71,7 @@ export class Signaller {
       g.gain.linearRampToValueAtTime(LEVEL, s + 0.008);
       g.gain.setValueAtTime(LEVEL, s + BEEP_S - 0.008);
       g.gain.linearRampToValueAtTime(0, s + BEEP_S);
-      osc.connect(g).connect(this.dest);
+      toEar(ctx, osc.connect(g), this.dest, ear);
       osc.start(s);
       osc.stop(s + BEEP_S + 0.01);
     }

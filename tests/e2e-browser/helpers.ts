@@ -185,6 +185,8 @@ declare global {
       drop: () => void;
       sessions: () => number;
       recording: () => { rate: number; startWall: number; pcm16: string; frames: number };
+      /** The panel's Comms ear routing, or null before the panel. */
+      ear: () => { ear: string; gains: { element: boolean; left: number; right: number }; elementMuted: boolean; ctx: string | null; source: boolean } | null;
     };
   }
 }
