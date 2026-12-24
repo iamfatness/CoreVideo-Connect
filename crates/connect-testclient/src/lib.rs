@@ -18,6 +18,9 @@
 //!   a fixed [`PLAYOUT_BUFFER`] (20 ms) after arrival: [`TestClient::played_at`].
 //! - The WebSocket is read the whole time by a background task (the node drops clients that stop
 //!   reading); messages queue for [`TestClient::next_msg`].
+//! - Feed uplink ([`TestClient::join_with_feed`]): a second audio m-line, offered `sendonly`, fed
+//!   by its own talker thread (the probe or a tone, Opus mono 64 kbit/s, 10 ms, FEC) on the same
+//!   10 ms grid, as the web panel publishes program audio.
 //!
 //! Join tokens are signed with the committed test key (`tests/fixtures/connect-test-key.jwk.json`):
 //! [`sign_test_token`]. A node trusts that key only in test builds.
@@ -206,7 +209,7 @@ struct Rx {
     last_rtp: Option<u64>,
 }
 
-/// State shared by the client, its network thread and its talker thread.
+/// State shared by the client, its network thread and its talker threads.
 struct Shared {
     stop: AtomicBool,
     connected: AtomicBool,
@@ -214,6 +217,8 @@ struct Shared {
     rx: Mutex<Rx>,
     /// Onset capture time of every burst whose last sample has gone out, current probe.
     emitted: Mutex<Vec<Instant>>,
+    /// The same for the feed track's probe.
+    feed_emitted: Mutex<Vec<Instant>>,
     /// Uplink drop probability, parts per million.
     loss_ppm: AtomicU64,
     sent: AtomicU64,
@@ -224,6 +229,44 @@ struct Shared {
 struct OutFrame {
     data: Vec<u8>,
     rtp: u64,
+    /// On the feed m-line (else the voice m-line).
+    feed: bool,
+}
+
+/// What a talker thread sends.
+enum Source {
+    Probe(Box<ProbeStream>),
+    /// A sine: phase and phase step in cycles, peak amplitude.
+    Tone {
+        phase: f64,
+        step: f64,
+        amp: f32,
+    },
+}
+
+impl Source {
+    fn fill(&mut self, out: &mut [f32]) {
+        match self {
+            Source::Probe(p) => p.fill(out),
+            Source::Tone { phase, step, amp } => {
+                for v in out {
+                    *v = *amp * (std::f64::consts::TAU * *phase).sin() as f32;
+                    *phase = (*phase + *step).fract();
+                }
+            }
+        }
+    }
+}
+
+/// Feed uplink encoder: as the web panel sends program audio (plan: Opus mono 64 kbit/s, 10 ms,
+/// FEC on).
+pub const FEED_BITRATE: i32 = 64_000;
+
+/// One uplink: the voice m-line (the mic) or the feed m-line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Uplink {
+    Voice,
+    Feed,
 }
 
 /// Wakes the network thread out of its socket wait with a 1-byte datagram (never valid STUN,
@@ -257,6 +300,9 @@ pub struct TestClient {
     waker: Arc<Waker>,
     net: Option<std::thread::JoinHandle<()>>,
     talker: Mutex<Option<Talker>>,
+    /// Sends on the feed m-line ([`TestClient::join_with_feed`]).
+    feed_talker: Mutex<Option<Talker>>,
+    has_feed: bool,
     /// The talker's 10 ms grid (and RTP time zero).
     grid: Instant,
 }
@@ -265,6 +311,16 @@ impl TestClient {
     /// Joins the node at `ws` (`ws://{ws}/ws`) with `token`, and waits until media is connected.
     /// An `Error` instead of `Welcome` is an error here.
     pub async fn join(ws: SocketAddr, token: &str) -> Result<Self> {
+        Self::join_inner(ws, token, false).await
+    }
+
+    /// [`TestClient::join`], offering a second audio m-line (`sendonly`) for the feed uplink, as
+    /// the web panel does. Publishing is a separate `FeedPublish`.
+    pub async fn join_with_feed(ws: SocketAddr, token: &str) -> Result<Self> {
+        Self::join_inner(ws, token, true).await
+    }
+
+    async fn join_inner(ws: SocketAddr, token: &str, with_feed: bool) -> Result<Self> {
         str0m::crypto::from_feature_flags().install_process_default();
         hires_process();
         let (mut stream, _) = tokio_tungstenite::connect_async(format!("ws://{ws}/ws"))
@@ -285,6 +341,8 @@ impl TestClient {
         rtc.add_local_candidate(Candidate::host(local, "udp").context("host candidate")?);
         let mut api = rtc.sdp_api();
         let mid = api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        let feed_mid = with_feed
+            .then(|| api.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None));
         let (offer, pending) = api.apply().context("SDP offer")?;
 
         let hello = ClientMsg::Hello {
@@ -328,6 +386,7 @@ impl TestClient {
             closed: AtomicBool::new(false),
             rx: Mutex::new(Rx::default()),
             emitted: Mutex::new(Vec::new()),
+            feed_emitted: Mutex::new(Vec::new()),
             loss_ppm: AtomicU64::new(0),
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -365,7 +424,9 @@ impl TestClient {
             let waker_addr = waker.sock.local_addr()?;
             std::thread::Builder::new()
                 .name(format!("tc-net-{session}"))
-                .spawn(move || net_loop(rtc, socket, mid, shared, frames_rx, waker_addr))?
+                .spawn(move || {
+                    net_loop(rtc, socket, mid, feed_mid, shared, frames_rx, waker_addr)
+                })?
         };
 
         let deadline = Instant::now() + CONNECT_WAIT;
@@ -390,6 +451,8 @@ impl TestClient {
             waker,
             net: Some(net),
             talker: Mutex::new(None),
+            feed_talker: Mutex::new(None),
+            has_feed: with_feed,
             grid: Instant::now(),
         })
     }
@@ -457,9 +520,55 @@ impl TestClient {
     /// grid plus `phase` (below 10 ms). Returns the capture time of every burst onset the probe
     /// will play if it runs its full [`MAX_PROBE`]; [`TestClient::probe_emitted`] says which went out.
     pub fn start_probe_at_phase(&self, p: SignalParams, phase: Duration) -> Vec<Instant> {
+        self.start_talker(Uplink::Voice, Some(p), None, phase)
+    }
+
+    /// Starts sending the probe on the feed m-line (replacing what it sent), on the 10 ms grid.
+    /// Returns the capture time of every burst onset it will play in [`MAX_PROBE`];
+    /// [`TestClient::feed_emitted`] says which went out. Panics unless joined with
+    /// [`TestClient::join_with_feed`].
+    pub fn start_feed_probe(&self, p: SignalParams) -> Vec<Instant> {
+        self.start_talker(Uplink::Feed, Some(p), None, Duration::ZERO)
+    }
+
+    /// Starts sending a sine of `hz` at a peak of `dbfs` (dB below full scale) on the feed m-line,
+    /// replacing what it sent.
+    pub fn start_feed_tone(&self, hz: f32, dbfs: f32) {
+        self.start_talker(Uplink::Feed, None, Some((hz, dbfs)), Duration::ZERO);
+    }
+
+    /// Stops the feed m-line's sender (no more feed audio until the next start).
+    pub fn stop_feed(&self) {
+        if let Some(t) = self.feed_talker.lock().unwrap().take() {
+            t.stop.store(true, Ordering::SeqCst);
+            let _ = t.thread.join();
+        }
+    }
+
+    /// Onset capture times of the feed probe's bursts that have gone out completely.
+    pub fn feed_emitted(&self) -> Vec<Instant> {
+        self.shared.feed_emitted.lock().unwrap().clone()
+    }
+
+    /// Starts a talker thread on `uplink` sending the probe `p` or the tone `(hz, dbfs)`.
+    fn start_talker(
+        &self,
+        uplink: Uplink,
+        p: Option<SignalParams>,
+        tone: Option<(f32, f32)>,
+        phase: Duration,
+    ) -> Vec<Instant> {
         assert!(phase < Duration::from_millis(10), "phase below one frame");
-        self.stop_probe();
-        self.shared.emitted.lock().unwrap().clear();
+        let feed = uplink == Uplink::Feed;
+        assert!(!feed || self.has_feed, "join_with_feed first");
+        let emitted = if feed {
+            self.stop_feed();
+            &self.shared.feed_emitted
+        } else {
+            self.stop_probe();
+            &self.shared.emitted
+        };
+        emitted.lock().unwrap().clear();
         let tick = Duration::from_millis(10);
         let since = (Instant::now() + PROBE_LEAD).duration_since(self.grid);
         let j = since
@@ -475,26 +584,54 @@ impl TestClient {
         };
 
         let total = (MAX_PROBE.as_secs_f64() * RATE as f64) as usize;
-        let blen = burst_len(&p, RATE);
-        let plan: Vec<(Instant, usize)> = (0..)
-            .map(|k| ProbeStream::onset(&p, k))
-            .take_while(|&s| s + blen <= total)
-            .map(|s| (at(s), s + blen))
-            .collect();
+        let (source, plan) = match (p, tone) {
+            (Some(p), _) => {
+                let blen = burst_len(&p, RATE);
+                let plan: Vec<(Instant, usize)> = (0..)
+                    .map(|k| ProbeStream::onset(&p, k))
+                    .take_while(|&s| s + blen <= total)
+                    .map(|s| (at(s), s + blen))
+                    .collect();
+                (Source::Probe(Box::new(ProbeStream::new(p))), plan)
+            }
+            (None, Some((hz, dbfs))) => (
+                Source::Tone {
+                    phase: 0.0,
+                    step: f64::from(hz) / f64::from(RATE),
+                    amp: 10f32.powf(-dbfs.abs() / 20.0),
+                },
+                Vec::new(),
+            ),
+            (None, None) => unreachable!("a probe or a tone"),
+        };
         let emits = plan.iter().map(|&(e, _)| e).collect();
 
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
-            let stop = stop.clone();
-            let shared = self.shared.clone();
-            let frames = self.frames.clone();
-            let waker = self.waker.clone();
+            let job = TalkJob {
+                source,
+                feed,
+                d0,
+                rtp0,
+                total,
+                plan,
+                stop: stop.clone(),
+                shared: self.shared.clone(),
+                frames: self.frames.clone(),
+                waker: self.waker.clone(),
+            };
+            let name = if feed { "tc-feed" } else { "tc-talk" };
             std::thread::Builder::new()
-                .name(format!("tc-talk-{}", self.session))
-                .spawn(move || talker_loop(p, d0, rtp0, total, plan, stop, shared, frames, waker))
+                .name(format!("{name}-{}", self.session))
+                .spawn(move || talker_loop(job))
                 .expect("talker thread")
         };
-        *self.talker.lock().unwrap() = Some(Talker { stop, thread });
+        let slot = if feed {
+            &self.feed_talker
+        } else {
+            &self.talker
+        };
+        *slot.lock().unwrap() = Some(Talker { stop, thread });
         emits
     }
 
@@ -565,6 +702,7 @@ impl TestClient {
 impl Drop for TestClient {
     fn drop(&mut self) {
         self.stop_probe();
+        self.stop_feed();
         self.shared.stop.store(true, Ordering::SeqCst);
         self.waker.wake();
         if let Some(t) = self.net.take() {
@@ -574,27 +712,52 @@ impl Drop for TestClient {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn talker_loop(
-    p: SignalParams,
+/// What one talker thread runs.
+struct TalkJob {
+    source: Source,
+    /// On the feed m-line (else voice).
+    feed: bool,
     d0: Instant,
     rtp0: u64,
     total: usize,
+    /// Probe bursts: (onset capture time, sample index just past the burst).
     plan: Vec<(Instant, usize)>,
     stop: Arc<AtomicBool>,
     shared: Arc<Shared>,
     frames: mpsc::Sender<OutFrame>,
     waker: Arc<Waker>,
-) {
+}
+
+fn talker_loop(job: TalkJob) {
+    let TalkJob {
+        mut source,
+        feed,
+        d0,
+        rtp0,
+        total,
+        plan,
+        stop,
+        shared,
+        frames,
+        waker,
+    } = job;
     realtime_thread();
-    let mut enc = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
-        .expect("Opus encoder");
-    enc.set_bitrate(opus::Bitrate::Bits(UP_BITRATE))
+    let (app, bitrate) = if feed {
+        (opus::Application::Audio, FEED_BITRATE)
+    } else {
+        (opus::Application::Voip, UP_BITRATE)
+    };
+    let mut enc = opus::Encoder::new(RATE, opus::Channels::Mono, app).expect("Opus encoder");
+    enc.set_bitrate(opus::Bitrate::Bits(bitrate))
         .expect("bitrate");
     enc.set_inband_fec(true).expect("fec");
     enc.set_packet_loss_perc(UP_LOSS_PERC).expect("loss perc");
     enc.set_dtx(false).expect("dtx");
-    let mut probe = ProbeStream::new(p);
+    let emitted = if feed {
+        &shared.feed_emitted
+    } else {
+        &shared.emitted
+    };
     let mut pcm = [0f32; FRAME];
     let mut pkt = [0u8; 1500];
     let mut next_burst = 0;
@@ -604,20 +767,21 @@ fn talker_loop(
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        probe.fill(&mut pcm);
+        source.fill(&mut pcm);
         let n = match enc.encode_float(&pcm, &mut pkt) {
             Ok(n) => n,
             Err(_) => continue,
         };
         let end = (k as usize + 1) * FRAME;
         while next_burst < plan.len() && plan[next_burst].1 <= end {
-            shared.emitted.lock().unwrap().push(plan[next_burst].0);
+            emitted.lock().unwrap().push(plan[next_burst].0);
             next_burst += 1;
         }
         if frames
             .send(OutFrame {
                 data: pkt[..n].to_vec(),
                 rtp: rtp0 + k * FRAME as u64,
+                feed,
             })
             .is_err()
         {
@@ -645,6 +809,7 @@ fn net_loop(
     mut rtc: Rtc,
     socket: UdpSocket,
     offered: Mid,
+    feed_mid: Option<Mid>,
     shared: Arc<Shared>,
     frames: mpsc::Receiver<OutFrame>,
     waker_addr: SocketAddr,
@@ -653,6 +818,7 @@ fn net_loop(
     let mut buf = vec![0u8; 2048];
     let mut mid = offered;
     let mut pt: Option<Pt> = None;
+    let mut feed_pt: Option<Pt> = None;
     let mut dec = opus::Decoder::new(RATE, opus::Channels::Stereo).expect("Opus decoder");
     let mut pcm = vec![0f32; 5760 * 2];
     let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -662,14 +828,19 @@ fn net_loop(
             if !shared.connected.load(Ordering::SeqCst) {
                 continue;
             }
-            let Some(w) = rtc.writer(mid) else { continue };
-            if pt.is_none() {
-                pt = w
+            let (m, slot) = match (f.feed, feed_mid) {
+                (false, _) => (mid, &mut pt),
+                (true, Some(fm)) => (fm, &mut feed_pt),
+                (true, None) => continue,
+            };
+            let Some(w) = rtc.writer(m) else { continue };
+            if slot.is_none() {
+                *slot = w
                     .payload_params()
                     .find(|p| p.spec().codec == Codec::Opus)
                     .map(|p| p.pt());
             }
-            let Some(p) = pt else { continue };
+            let Some(p) = *slot else { continue };
             let t = MediaTime::new(f.rtp, Frequency::FORTY_EIGHT_KHZ);
             let _ = w.write(p, Instant::now(), t, f.data);
         }
@@ -693,7 +864,11 @@ fn net_loop(
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                         break 'run;
                     }
-                    Event::MediaAdded(m) if m.kind == MediaKind::Audio => mid = m.mid,
+                    Event::MediaAdded(m)
+                        if m.kind == MediaKind::Audio && Some(m.mid) != feed_mid =>
+                    {
+                        mid = m.mid
+                    }
                     Event::MediaData(d) => {
                         if d.data.is_empty() {
                             continue;

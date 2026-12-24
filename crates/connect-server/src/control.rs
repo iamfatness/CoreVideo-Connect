@@ -184,14 +184,13 @@ async fn join(
     }
     let candidate = node.env.local;
     let offer = sdp_offer.to_owned();
-    let (rtc, answer, ufrag) =
-        tokio::task::spawn_blocking(move || rtc::accept_offer(&offer, candidate))
-            .await
-            .map_err(|_| (ErrorCode::Internal, "offer failed"))?
-            .map_err(|e| {
-                tracing::info!("offer refused: {e:#}");
-                (ErrorCode::Internal, "SDP offer refused")
-            })?;
+    let accepted = tokio::task::spawn_blocking(move || rtc::accept_offer(&offer, candidate))
+        .await
+        .map_err(|_| (ErrorCode::Internal, "offer failed"))?
+        .map_err(|e| {
+            tracing::info!("offer refused: {e:#}");
+            (ErrorCode::Internal, "SDP offer refused")
+        })?;
     let session = node.next_session();
     let (out_tx, out_rx) = mpsc::channel(OUT_QUEUE);
     let (reply, answered) = oneshot::channel();
@@ -202,9 +201,11 @@ async fn join(
         .send(Cmd::Add {
             session,
             member: member.clone(),
-            rtc: Box::new(rtc),
-            ufrag,
-            sdp_answer: answer,
+            rtc: Box::new(accepted.rtc),
+            ufrag: accepted.ufrag,
+            sdp_answer: accepted.answer,
+            voice_mid: accepted.voice,
+            feed_mid: accepted.feed,
             out: out_tx.clone(),
             gone: gone.clone(),
             reply,
@@ -278,19 +279,37 @@ fn command(session: SessionId, m: ClientMsg) -> Result<Cmd, Box<ServerMsg>> {
             down,
         },
         ClientMsg::Ping { .. } => unreachable!("answered on the socket"),
-        // Protocol v2 messages the node does not act on yet (phase 1 Task 3 wires feeds, IFB and
-        // the pro keys the mixer already has): refused, the session stays.
-        ClientMsg::FeedListen { .. }
-        | ClientMsg::FeedPublish { .. }
-        | ClientMsg::IfbKey { .. }
-        | ClientMsg::AllTalk { .. }
-        | ClientMsg::CallSignal { .. }
-        | ClientMsg::MicKill { .. } => {
-            return Err(Box::new(error(
-                ErrorCode::NotPermitted,
-                "not supported by this node yet",
-            )));
+        ClientMsg::FeedListen {
+            feed,
+            on,
+            level_db,
+            pan,
+        } => {
+            // Left out (or null): the feed assign's value, which the mixer takes as NaN. A value
+            // that is there must be a finite number; the mixer clamps it to range.
+            if level_db.is_some_and(|v| !v.is_finite()) || pan.is_some_and(|v| !v.is_finite()) {
+                return Err(Box::new(error(
+                    ErrorCode::NotPermitted,
+                    "level_db and pan must be finite",
+                )));
+            }
+            Cmd::FeedListen {
+                session,
+                feed,
+                on,
+                level_db: level_db.unwrap_or(f32::NAN),
+                pan: pan.unwrap_or(f32::NAN),
+            }
         }
+        ClientMsg::FeedPublish { feed, on } => Cmd::FeedPublish { session, feed, on },
+        ClientMsg::IfbKey { ifb, action } => Cmd::IfbKey {
+            session,
+            ifb,
+            action,
+        },
+        ClientMsg::AllTalk { action } => Cmd::AllTalk { session, action },
+        ClientMsg::CallSignal { channel } => Cmd::CallSignal { session, channel },
+        ClientMsg::MicKill { session: target } => Cmd::MicKill { session, target },
     })
 }
 

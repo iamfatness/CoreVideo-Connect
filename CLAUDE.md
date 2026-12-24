@@ -19,11 +19,11 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `PROTOCOL_VERSION = 2` (feeds, IFBs, roles view, tally, pro-key messages). The v2 config fields
   (`feeds`, `ifbs`, `ifb_duck_db`, member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
   default to nothing granted (duck -12 dB) when absent, so a pre-v2 config parses and grants the same.
-  The Worker serves them resolved from role templates and member overrides (`services/connect/src/roles.ts`); until
-  Task 3 the node refuses the v2 client messages with `NotPermitted` (the session stays), though the
-  mixer already has feeds, IFB and the pro keys.
+  The Worker serves them resolved from role templates and member overrides (`services/connect/src/roles.ts`); the
+  node acts on every v2 client message (see `connect-server` below).
   `FeedListen` `level_db`/`pan` are optional on the wire (left out or null = the feed assign's value;
-  the mixer's `feed_listen` takes NaN for that)
+  the node hands the mixer's `feed_listen` NaN for that; a value present must be finite).
+  `tests/web_version.rs` fails unless `web/src/net/session.ts` says the same `PROTOCOL_VERSION`
 - `crates/chirp/` chirp probe signal and matched-filter detector (port of ZComms `src/audio/signal.*`,
   `correlator.*`) for isolation and latency tests; CLI `chirp gen --seconds N out.wav`,
   `chirp detect [--channel N] in.wav` (one onset in seconds per line). Its tests build libopus from
@@ -85,25 +85,54 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   per session that mixes alone; libopus via `opusic-sys`, state copied on stream moves so a
   listener's Opus stream stays continuous, `media/codec.rs`) run on a rayon pool.
   Commands go in on a crossbeam channel; everything a client is told comes back on its own bounded
-  tokio mpsc, in order. Padding-only RTP is dropped before decode. Sessions are removed (keys and
+  tokio mpsc, in order. Padding-only RTP is dropped before decode. An offer has one audio m-line
+  (voice: mic up, mix down) or two (`media/rtc.rs` `prepare_offer`, by SDP order: voice, then the
+  feed uplink, made `sendonly` from the client so it is answered `recvonly`; more than two, no
+  `a=mid`, or a feed line offered `recvonly`/`inactive` is refused). The feed m-line
+  (`media/feed.rs`) has its own jitter buffer and Opus decoder, created only while the session
+  publishes (`FeedPublish`; refused `NotPermitted` without a feed m-line); the feed input map handed
+  to `mix` has an entry exactly for publishing sessions, and feed packets of a session that does not
+  publish are dropped. Protocol v2 messages map one to one onto the mixer (`FeedListen`,
+  `FeedPublish`, `IfbKey`, `AllTalk`, `CallSignal`, `MicKill`); a refusal is `Error { NotPermitted }`
+  (`Busy` for a feed another session publishes) and the session stays. `CallSignal`: one per 3 s
+  per member (another device of the same member included; more: `RateLimited`), sent to the
+  mixer's recipients. `MicKill`: `MicKilled` to every session, and the target's Downs and Latches
+  (call key down too) are dropped for 500 ms (`KILL_GUARD`) so a press in flight cannot undo it, each drop answered with `MicKilled` again so its panel re-clears; a
+  killed session is never transmitting, so the keyed-silence rule never removes it, and its feed
+  keeps publishing. Status messages are filtered per member: `Talking` channels to its view, `ifbs`
+  to IFBs it may key or is the talent of; `FeedState` (feeds with a publisher) to feeds in its view;
+  each at most every 100 ms per show, only on change. `ReplyTarget` per session, at most every
+  100 ms, only on change (a target naming a session that has left stays until the next talker:
+  replying still keys that channel). Sessions are removed (keys and
   calls released) when the WebSocket closes, the client stops reading (a write stalls 15 s, or its
   queue fills), a keyed session with connected media sends no audio for 3 s, or media never connects
-  within 20 s. A media-thread panic closes every session of the show (Error `Internal`) and the next
+  within 20 s. A publishing session whose feed m-line carries no audio for 3 s stops publishing
+  (`FeedState` to every listener); the session stays. A media-thread panic closes every session of the show (Error `Internal`) and the next
   join starts a new thread. Join tokens must name the show's org. Config: `CONNECT_*` env vars (`ServerConfig::from_env`); plain HTTP is
   loopback-only (TLS terminates in front). `run_for_test` starts an in-process node for e2e tests and returns a `TestNode` (addresses, `Stats`) that shuts it down on drop.
   Its tests enable connect-auth's `insecure-test-key` in `[dev-dependencies]` only; the binary refuses
   to start if the test key is trusted. `tests/e2e.rs` holds the release gates, run by
-  `cargo test --workspace` (about 2 minutes, one test at a time behind a lock): party-line and
+  `cargo test --workspace` (about 3 minutes, one test at a time behind a lock): party-line and
   private-call isolation through the real codec (zero tolerance: any chirp detection, or a signal above
   -60 dBFS RMS, at a listener who must not hear fails; an allowed listener may miss at most 10%),
   server-path latency (60 bursts, talker phase swept across the tick, p95 within
   `tests/latency-budget.toml`; prints p50/p95, shown in CI by `--show-output`) and 5% uplink loss (90% still detected, no sample
-  outside [-1, 1]). Talkers run one at a time: `detect_onsets` merges overlapping probes
+  outside [-1, 1]). Phase 1 gates on a seven-member show (one feed, one IFB, all-talk, a
+  controller), same zero-tolerance rules: `feed_isolation_through_codec` (the publisher's chirp feed
+  reaches exactly its assigned listeners; the publisher itself, though assigned, and everyone else
+  detect nothing; again after a mic kill of the publisher), `ifb_isolation_through_codec` (only the
+  talent hears the IFB), `ifb_ducks_feed_through_codec` (a 1 kHz feed tone at the talent falls
+  12 +/- 1.5 dB while the IFB is keyed and is back within 1.5 dB within 50 ms of key up),
+  `all_talk_heard_on_each_channel` (every listener of each talk channel hears; a channel the talker
+  may only listen to does not), `mic_kill_silences_latched_talker` (heard while latched, nothing from
+  20 ms after the kill although the talker keeps sending, never disconnected). Talkers run one at a time: `detect_onsets` merges overlapping probes
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
   arrival with a fixed 20 ms playout buffer, seeded uplink packet loss; `sign_test_token` signs join
-  tokens with the fixture key. Latency definition (the spike's): emit = capture time of the onset
+  tokens with the fixture key. `join_with_feed` also offers the feed m-line (`sendonly`), which
+  `start_feed_probe` / `start_feed_tone(hz, dbfs)` / `stop_feed` drive from a second talker thread
+  (Opus mono 64 kbit/s 10 ms FEC, as the panel sends program audio). Latency definition (the spike's): emit = capture time of the onset
   sample, receive = decoded at arrival, playout buffer subtracted
 - `tests/fixtures/` test-only Connect signing key (`connect-test-key.jwk.json`, never trusted in production)
   and signed join-token vectors (`join-tokens.json`) shared by the Rust verifier and the Worker signer tests.

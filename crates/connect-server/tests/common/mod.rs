@@ -12,8 +12,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use connect_auth::{CONNECT_ISS, Jwks, Verifier};
 use connect_proto::{
-    Assign, Channel, ChannelId, ClientMsg, MemberConfig, MemberKind, PROTOCOL_VERSION, ServerMsg,
-    SessionId, ShowConfig, ShowView,
+    Assign, Channel, ChannelId, ClientMsg, Feed, FeedAssign, FeedId, Ifb, IfbId, MemberConfig,
+    MemberKind, PROTOCOL_VERSION, ServerMsg, SessionId, ShowConfig, ShowView,
 };
 use connect_server::{ServerConfig, ShowSource, Started, StaticShowSource};
 use futures_util::{SinkExt, StreamExt};
@@ -100,6 +100,80 @@ pub fn show_config_for(show: &str, version: u64) -> ShowConfig {
         ifbs: vec![],
         ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
     }
+}
+
+pub const TALENT: &str = "mb_talent";
+pub const PUB: &str = "mb_pub";
+
+/// Protocol v2 show for the feed, IFB and pro-key tests. Channels 1..=3.
+///
+/// - Alice: talk + listen 1 and 2; controller; all-talk; keys IFB 1.
+/// - Bob: talk + listen 1, listen 2; listens to feed 1.
+/// - Carol: listen 3 only; no feed, no IFB.
+/// - Talent: listen 1; listens to feed 1; IFB 1's talent.
+/// - Pub: listen 1; publishes feed 1.
+pub fn pro_config(version: u64) -> ShowConfig {
+    let mut alice = member(
+        ALICE,
+        "Alice",
+        vec![assign(1, true, true), assign(2, true, true)],
+    );
+    alice.controller = true;
+    alice.all_talk = true;
+    alice.ifb_talk = vec![1];
+    let mut bob = member(
+        BOB,
+        "Bob",
+        vec![assign(1, true, true), assign(2, false, true)],
+    );
+    bob.feeds = vec![feed_assign(1)];
+    let carol = member(CAROL, "Carol", vec![assign(3, false, true)]);
+    let mut talent = member(TALENT, "Talent", vec![assign(1, false, true)]);
+    talent.feeds = vec![feed_assign(1)];
+    let publisher = member(PUB, "Pub", vec![assign(1, false, true)]);
+    ShowConfig {
+        show: SHOW.into(),
+        org: ORG.into(),
+        name: "Pro show".into(),
+        version,
+        channels: (1..=3)
+            .map(|id| Channel {
+                id,
+                name: format!("Ch {id}"),
+                color: "#336699".into(),
+            })
+            .collect(),
+        members: vec![alice, bob, carol, talent, publisher],
+        feeds: vec![Feed {
+            id: 1,
+            name: "Program".into(),
+            color: "#aa3300".into(),
+            publisher: PUB.into(),
+        }],
+        ifbs: vec![Ifb {
+            id: 1,
+            name: "Talent IFB".into(),
+            talent: TALENT.into(),
+        }],
+        ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
+    }
+}
+
+pub fn feed_assign(feed: FeedId) -> FeedAssign {
+    FeedAssign {
+        feed,
+        level_db: 0.0,
+        pan: 0.0,
+    }
+}
+
+/// A server serving [`pro_config`].
+pub async fn pro_server() -> Server {
+    server_with(
+        test_config(),
+        Arc::new(StaticShowSource::new(vec![pro_config(1)])),
+    )
+    .await
 }
 
 fn fixture_key() -> SigningKey {
@@ -348,28 +422,46 @@ impl Ws {
     }
 }
 
-/// A str0m peer offering one sendrecv audio m-line from a loopback UDP socket.
+/// A str0m peer offering a sendrecv voice m-line (and, from [`offerer_with_feed`], a second
+/// audio m-line for the feed uplink) from a loopback UDP socket.
 pub struct Offerer {
     pub rtc: Rtc,
     pub pending: SdpPendingOffer,
     pub mid: Mid,
+    pub feed_mid: Option<Mid>,
     pub socket: UdpSocket,
     pub sdp: String,
 }
 
 pub fn offerer() -> Offerer {
+    offerer_with(&[])
+}
+
+/// Voice sendrecv plus a feed m-line offered `sendonly`, as the web panel offers it.
+pub fn offerer_with_feed() -> Offerer {
+    offerer_with(&[Direction::SendOnly])
+}
+
+/// Voice sendrecv, then one more audio m-line per entry of `extra`, in that direction.
+pub fn offerer_with(extra: &[Direction]) -> Offerer {
     str0m::crypto::from_feature_flags().install_process_default();
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let mut rtc = Rtc::builder().build(Instant::now());
     rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap());
     let mut api = rtc.sdp_api();
     let mid = api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+    let mut feed_mid = None;
+    for &d in extra {
+        let m = api.add_media(MediaKind::Audio, d, None, None, None);
+        feed_mid.get_or_insert(m);
+    }
     let (offer, pending) = api.apply().unwrap();
     let sdp = offer.to_sdp_string();
     Offerer {
         rtc,
         pending,
         mid,
+        feed_mid,
         socket,
         sdp,
     }
@@ -444,7 +536,7 @@ pub struct MediaPeer {
     stop: Arc<AtomicBool>,
     pub connected: Arc<AtomicBool>,
     pub received: Arc<AtomicU64>,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::Sender<(bool, Vec<u8>)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -456,11 +548,13 @@ impl MediaPeer {
         let stop = Arc::new(AtomicBool::new(false));
         let connected = Arc::new(AtomicBool::new(false));
         let received = Arc::new(AtomicU64::new(0));
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
         let thread = {
             let (stop, connected, received) = (stop.clone(), connected.clone(), received.clone());
             std::thread::spawn(move || {
-                peer_loop(o.rtc, o.socket, o.mid, rx, stop, connected, received)
+                peer_loop(
+                    o.rtc, o.socket, o.mid, o.feed_mid, rx, stop, connected, received,
+                )
             })
         };
         MediaPeer {
@@ -485,7 +579,12 @@ impl MediaPeer {
 
     /// Sends one RTP packet with exactly this payload (empty = padding-only).
     pub fn send_rtp(&self, payload: Vec<u8>) {
-        self.tx.send(payload).unwrap();
+        self.tx.send((false, payload)).unwrap();
+    }
+
+    /// Sends one RTP packet on the feed m-line.
+    pub fn send_feed_rtp(&self, payload: Vec<u8>) {
+        self.tx.send((true, payload)).unwrap();
     }
 }
 
@@ -498,21 +597,29 @@ impl Drop for MediaPeer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn peer_loop(
     mut rtc: Rtc,
     socket: UdpSocket,
-    mid: Mid,
-    rx: mpsc::Receiver<Vec<u8>>,
+    voice_mid: Mid,
+    feed_mid: Option<Mid>,
+    rx: mpsc::Receiver<(bool, Vec<u8>)>,
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
     received: Arc<AtomicU64>,
 ) {
     let local = socket.local_addr().unwrap();
     let mut buf = vec![0u8; 2000];
-    let mut seq: u64 = 1000;
-    let mut time: u32 = 48_000;
+    // Per m-line (voice, feed): sequence number and RTP time.
+    let mut clocks = [(1000u64, 48_000u32), (5000u64, 96_000u32)];
     while !stop.load(Ordering::SeqCst) {
-        while let Ok(payload) = rx.try_recv() {
+        while let Ok((feed, payload)) = rx.try_recv() {
+            let mid = match (feed, feed_mid) {
+                (false, _) => voice_mid,
+                (true, Some(m)) => m,
+                (true, None) => continue,
+            };
+            let (seq, time) = &mut clocks[usize::from(feed)];
             let pt = rtc.writer(mid).and_then(|w| {
                 w.payload_params()
                     .find(|p| p.spec().codec == Codec::Opus)
@@ -521,10 +628,10 @@ fn peer_loop(
             let Some(pt) = pt else { continue };
             let mut api = rtc.direct_api();
             if let Some(stream) = api.stream_tx_by_mid(mid, None) {
-                let s: SeqNo = seq.into();
-                stream.write_rtp(RtpWrite::new(pt, s, time, Instant::now(), payload));
-                seq += 1;
-                time = time.wrapping_add(480);
+                let s: SeqNo = (*seq).into();
+                stream.write_rtp(RtpWrite::new(pt, s, *time, Instant::now(), payload));
+                *seq += 1;
+                *time = time.wrapping_add(480);
             }
         }
         let timeout = loop {
@@ -581,4 +688,46 @@ pub fn opus_frames(n: usize) -> Vec<Vec<u8>> {
         out.push(buf[..len].to_vec());
     }
     out
+}
+
+/// `Talking.ifbs` entry for `ifb`, empty when nobody keys it.
+pub fn ifb_talking(m: &ServerMsg, ifb: IfbId) -> Option<Vec<SessionId>> {
+    match m {
+        ServerMsg::Talking { ifbs, .. } => Some(
+            ifbs.iter()
+                .find(|(i, _)| *i == ifb)
+                .map(|(_, s)| s.clone())
+                .unwrap_or_default(),
+        ),
+        _ => None,
+    }
+}
+
+/// Sends a ping and waits for its pong: true while the session is up (every message the node
+/// queued before the pong is skipped).
+pub async fn still_up(ws: &mut Ws) -> bool {
+    ws.send(&ClientMsg::Ping { t: 7.0 }).await;
+    loop {
+        match ws.try_recv(RECV_TIMEOUT).await {
+            Some(ServerMsg::Pong { .. }) => return true,
+            Some(ServerMsg::Error { .. }) | None => return false,
+            Some(_) => continue,
+        }
+    }
+}
+
+/// Every message within `t` (stops early when the socket closes).
+pub async fn drain_for(ws: &mut Ws, t: Duration) -> Vec<ServerMsg> {
+    let deadline = Instant::now() + t;
+    let mut v = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return v;
+        }
+        match ws.try_recv(left).await {
+            Some(m) => v.push(m),
+            None => return v,
+        }
+    }
 }

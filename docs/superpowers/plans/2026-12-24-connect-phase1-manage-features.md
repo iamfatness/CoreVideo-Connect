@@ -104,7 +104,7 @@ Calls made while planning (overrule freely):
   an active call) and pushed as `ReplyTarget`; the panel's reply key sends the ordinary `Key`/`CallKey`
   for the target bound at press time.
 - **Mic kill** clears the target's talk, all-talk, IFB and call keys and holds its input muted until it
-  presses a key again. Call signal: at most one per 3 s per session; flash 3 s; tone played by the
+  presses a key again; the node drops its Downs and Latches for 500 ms after the kill (R28) so a press in flight cannot undo it. Call signal: at most one per 3 s per member (controller ruling R27: keyed by member, so another device of the same member is limited too); flash 3 s; tone played by the
   receiving client.
 - **IFB duck** is applied to every feed the talent hears, ramped linearly across one 10 ms frame both
   ways (no clicks).
@@ -456,7 +456,7 @@ Rules (spec 7):
     the feed uplink (answered `recvonly`). Each has its own jitter buffer and decoder, created only while
     needed (decode a feed input only while its session publishes).
   - Control: every new `ClientMsg` maps to its mixer call; errors map `NotPermitted`/`Busy` to
-    `Error { code }`; `CallSignal` beyond one per 3 s per session → `Error { code: RateLimited }`.
+    `Error { code }`; `CallSignal` beyond one per 3 s per member (R27) → `Error { code: RateLimited }`.
     `CallSignal` and `MicKilled` are sent to recipients (MicKilled to every session); `FeedState` and
     `ReplyTarget` on change; `Talking` carries `ifbs`; all rate limits as `Talking` (10 Hz, on change).
   - Liveness: a publishing session with no feed RTP for 3 s stops publishing (`feed_publish(.., false)`,

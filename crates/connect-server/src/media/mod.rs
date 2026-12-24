@@ -3,18 +3,21 @@
 //!
 //! Inputs reach the thread on two crossbeam channels: [`Cmd`] from the WebSocket tasks and
 //! [`rtc::Packet`] from the UDP reader. Everything it says to a client (`Welcome`, `Talking`,
-//! `Config`, call updates, errors) goes into that session's bounded tokio mpsc, so a client sees its
-//! messages in the order the mixer made them. A session whose queue is full is dropped rather than
-//! letting the media thread wait.
+//! `Config`, call updates, feed state, call signals, mic kills, reply targets, errors) goes into
+//! that session's bounded tokio mpsc, so a client sees its messages in the order the mixer made
+//! them. A session whose queue is full is dropped rather than letting the media thread wait.
 //!
 //! Per tick: every session's jitter buffer is stepped; transmitting sessions are decoded (FEC or PLC
-//! as the buffer says), the rest skip the decoder; the mixer builds every personal mix; the stereo
-//! encodes run in parallel on a rayon pool; frames go to each `Rtc`. Then liveness (3 s without audio
-//! while keyed, a dead `Rtc`, media never connected) and `Talking` (at most every 100 ms, only on
-//! change).
+//! as the buffer says), the rest skip the decoder; publishing sessions' feed m-lines are decoded
+//! ([`feed`]); the mixer builds every personal mix; the stereo encodes run in parallel on a rayon
+//! pool; frames go to each `Rtc`. Then liveness (3 s without audio while keyed, a dead `Rtc`, media
+//! never connected; a feed with no audio for 3 s stops publishing, the session stays) and the
+//! status messages: `Talking`, `FeedState` (each at most every 100 ms, only on change, filtered to
+//! what the member may see) and `ReplyTarget` (per session, at most every 100 ms, only on change).
 
 pub mod clock;
 pub mod codec;
+pub mod feed;
 pub mod jitter;
 pub mod rtc;
 
@@ -27,8 +30,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use connect_mixer::{FRAME, MixError, Mixer, Origin, Stream};
 use connect_proto::{
-    CallId, CallState, ChannelId, ErrorCode, KeyAction, MemberId, ServerMsg, SessionId, ShowConfig,
-    ShowId,
+    CallId, CallState, ChannelId, ErrorCode, FeedId, IfbId, KeyAction, MemberId, Reply, ServerMsg,
+    SessionId, ShowConfig, ShowId, ShowView,
 };
 use crossbeam_channel::{Receiver, Sender, select};
 use rayon::prelude::*;
@@ -38,6 +41,7 @@ use str0m::{Event, IceConnectionState, Input, Output, Rtc};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use feed::{FeedInput, FeedTrack};
 use jitter::JitterBuffer;
 use rtc::{Demux, PACKET_QUEUE, Packet};
 
@@ -52,8 +56,13 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(20);
 /// `web/src/net/session.ts`) to tell "UDP blocked" apart from other failures; phase 0 has no
 /// dedicated `ErrorCode` for it. `tests::media_did_not_connect_text_is_pinned` keeps both in step.
 pub const MEDIA_DID_NOT_CONNECT: &str = "media did not connect";
-/// `Talking` is sent at most this often.
+/// `Talking` and `FeedState` (per show) and `ReplyTarget` (per session) are sent at most this often.
 pub const TALKING_EVERY: Duration = Duration::from_millis(100);
+/// One call signal per member per this long (spec 7); more get `RateLimited`.
+pub const CALL_SIGNAL_EVERY: Duration = Duration::from_secs(3);
+/// After a mic kill, the killed session's key Downs and Latches (and call keys down) are dropped
+/// for this long, so a press already in flight cannot undo the kill at once (R28).
+pub const KILL_GUARD: Duration = Duration::from_millis(500);
 /// Messages queued per client before it counts as stuck and is dropped.
 pub const OUT_QUEUE: usize = 256;
 /// Wake this long before a tick, then sleep precisely to it. The last part of the precise sleep
@@ -156,6 +165,10 @@ pub enum Cmd {
         rtc: Box<Rtc>,
         ufrag: String,
         sdp_answer: String,
+        /// The voice m-line (mic up, mix down).
+        voice_mid: Mid,
+        /// The feed uplink m-line, when the offer had one.
+        feed_mid: Option<Mid>,
         out: OutTx,
         /// Cancelled when this thread lets the session go, for any reason (even a full queue that
         /// could not take a goodbye): the WebSocket task then closes.
@@ -194,6 +207,36 @@ pub enum Cmd {
         session: SessionId,
         call: CallId,
         down: bool,
+    },
+    /// `level_db` and `pan` are finite or NaN (NaN: the feed assign's value).
+    FeedListen {
+        session: SessionId,
+        feed: FeedId,
+        on: bool,
+        level_db: f32,
+        pan: f32,
+    },
+    FeedPublish {
+        session: SessionId,
+        feed: FeedId,
+        on: bool,
+    },
+    IfbKey {
+        session: SessionId,
+        ifb: IfbId,
+        action: KeyAction,
+    },
+    AllTalk {
+        session: SessionId,
+        action: KeyAction,
+    },
+    CallSignal {
+        session: SessionId,
+        channel: ChannelId,
+    },
+    MicKill {
+        session: SessionId,
+        target: SessionId,
     },
     /// A newer, validated show config.
     ApplyConfig(Box<ShowConfig>),
@@ -284,6 +327,11 @@ pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHand
         env,
         talking_dirty: false,
         talking_sent: None,
+        feeds_dirty: false,
+        feeds_sent: None,
+        live: Vec::new(),
+        ifb_talents: ifb_talents(cfg),
+        signals: HashMap::new(),
         dropped: Vec::new(),
         shared: HashMap::new(),
         spare: Vec::new(),
@@ -299,10 +347,19 @@ pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHand
     })
 }
 
+/// Every IFB with its talent member.
+fn ifb_talents(cfg: &ShowConfig) -> Vec<(IfbId, MemberId)> {
+    cfg.ifbs.iter().map(|i| (i.id, i.talent.clone())).collect()
+}
+
 struct Session {
     id: SessionId,
+    member: MemberId,
     rtc: Rtc,
+    /// The voice m-line: mic up, mix down.
     mid: Option<Mid>,
+    /// The feed uplink m-line, when the offer had one.
+    feed: Option<FeedTrack>,
     pt: Option<Pt>,
     connected: bool,
     connected_at: Option<Instant>,
@@ -325,6 +382,45 @@ struct Session {
     /// Channels in this member's view; `Talking` is filtered to them.
     channels: Vec<ChannelId>,
     talking: Vec<(ChannelId, Vec<SessionId>)>,
+    /// IFBs this member is party to (may key, or is the talent of); `Talking.ifbs` is filtered to
+    /// them.
+    ifbs: Vec<IfbId>,
+    talking_ifbs: Vec<(IfbId, Vec<SessionId>)>,
+    /// Feeds in this member's view (may listen or publish); `FeedState` is filtered to them.
+    feed_ids: Vec<FeedId>,
+    /// The `FeedState` it was last sent.
+    feed_live: Vec<FeedId>,
+    /// The `ReplyTarget` it was last sent, and when.
+    reply: Option<Reply>,
+    reply_sent: Option<Instant>,
+    /// When a mic kill last landed on it ([`KILL_GUARD`]).
+    killed_at: Option<Instant>,
+    /// The controller session of that last kill (named again when a guarded press is dropped).
+    killed_by: SessionId,
+}
+
+impl Session {
+    /// Points the status filters at a new view of the show.
+    fn set_view(&mut self, view: &ShowView, talents: &[(IfbId, MemberId)]) {
+        self.channels = view.channels.iter().map(|c| c.channel.id).collect();
+        self.feed_ids = view.feeds.iter().map(|f| f.id).collect();
+        let mut ifbs: Vec<IfbId> = view.ifbs.iter().map(|i| i.id).collect();
+        ifbs.extend(
+            talents
+                .iter()
+                .filter(|(_, t)| *t == self.member)
+                .map(|(i, _)| *i),
+        );
+        ifbs.sort_unstable();
+        ifbs.dedup();
+        self.ifbs = ifbs;
+    }
+
+    /// Whether a press from this session lands inside the guard after a mic kill.
+    fn kill_guarded(&self, now: Instant) -> bool {
+        self.killed_at
+            .is_some_and(|k| now.saturating_duration_since(k) < KILL_GUARD)
+    }
 }
 
 struct Show {
@@ -335,8 +431,7 @@ struct Show {
     index: HashMap<SessionId, usize>,
     /// Every session has an entry from `Add` on, so ticks never allocate for a newcomer.
     inputs: HashMap<SessionId, [f32; FRAME]>,
-    /// Decoded feed-track frames. Nothing fills it until the node carries the feed track (phase 1
-    /// Task 3), so no feed is heard yet.
+    /// Decoded feed-track frames: an entry exactly for each publishing session ([`feed`]).
     feeds: HashMap<SessionId, [f32; FRAME]>,
     out: HashMap<SessionId, [f32; 2 * FRAME]>,
     cmd_rx: Receiver<Cmd>,
@@ -345,6 +440,15 @@ struct Show {
     env: MediaEnv,
     talking_dirty: bool,
     talking_sent: Option<Instant>,
+    /// The live feeds may have changed since `FeedState` was last sent.
+    feeds_dirty: bool,
+    feeds_sent: Option<Instant>,
+    /// Feeds with a publishing session, sorted.
+    live: Vec<FeedId>,
+    /// Every IFB with its talent member (current config).
+    ifb_talents: Vec<(IfbId, MemberId)>,
+    /// Last call signal per member (spec 7 rate limit).
+    signals: HashMap<MemberId, Instant>,
     /// Sessions whose queue overflowed or that must go; removed after the current step.
     dropped: Vec<(SessionId, Option<ServerMsg>)>,
     /// One encoder per shared mix (spec section 6), by the mixer's id.
@@ -374,6 +478,8 @@ struct NewSession {
     rtc: Rtc,
     ufrag: String,
     sdp_answer: String,
+    voice_mid: Mid,
+    feed_mid: Option<Mid>,
     out: OutTx,
     gone: CancellationToken,
 }
@@ -387,6 +493,18 @@ fn not_permitted(what: &str) -> ServerMsg {
     ServerMsg::Error {
         code: ErrorCode::NotPermitted,
         message: what.into(),
+    }
+}
+
+/// A refused mixer call as the client is told: `Busy` keeps its code, everything else is
+/// `NotPermitted` with `what`.
+fn refused(e: MixError, what: &str) -> ServerMsg {
+    match e {
+        MixError::Busy => ServerMsg::Error {
+            code: ErrorCode::Busy,
+            message: "another session publishes that feed".into(),
+        },
+        _ => not_permitted(what),
     }
 }
 
@@ -549,7 +667,10 @@ impl Show {
                         self.env.demux.set_connected(s.id, true);
                         tracing::info!(session = s.id, "media connected");
                     }
-                    Event::MediaAdded(m) if m.kind == MediaKind::Audio => {
+                    Event::MediaAdded(m)
+                        if m.kind == MediaKind::Audio
+                            && s.feed.as_ref().is_none_or(|f| f.mid != m.mid) =>
+                    {
                         s.mid = Some(m.mid);
                     }
                     Event::MediaData(d) => {
@@ -558,9 +679,22 @@ impl Show {
                             stats.padding_dropped.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
+                        let seq = **d.seq_range.start() as u16;
+                        if let Some(f) = s.feed.as_mut().filter(|f| f.mid == d.mid) {
+                            // The feed uplink: buffered only while the session publishes.
+                            if let Some(input) = f.input.as_mut() {
+                                stats.audio_packets.fetch_add(1, Ordering::Relaxed);
+                                input.last_audio = Some(now);
+                                input.jitter.push(seq, d.data);
+                            }
+                            continue;
+                        }
+                        if s.mid != Some(d.mid) {
+                            continue;
+                        }
                         stats.audio_packets.fetch_add(1, Ordering::Relaxed);
                         s.last_audio = Some(now);
-                        s.jitter.push(**d.seq_range.start() as u16, d.data);
+                        s.jitter.push(seq, d.data);
                     }
                     Event::IceConnectionStateChange(st) => {
                         tracing::debug!(session = s.id, "ice {st:?}");
@@ -636,6 +770,65 @@ impl Show {
         self.mixer.remove_session(session);
         self.calls_ended(before, reason);
         self.forget(session, last);
+        // Its feed (if it published one) is no longer live.
+        self.sync_feeds(Instant::now());
+    }
+
+    /// Makes the feed inputs follow the mixer's publishers: a decoder, jitter buffer and feed
+    /// input map entry for each publishing session, nothing for the rest. Marks `FeedState` for
+    /// sending when the live feeds changed. A publisher whose decoder cannot be made stops
+    /// publishing (logged).
+    fn sync_feeds(&mut self, now: Instant) {
+        let publishers = self.mixer.feed_publishers();
+        let mut failed: Vec<SessionId> = Vec::new();
+        for s in &mut self.sessions {
+            let publishing = publishers.iter().any(|&(_, p)| p == s.id);
+            let Some(track) = s.feed.as_mut() else {
+                continue;
+            };
+            match (publishing, track.input.is_some()) {
+                (true, false) => match FeedInput::new(now) {
+                    Ok(input) => {
+                        track.input = Some(Box::new(input));
+                        self.feeds.insert(s.id, [0.0; FRAME]);
+                    }
+                    Err(e) => {
+                        tracing::warn!(session = s.id, "feed decoder: {e}");
+                        failed.push(s.id);
+                    }
+                },
+                (false, true) => {
+                    track.input = None;
+                    self.feeds.remove(&s.id);
+                }
+                _ => {}
+            }
+        }
+        for s in failed {
+            self.stop_publishing(s);
+        }
+        // Belt and braces: never a feed input for a session that does not publish.
+        self.feeds
+            .retain(|id, _| publishers.iter().any(|&(_, p)| p == *id));
+        let live: Vec<FeedId> = self
+            .mixer
+            .feed_publishers()
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect();
+        if live != self.live {
+            self.live = live;
+            self.feeds_dirty = true;
+        }
+    }
+
+    /// Stops `s` publishing whatever feed it publishes (its session stays).
+    fn stop_publishing(&mut self, s: SessionId) {
+        for (f, p) in self.mixer.feed_publishers() {
+            if p == s {
+                let _ = self.mixer.feed_publish(s, f, false);
+            }
+        }
     }
 
     /// Drops a session's media state (already out of the mixer).
@@ -649,6 +842,7 @@ impl Show {
         }
         self.env.demux.remove(session);
         self.inputs.remove(&session);
+        self.feeds.remove(&session);
         self.out.remove(&session);
         s.rtc.disconnect();
         if let Some(m) = last {
@@ -675,6 +869,8 @@ impl Show {
                 rtc,
                 ufrag,
                 sdp_answer,
+                voice_mid,
+                feed_mid,
                 out,
                 gone,
                 reply,
@@ -685,6 +881,8 @@ impl Show {
                     rtc: *rtc,
                     ufrag,
                     sdp_answer,
+                    voice_mid,
+                    feed_mid,
                     out,
                     gone: gone.clone(),
                 });
@@ -703,11 +901,50 @@ impl Show {
                 channel,
                 action,
             } => {
+                if self.press_guarded(session, action) {
+                    return Flow::Go;
+                }
                 if self.mixer.key(session, channel, action).is_err() {
                     self.send(session, not_permitted("no talk permission on that channel"));
                 }
                 self.talking_dirty = true;
             }
+            Cmd::AllTalk { session, action } => {
+                if self.press_guarded(session, action) {
+                    return Flow::Go;
+                }
+                if self.mixer.all_talk(session, action).is_err() {
+                    self.send(session, not_permitted("no all-talk permission"));
+                }
+                self.talking_dirty = true;
+            }
+            Cmd::IfbKey {
+                session,
+                ifb,
+                action,
+            } => {
+                if self.press_guarded(session, action) {
+                    return Flow::Go;
+                }
+                if self.mixer.ifb_key(session, ifb, action).is_err() {
+                    self.send(session, not_permitted("no permission to key that IFB"));
+                }
+                self.talking_dirty = true;
+            }
+            Cmd::FeedListen {
+                session,
+                feed,
+                on,
+                level_db,
+                pan,
+            } => {
+                if let Err(e) = self.mixer.feed_listen(session, feed, on, level_db, pan) {
+                    self.send(session, refused(e, "no listen permission on that feed"));
+                }
+            }
+            Cmd::FeedPublish { session, feed, on } => self.feed_publish(session, feed, on),
+            Cmd::CallSignal { session, channel } => self.call_signal(session, channel),
+            Cmd::MicKill { session, target } => self.mic_kill(session, target),
             Cmd::Listen {
                 session,
                 channel,
@@ -767,6 +1004,9 @@ impl Show {
                 call,
                 down,
             } => {
+                if down && self.press_guarded(session, KeyAction::Down) {
+                    return Flow::Go;
+                }
                 if let Err(e) = self.mixer.call_key(session, call, down) {
                     self.send(session, call_error(e));
                 }
@@ -775,6 +1015,112 @@ impl Show {
             Cmd::Stop => return Flow::Stop,
         }
         Flow::Go
+    }
+
+    /// A Down or Latch from a session a mic kill landed on within [`KILL_GUARD`]: dropped (R28),
+    /// so a press already in flight when the kill landed cannot undo it. Up and Unlatch pass.
+    /// The dropped press is never silent: the session is sent `MicKilled` again, so its panel
+    /// clears the key it just showed pressed.
+    fn press_guarded(&mut self, session: SessionId, action: KeyAction) -> bool {
+        if !matches!(action, KeyAction::Down | KeyAction::Latch) {
+            return false;
+        }
+        let Some(by) = self
+            .index
+            .get(&session)
+            .map(|&i| &self.sessions[i])
+            .filter(|s| s.kill_guarded(Instant::now()))
+            .map(|s| s.killed_by)
+        else {
+            return false;
+        };
+        tracing::debug!(session, "press dropped inside the mic-kill guard");
+        self.send(session, ServerMsg::MicKilled { session, by });
+        true
+    }
+
+    fn feed_publish(&mut self, session: SessionId, feed: FeedId, on: bool) {
+        let Some(&i) = self.index.get(&session) else {
+            return;
+        };
+        if on && self.sessions[i].feed.is_none() {
+            self.send(
+                session,
+                not_permitted("no feed track in this session's offer"),
+            );
+            return;
+        }
+        match self.mixer.feed_publish(session, feed, on) {
+            Ok(()) => self.sync_feeds(Instant::now()),
+            Err(e) => self.send(session, refused(e, "no permission to publish that feed")),
+        }
+    }
+
+    /// Spec 7: flashes `channel` on every panel whose member may listen to it, at most once per
+    /// [`CALL_SIGNAL_EVERY`] per member (R27: keyed by member, so another device of the same
+    /// member is limited too).
+    fn call_signal(&mut self, session: SessionId, channel: ChannelId) {
+        let Some(&i) = self.index.get(&session) else {
+            return;
+        };
+        let to = match self.mixer.call_signal(session, channel) {
+            Ok(to) => to,
+            Err(e) => {
+                self.send(session, refused(e, "no talk permission on that channel"));
+                return;
+            }
+        };
+        let now = Instant::now();
+        let member = &self.sessions[i].member;
+        if self
+            .signals
+            .get(member)
+            .is_some_and(|&t| now.saturating_duration_since(t) < CALL_SIGNAL_EVERY)
+        {
+            self.send(
+                session,
+                ServerMsg::Error {
+                    code: ErrorCode::RateLimited,
+                    message: "one call signal every 3 s".into(),
+                },
+            );
+            return;
+        }
+        self.signals.insert(member.clone(), now);
+        for r in to {
+            self.send(
+                r,
+                ServerMsg::CallSignal {
+                    channel,
+                    from: session,
+                },
+            );
+        }
+    }
+
+    /// Spec 7 remote mic kill: the target's keys drop and it is held muted, never disconnected.
+    /// Every session is told (`MicKilled`, so the target's panel clears its keys too), and the
+    /// target's presses are dropped for [`KILL_GUARD`] (R28).
+    fn mic_kill(&mut self, session: SessionId, target: SessionId) {
+        if let Err(e) = self.mixer.mic_kill(session, target) {
+            self.send(session, refused(e, "mic kill not permitted"));
+            return;
+        }
+        if let Some(&i) = self.index.get(&target) {
+            self.sessions[i].killed_at = Some(Instant::now());
+            self.sessions[i].killed_by = session;
+        }
+        self.talking_dirty = true;
+        let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
+        for id in ids {
+            self.send(
+                id,
+                ServerMsg::MicKilled {
+                    session: target,
+                    by: session,
+                },
+            );
+        }
     }
 
     fn peer(&self, session: SessionId, call: CallId) -> Option<SessionId> {
@@ -792,6 +1138,8 @@ impl Show {
             rtc,
             ufrag,
             sdp_answer,
+            voice_mid,
+            feed_mid,
             out,
             gone,
         } = n;
@@ -810,29 +1158,18 @@ impl Show {
                 return Err(ErrorCode::Internal);
             }
         };
-        let channels = view.channels.iter().map(|c| c.channel.id).collect();
-        let welcome = ServerMsg::Welcome {
-            session,
-            member,
-            sdp_answer,
-            show: view,
-        };
-        if out.try_send(Outbound::Msg(welcome)).is_err() {
-            self.mixer.remove_session(session);
-            return Err(ErrorCode::Internal);
-        }
-        let now = Instant::now();
-        self.index.insert(session, self.sessions.len());
-        self.sessions.push(Session {
+        let mut s = Session {
             id: session,
+            member: member.clone(),
             rtc,
-            mid: None,
+            mid: Some(voice_mid),
+            feed: feed_mid.map(FeedTrack::new),
             pt: None,
             connected: false,
             connected_at: None,
             failed: false,
-            joined: now,
-            next_timeout: now,
+            joined: Instant::now(),
+            next_timeout: Instant::now(),
             jitter: JitterBuffer::new(),
             dec,
             enc,
@@ -844,14 +1181,40 @@ impl Show {
             transmit_since: None,
             out,
             gone,
-            channels,
+            channels: Vec::new(),
             talking: Vec::new(),
-        });
+            ifbs: Vec::new(),
+            talking_ifbs: Vec::new(),
+            feed_ids: Vec::new(),
+            feed_live: Vec::new(),
+            reply: None,
+            reply_sent: None,
+            killed_at: None,
+            killed_by: 0,
+        };
+        s.set_view(&view, &self.ifb_talents);
+        let welcome = ServerMsg::Welcome {
+            session,
+            member,
+            sdp_answer,
+            show: view,
+        };
+        if s.out.try_send(Outbound::Msg(welcome)).is_err() {
+            self.mixer.remove_session(session);
+            return Err(ErrorCode::Internal);
+        }
+        let now = Instant::now();
+        s.joined = now;
+        s.next_timeout = now;
+        self.index.insert(session, self.sessions.len());
+        self.sessions.push(s);
         // Carried review item: the tick never allocates for a newcomer.
         self.inputs.insert(session, [0.0; FRAME]);
         self.out.insert(session, [0.0; 2 * FRAME]);
         self.env.demux.add(ufrag, session, self.pkt_tx.clone());
         self.talking_dirty = true;
+        // A newcomer learns which of its feeds are live already.
+        self.feeds_dirty = true;
         let i = self.sessions.len() - 1;
         self.drain(i, now);
         Ok(())
@@ -872,15 +1235,21 @@ impl Show {
                 }),
             );
         }
+        self.ifb_talents = ifb_talents(cfg);
+        self.signals
+            .retain(|m, _| cfg.members.iter().any(|c| &c.id == m));
         let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
         for id in ids {
             if let Some(view) = self.mixer.view(id) {
                 let i = self.index[&id];
-                self.sessions[i].channels = view.channels.iter().map(|c| c.channel.id).collect();
+                self.sessions[i].set_view(&view, &self.ifb_talents);
                 self.send(id, ServerMsg::Config { show: view });
             }
         }
+        // Revoked publish permissions stopped feeds inside the mixer.
+        self.sync_feeds(Instant::now());
         self.talking_dirty = true;
+        self.feeds_dirty = true;
         tracing::info!(show = %self.show, version = cfg.version, "config applied");
     }
 
@@ -1005,6 +1374,15 @@ impl Show {
                 // Not keyed: the mixer ignores this input; skip the decoder, keep the buffer flowing.
                 pcm.fill(0.0);
             }
+            // The feed uplink, only while publishing (its input exists exactly then).
+            if let Some(input) = s.feed.as_mut().and_then(|f| f.input.as_mut())
+                && let Some(pcm) = self.feeds.get_mut(&s.id)
+            {
+                let play = input.jitter.tick();
+                if codec::decode(&mut input.dec, &play, pcm) != codec::Decoded::Silence {
+                    stats.decoded.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
 
         t = stats.add_phase(Phase::Decode, t);
@@ -1088,7 +1466,16 @@ impl Show {
 
         t = stats.add_phase(Phase::Send, t);
         // 5. Liveness.
+        let mut stalled: Vec<SessionId> = Vec::new();
         for s in &self.sessions {
+            // Review Focus 2: a feed uplink with no audio for 3 s stops publishing; the session
+            // stays (its voice m-line and keys are another matter, below).
+            if let Some(input) = s.feed.as_ref().and_then(|f| f.input.as_ref())
+                && input.stalled(s.connected_at, now)
+            {
+                tracing::info!(session = s.id, "feed uplink silent for 3 s; feed stopped");
+                stalled.push(s.id);
+            }
             let reason = if s.failed || !s.rtc.is_alive() {
                 Some("media connection closed")
             } else if !s.connected && now.duration_since(s.joined) > CONNECT_LIMIT {
@@ -1112,42 +1499,82 @@ impl Show {
                 ));
             }
         }
+        if !stalled.is_empty() {
+            for s in stalled {
+                self.stop_publishing(s);
+            }
+            self.sync_feeds(now);
+        }
         if !self.dropped.is_empty() {
             self.reap();
         }
 
-        // 6. Talking.
-        if self.talking_dirty
-            && self
-                .talking_sent
-                .is_none_or(|t| now.duration_since(t) >= TALKING_EVERY)
-        {
+        // 6. Status: Talking, FeedState, ReplyTarget.
+        self.status(now);
+        stats.add_phase(Phase::Rest, t);
+    }
+
+    /// Sends what changed, filtered to what each member may see: `Talking` (channels in its view;
+    /// IFBs it may key or is the talent of) and `FeedState` (feeds in its view), each at most every
+    /// [`TALKING_EVERY`] per show; `ReplyTarget` at most every [`TALKING_EVERY`] per session.
+    fn status(&mut self, now: Instant) {
+        let due =
+            |sent: Option<Instant>| sent.is_none_or(|t| now.duration_since(t) >= TALKING_EVERY);
+        let mut sends: Vec<(SessionId, ServerMsg)> = Vec::new();
+        if self.talking_dirty && due(self.talking_sent) {
             self.talking_dirty = false;
             self.talking_sent = Some(now);
-            let all = self.mixer.talking().channels;
-            let mut sends = Vec::new();
+            let all = self.mixer.talking();
             for s in &mut self.sessions {
-                let mine: Vec<(ChannelId, Vec<SessionId>)> = all
+                let channels: Vec<(ChannelId, Vec<SessionId>)> = all
+                    .channels
                     .iter()
                     .filter(|(c, _)| s.channels.contains(c))
                     .cloned()
                     .collect();
-                if mine != s.talking {
-                    s.talking = mine.clone();
-                    sends.push((s.id, mine));
+                let ifbs: Vec<(IfbId, Vec<SessionId>)> = all
+                    .ifbs
+                    .iter()
+                    .filter(|(i, _)| s.ifbs.contains(i))
+                    .cloned()
+                    .collect();
+                if channels != s.talking || ifbs != s.talking_ifbs {
+                    s.talking = channels.clone();
+                    s.talking_ifbs = ifbs.clone();
+                    sends.push((s.id, ServerMsg::Talking { channels, ifbs }));
                 }
             }
-            for (id, channels) in sends {
-                self.send(
-                    id,
-                    ServerMsg::Talking {
-                        channels,
-                        ifbs: Vec::new(),
-                    },
-                );
+        }
+        if self.feeds_dirty && due(self.feeds_sent) {
+            self.feeds_dirty = false;
+            self.feeds_sent = Some(now);
+            for s in &mut self.sessions {
+                let live: Vec<FeedId> = self
+                    .live
+                    .iter()
+                    .copied()
+                    .filter(|f| s.feed_ids.contains(f))
+                    .collect();
+                if live != s.feed_live {
+                    s.feed_live = live.clone();
+                    sends.push((s.id, ServerMsg::FeedState { live }));
+                }
             }
         }
-        stats.add_phase(Phase::Rest, t);
+        for s in &mut self.sessions {
+            if !due(s.reply_sent) {
+                continue;
+            }
+            let target = self.mixer.reply_target(s.id);
+            if target != s.reply {
+                s.reply = target.clone();
+                s.reply_sent = Some(now);
+                sends.push((s.id, ServerMsg::ReplyTarget { target }));
+            }
+        }
+        for (id, m) in sends {
+            self.send(id, m);
+        }
     }
 }
 
