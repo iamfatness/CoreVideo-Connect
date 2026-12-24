@@ -45,7 +45,7 @@ the same change. `RunInstances` from the Worker sends only:
 
 ## Spend limits
 
-- `max_nodes` (default 10, `servers settings --max-nodes`) caps the nodes that exist (any state but
+- `max_nodes` (default 10, set on the Servers page in Manage: ConnectAdmin `putFleetSettings`) caps the nodes that exist (any state but
   terminated), across all regions; it is checked in the same SQL statement that creates a node, and
   starting a stopped node is refused once `max_nodes` nodes are billed.
 - A failed launch is retried once, then flagged (`launch_failed`); a node that never reports within 10

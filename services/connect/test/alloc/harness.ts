@@ -93,7 +93,7 @@ export const nodeUrl = (id: string) => `https://n-${id}.${DOMAIN}`;
 /** A shows row (no channels or members needed by the allocator). */
 export async function seedShowRow(o: { region?: string; starts_at?: number | null; ends_at?: number | null; guest_slots?: number } = {}): Promise<string> {
   const id = "s_" + rnd(10);
-  await env.DB.prepare("INSERT INTO shows (id, org, name, region, starts_at, ends_at, guest_slots, version) VALUES (?1, 'o_test', 'Show', ?2, ?3, ?4, ?5, 1)")
+  await env.DB.prepare("INSERT INTO shows (id, org, name, slug, region, starts_at, ends_at, guest_slots, version) VALUES (?1, 'o_test', 'Show', 'show', ?2, ?3, ?4, ?5, 1)")
     .bind(id, o.region ?? REGION, o.starts_at ?? null, o.ends_at ?? null, o.guest_slots ?? 5)
     .run();
   return id;

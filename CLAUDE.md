@@ -19,7 +19,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `PROTOCOL_VERSION = 2` (feeds, IFBs, roles view, tally, pro-key messages). The v2 config fields
   (`feeds`, `ifbs`, `ifb_duck_db`, member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
   default to nothing granted (duck -12 dB) when absent, so a pre-v2 config parses and grants the same.
-  Until phase 1 Task 4 the Worker serves them empty (`noV2Show`/`noV2Member` in `src/validate.ts`); until
+  The Worker serves them resolved from role templates and member overrides (`services/connect/src/roles.ts`); until
   Task 3 the node refuses the v2 client messages with `NotPermitted` (the session stays), though the
   mixer already has feeds, IFB and the pro keys.
   `FeedListen` `level_db`/`pan` are optional on the wire (left out or null = the feed assign's value;
@@ -122,8 +122,9 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `target/e2e-web/dist`, never into `web/dist`. No explanatory UI copy (owner rule)
 - `tests/e2e-browser/` Playwright (Chromium) browser e2e: `seed.ts` builds the e2e web bundle, the
   `devnode` example and the chirp CLI, starts `wrangler dev` (fresh local D1, test key allowed,
-  `STATIC_NODE_URL` at the node) and the node, and seeds a 12-channel show and four guest links through
-  the admin CLI; scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
+  `STATIC_NODE_URL` at the node), the dev harness beside it (a wrangler dev registry private to the run)
+  and the node, and seeds a 12-channel show, four guest members and their one-use guest links through
+  the harness (ConnectAdmin, as Manage calls it); scratch in `target/e2e-browser/`. Links are one-use. Specs: `isolation` (A latches 1; B on 1 hears at least
   90% of bursts; C on 2 only: zero detections and nothing above -60 dBFS RMS while A talks, then a
   positive control: A talks on 2 and C hears it), `rejoin` (one-use link: the connection drops, the panel reconnects
   through the rejoin credential and hears again), `comms` (Off and Esc, sticky dock on a phone, ring + title,
@@ -132,6 +133,10 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   gated), `a11y` (axe on join, Starting, Show full and the panel idle, talking, in a call, connection lost and audio
   did not connect, light and dark: no serious or critical violations; screenshots in
   `target/e2e-browser/shots/`)
+- `tests/dev-harness/` dev-only Worker `corevideo-connect-dev-harness`: `POST /rpc/<method> {caller, args}`
+  on loopback to the `ConnectAdmin` entrypoint (allowlist = its methods), for local seeding and the
+  Playwright seed. Never deployed: no routes, `workers_dev: false`, `preview_urls: false`, 404 to any
+  non-loopback host (all pinned by `services/connect/test/harness.test.ts`)
 - `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it
   trusts the committed test key (examples build with dev-dependencies) and refuses a non-loopback Worker
   or a `CONNECT_NODE_ID`. Never a node build; the `connect-server` binary still refuses the test key
@@ -140,8 +145,23 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   conditional UPDATE and only on a `200`), signed-in joins (platform person access tokens verified by
   `src/platform-verify/`, a verbatim copy of `cvp-platform-core` `services/platform/src/verify/` at the
   commit named in each file header: never edit it, re-copy it), ES256 join tokens (`src/sign.ts`), JWKS,
-  node reads (`/internal/shows/:id/config|version`) and the phase 0 bootstrap admin API
-  (`ADMIN_KEY`, CLI `scripts/admin.ts`; deleted in phase 1). A guest `200` also returns `rejoin` (128-bit,
+  node reads (`/internal/shows/:id/config|version`, the resolved v2 `ShowConfig`). Signed-in joins also
+  need `connect` in the token's products (403 otherwise; the vendored verifier learns `connect` in the
+  plan Task 8 re-copy, so until then no person token joins), and refuse an archived show or a person
+  who left the crew. **No admin key and no admin HTTP route** (owner 2026-12-23): Manage administers
+  Connect only through the `ConnectAdmin` entrypoint (`src/rpc.ts`, a `WorkerEntrypoint` with no
+  `fetch`, reached over a service binding; contract `src/adminApi.ts`, self-contained, copied verbatim
+  into Manage). Every org method checks `caller.org_id === show.org_id`, org role owner/admin, and that a
+  stored show's org equals `show.org_id` (a show never changes org), answering exactly
+  `{ok:false,status:403,error:"forbidden"}` otherwise; then it reconciles the platform show (name, slug,
+  archived) and the crew, then writes (`src/showAdmin.ts`). Server methods need `platform_admin`.
+  Show model (`migrations/0005_manage.sql`, which deleted every phase 0 show): shows keyed by the
+  platform show id; seven role templates per show (`SEED_ROLES`, Producer, Director, TD, Camera,
+  Talent, A1, Stage; crew role picks the default, Director by hand only) seeded with four channels on
+  `enableShow`; per-member overrides; feeds and IFBs. Crew reconcile never cuts audio: a person who
+  leaves the crew while the show is live is marked gone (kept in the node config, refused joins,
+  hidden from Manage) and purged when the placement ends (cron) or at once when nothing is live.
+  An archived show refuses guest links (404) and signed-in joins (403). A guest `200` also returns `rejoin` (128-bit,
 only its SHA-256 in `guest_rejoins`, bound to link + member + name, 12 h); `POST /api/guest {code, rejoin}`
 re-mints a token without consuming a use, even on a used-up link, while the link is unrevoked and unexpired
 and its member is still that guest_link member; anything else is 404 like a bad code. Join code sees only `Placer` (`src/placer.ts`):
@@ -237,8 +257,12 @@ cd tests/e2e-browser && npx playwright test   # about 3 minutes
 After changing `services/connect/wrangler.jsonc`, regenerate `worker-configuration.d.ts` with
 `npm run types -w services/connect` (CI runs `wrangler types --check`). Local dev: copy
 `services/connect/.dev.vars.example` to `.dev.vars`, apply migrations with
-`npx wrangler d1 migrations apply corevideo-connect --local`, then `npm run dev -w services/connect`; drive
-it with `CONNECT_URL=... CONNECT_ADMIN_KEY=... npm run admin -w services/connect -- <command>`.
+`npx wrangler d1 migrations apply corevideo-connect --local`, then `npm run dev -w services/connect`. Seed
+and administer it through the dev harness (`tests/dev-harness`, never deployed): in a second terminal
+`npx wrangler dev -c tests/dev-harness/wrangler.jsonc --port 8788`, then
+`POST http://127.0.0.1:8788/rpc/<ConnectAdmin method> {caller, args}` (as `tests/e2e-browser/seed.ts` does).
+The harness answers only on loopback, has no routes, workers.dev or preview URLs, and binds the
+running Connect session through wrangler's dev registry. Production has no admin path but Manage.
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests and the mixer bench on ubuntu, windows and macos, and the `worker`
 job (ubuntu: npm ci, `wrangler types --check`, typecheck, test), and the `web` job (ubuntu: web typecheck,

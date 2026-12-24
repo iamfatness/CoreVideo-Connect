@@ -1,0 +1,16 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Dev-only harness: HTTP on loopback -> the ConnectAdmin entrypoint, so local dev, the admin CLI
+  // and the Playwright seed can drive Connect the way Manage does in production. NEVER deployed:
+  // no routes, no workers.dev, no preview URLs (so even a stray `wrangler deploy` would give it no
+  // address), and src/index.ts answers 404 to any host that is not loopback. Run it beside Connect:
+  //   npx wrangler dev -c services/connect/wrangler.jsonc        (Connect, its own port)
+  //   npx wrangler dev -c tests/dev-harness/wrangler.jsonc       (this harness, another port)
+  // The CONNECT binding finds the running Connect session through wrangler's dev registry.
+  "name": "corevideo-connect-dev-harness",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [{ "binding": "CONNECT", "service": "corevideo-connect", "entrypoint": "ConnectAdmin" }]
+}

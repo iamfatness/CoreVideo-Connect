@@ -4,11 +4,13 @@
 //    target/e2e-web/dist, the devnode example (connect-server trusting the committed test key; dev
 //    only) and the chirp CLI.
 // 2. Starts `wrangler dev` (services/connect) serving that build, with a fresh local D1 (migrations
-//    applied), ALLOW_TEST_KEY=1 and STATIC_NODE_URL pointing at the node.
+//    applied), ALLOW_TEST_KEY=1 and STATIC_NODE_URL pointing at the node, and beside it the dev
+//    harness (tests/dev-harness: loopback HTTP -> the ConnectAdmin entrypoint, found through a
+//    wrangler dev registry private to this run).
 // 3. Starts the node against that Worker (show config and JWKS from it).
-// 4. Seeds a 12-channel show and four guest members through the admin CLI, and a pool of one-use
-//    guest links per member through the same admin API (every fresh browser context spends one;
-//    reconnects inside a page rejoin without spending, which `rejoin.spec.ts` proves).
+// 4. Seeds a 12-channel show, four guest members and a pool of one-use guest links per member
+//    through the harness, the way Manage does over its service binding (every fresh browser context
+//    spends one link; reconnects inside a page rejoin without spending, which `rejoin.spec.ts` proves).
 //
 // Everything lives under target/e2e-browser/ (gitignored). The returned teardown stops both
 // processes. Tests read target/e2e-browser/seed.json and CONNECT_E2E_ORIGIN.
@@ -42,7 +44,6 @@ const SHOW = "s_e2eshow000000000";
 const ORG = "o_e2eorg0000000000";
 /** One-use links per member: one per fresh browser context the specs open. */
 const LINKS_PER_MEMBER = 16;
-const ADMIN_KEY = "e2e-admin-key-not-a-secret-0123456789ab";
 const NODE_SECRET = "e2e-node-secret-not-a-secret-0123456789";
 
 /** Direction A's show: 12 channels. */
@@ -62,23 +63,29 @@ const CHANNELS = [
 ] as const;
 
 type Assign = { channel: number; talk: boolean; listen: boolean; level_db: number; pan: number };
+type RpcResult<T> = { ok: true; value: T } | { ok: false; status: number; error: string };
+type AdminShow = { members: { member: string; name: string; kind: string }[] };
 const a = (channel: number, talk: boolean, listen: boolean): Assign => ({ channel, talk, listen, level_db: 0, pan: 0 });
 
 // A: the talker. B: listens on 1 (the mockup's Camera 3 panel). C: listens on 2 only, never 1.
-// D: joins without a mic, talk and listen on 1.
+// D: joins without a mic, talk and listen on 1. Guests with no role template: their overrides are
+// their whole grant.
 const MEMBERS = {
-  a: { id: "mb_aaaaaaaaaaaaaaaa", name: "Kim Hale", assigns: [a(1, true, true), a(2, true, true), a(3, true, true)] },
+  a: { name: "Kim Hale", assigns: [a(1, true, true), a(2, true, true), a(3, true, true)] },
   b: {
-    id: "mb_bbbbbbbbbbbbbbbb",
     name: "Sam Ortiz",
     assigns: [
       ...[1, 2, 3, 4, 5, 6, 9, 11].map((c) => a(c, true, true)),
       ...[7, 8, 10, 12].map((c) => a(c, false, true)),
     ],
   },
-  c: { id: "mb_cccccccccccccccc", name: "Ray Moss", assigns: [a(2, false, true)] },
-  d: { id: "mb_dddddddddddddddd", name: "Lee Chen", assigns: [a(1, true, true), a(2, false, true)] },
+  c: { name: "Ray Moss", assigns: [a(2, false, true)] },
+  d: { name: "Lee Chen", assigns: [a(1, true, true), a(2, false, true)] },
 };
+
+/** The org admin the harness calls as (what Manage passes for a signed-in admin). */
+const CALLER = { person_id: "p_e2eadmin00000000", org_id: ORG, org_role: "owner", platform_roles: [], acting: false };
+const PLATFORM_SHOW = { id: SHOW, org_id: ORG, name: "Harbour Lights Live", slug: "harbour-lights-live", archived: false };
 
 function freePort(): Promise<number> {
   return new Promise((ok, fail) => {
@@ -122,13 +129,14 @@ function stop(p: ChildProcess | undefined): void {
   }
 }
 
-async function waitFor(url: string, what: string, ms: number, proc: ChildProcess): Promise<void> {
+/** Waits until `url` answers 2xx (or any status at all, with `anyStatus`). */
+async function waitFor(url: string, what: string, ms: number, proc: ChildProcess, anyStatus = false): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (proc.exitCode !== null) throw new Error(`${what} exited (${proc.exitCode}); see ${SCRATCH}`);
     try {
       const r = await fetch(url);
-      if (r.ok) return;
+      if (r.ok || anyStatus) return;
     } catch {
       /* not up yet */
     }
@@ -155,7 +163,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       "ALLOW_TEST_KEY=1",
       `CONNECT_SIGNING_JWK=${signingKey}`,
       `NODE_SECRET=${NODE_SECRET}`,
-      `ADMIN_KEY=${ADMIN_KEY}`,
       `STATIC_NODE_URL=ws://127.0.0.1:${nodePort}`,
       `PUBLIC_ORIGIN=${origin}`,
       "NODE_SECRET_KEY=e2e-node-secret-key-not-a-secret-012345",
@@ -166,7 +173,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     ].join("\n"),
   );
   const persist = join(SCRATCH, "wrangler-state");
-  const env = withCargoPath({ ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", NO_COLOR: "1" });
+  // A dev registry private to this run, so the harness binds this run's Connect and nothing else.
+  const registry = join(SCRATCH, "wrangler-registry");
+  const env = withCargoPath({ ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", NO_COLOR: "1", WRANGLER_REGISTRY_PATH: registry });
   run("npx", ["wrangler", "d1", "migrations", "apply", "corevideo-connect", "--local", "--persist-to", persist, "--env-file", envFile], { cwd: WORKER_DIR, env });
 
   const worker = start(
@@ -185,9 +194,18 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     WORKER_DIR,
     env,
   );
+  const harnessPort = await freePort();
+  const harness = start(
+    "harness",
+    "npx",
+    ["wrangler", "dev", "-c", join(ROOT, "tests", "dev-harness", "wrangler.jsonc"), "--ip", "127.0.0.1", "--port", String(harnessPort), "--show-interactive-dev-session=false", "--log-level", "warn"],
+    ROOT,
+    env,
+  );
   let node: ChildProcess | undefined;
   const teardown = async () => {
     stop(node);
+    stop(harness);
     stop(worker);
   };
   try {
@@ -205,34 +223,50 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     });
     await waitFor(`http://127.0.0.1:${nodePort}/healthz`, "devnode", 60_000, node);
 
-    const adminEnv = { ...env, CONNECT_URL: origin, CONNECT_ADMIN_KEY: ADMIN_KEY };
-    const admin = (...args: string[]) => {
-      const out = run("node", [join(WORKER_DIR, "scripts", "admin.ts"), ...args], { cwd: WORKER_DIR, env: adminEnv }).trim();
-      const m = /^(\d{3}) (.*)$/s.exec(out.split("\n").at(-1) ?? "");
-      if (!m || m[1] !== "200") throw new Error(`admin ${args.join(" ")}: ${out}`);
-      return JSON.parse(m[2]!) as Record<string, unknown>;
-    };
-    admin("show", "put", SHOW, "--org", ORG, "--name", "Harbour Lights Live", "--guest-slots", "10");
-    const chFile = join(SCRATCH, "channels.json");
-    writeFileSync(chFile, JSON.stringify(CHANNELS.map(([id, name, color]) => ({ id, name, color }))));
-    admin("channels", "put", SHOW, chFile);
-    const members = {} as Seed["members"];
-    for (const [k, m] of Object.entries(MEMBERS) as [keyof typeof MEMBERS, (typeof MEMBERS)["a"]][]) {
-      const f = join(SCRATCH, `member-${k}.json`);
-      writeFileSync(f, JSON.stringify({ id: m.id, kind: "guest_link", person: null, name: m.name, assigns: m.assigns }));
-      admin("member", "put", SHOW, m.id, f);
-      // The first link through the CLI, the rest of the pool straight to the same endpoint (faster).
-      const codes = [String(admin("link", "create", SHOW, m.id, "--expires", "+2h", "--max-uses", "1").code)];
-      while (codes.length < LINKS_PER_MEMBER) {
-        const r = await fetch(`${origin}/api/admin/shows/${SHOW}/links`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${ADMIN_KEY}`, "content-type": "application/json" },
-          body: JSON.stringify({ member: m.id, expires_at: Math.floor(Date.now() / 1000) + 7200, max_uses: 1 }),
-        });
-        if (r.status !== 200) throw new Error(`link create: ${r.status} ${await r.text()}`);
-        codes.push(((await r.json()) as { code: string }).code);
+    /** One ConnectAdmin call through the harness, as the org admin. */
+    const rpc = async <T>(method: string, ...args: unknown[]): Promise<T> => {
+      const r = await fetch(`http://127.0.0.1:${harnessPort}/rpc/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ caller: CALLER, args: [PLATFORM_SHOW, [], ...args] }),
+      });
+      const text = await r.text();
+      let body: RpcResult<T>;
+      try {
+        body = JSON.parse(text) as RpcResult<T>;
+      } catch {
+        throw new Error(`${method}: ${r.status} ${text.slice(0, 200)}`);
       }
-      members[k] = { id: m.id, name: m.name, codes };
+      if (!body.ok) throw new Error(`${method}: ${body.status} ${body.error}`);
+      return body.value;
+    };
+    // The harness is up once it answers at all, and bound once Connect has registered: retry the
+    // first call until it reaches ConnectAdmin.
+    await waitFor(`http://127.0.0.1:${harnessPort}/`, "dev harness", 120_000, harness, true);
+    const end = Date.now() + 60_000;
+    for (;;) {
+      try {
+        await rpc("getShow");
+        break;
+      } catch (e) {
+        if (Date.now() > end) throw new Error(`dev harness never reached ConnectAdmin: ${String(e)}; see ${SCRATCH}`);
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+    await rpc("enableShow", { region: "us-east-1", guest_slots: 10, starts_at: null, ends_at: null, ifb_duck_db: -12 });
+    await rpc("putChannels", CHANNELS.map(([id, name, color]) => ({ id, name, color })));
+    const members = {} as Seed["members"];
+    const expires_at = Math.floor(Date.now() / 1000) + 7200;
+    for (const [k, m] of Object.entries(MEMBERS) as [keyof typeof MEMBERS, (typeof MEMBERS)["a"]][]) {
+      const show = await rpc<AdminShow>("addGuest", { name: m.name, role: null });
+      const id = show.members.find((x) => x.kind === "guest_link" && x.name === m.name)!.member;
+      await rpc("putMember", { member: id, role: null, overrides: { assigns: m.assigns, feeds: [], ifbs: [], controller: null, all_talk: null }, tally_pin: null });
+      const codes: string[] = [];
+      while (codes.length < LINKS_PER_MEMBER) {
+        const l = await rpc<{ id: string; url: string }>("createLink", { member: id, expires_at, max_uses: 1 });
+        codes.push(new URL(l.url).hash.slice(1));
+      }
+      members[k] = { id, name: m.name, codes };
     }
     const seed: Seed = { origin, show: SHOW, members };
     writeFileSync(SEED_FILE, JSON.stringify(seed, null, 2));

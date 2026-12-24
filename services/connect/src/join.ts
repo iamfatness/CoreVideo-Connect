@@ -64,10 +64,21 @@ export async function signedInJoin(req: Request, c: Ctx): Promise<Response> {
 
   const body = await readJson(req, 1024);
   if (!isObjectWith(body, ["show"]) || typeof body.show !== "string" || !SHOW_ID.test(body.show)) throw new HttpError(400, "body");
-  const show = body.show;
+  return personJoin(c, claims, body.show);
+}
 
-  // One answer (403) for an unknown show, another org's show, a show outside the token's `shows`,
-  // and a show the person is not a member of: no oracle for which shows exist.
+/** Platform product a person needs to join a Connect show (seat counting: phase 6). */
+export const CONNECT_PRODUCT = "connect";
+
+/**
+ * The join for verified person `claims` to `show`. One answer (403) for a token without the
+ * `connect` product, an unknown or archived show, another org's show, a show outside the token's
+ * `shows`, and a show the person is not (or no longer) a member of: no oracle for which shows exist.
+ */
+export async function personJoin(c: Ctx, claims: AccessClaims, show: string): Promise<Response> {
+  const products: readonly string[] = Array.isArray(claims.product) ? claims.product : [claims.product];
+  if (claims.kind !== "person" || !products.includes(CONNECT_PRODUCT)) return fail(403, "forbidden");
+  const now = c.deps.now();
   const t = await findJoinTarget(c.env.DB, show, claims.sub);
   if (!t || t.org !== claims.org || !(claims.shows === "*" || claims.shows.includes(show)) || t.member === null) {
     return fail(403, "forbidden");

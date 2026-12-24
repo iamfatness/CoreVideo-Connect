@@ -328,7 +328,7 @@ export class AllocatorCore implements AllocatorApi {
 
   private async placeLocked(show: string, res: number, now: number): Promise<{ result: PlaceResult } | { after: () => Promise<PlaceResult> }> {
     const settings = await this.settings();
-    if (settings.capacity === null) return { result: { state: "misconfigured", reason: "node capacity is not set (servers settings)" } };
+    if (settings.capacity === null) return { result: { state: "misconfigured", reason: "node capacity is not set (Servers page: putFleetSettings)" } };
     const showRow = await this.db.prepare("SELECT region FROM shows WHERE id = ?1").bind(show).first<{ region: string }>();
     if (!showRow) return { result: { state: "misconfigured", reason: "unknown show" } };
     if (showRow.region !== this.region) return { result: { state: "misconfigured", reason: "show is in another region" } };
@@ -786,7 +786,7 @@ export class AllocatorCore implements AllocatorApi {
       await this.db
         .prepare(
           `SELECT s.id, s.starts_at, s.guest_slots,
-                  (SELECT count(*) FROM members m WHERE m.show_id = s.id AND m.kind = 'person') AS crew
+                  (SELECT count(*) FROM members m WHERE m.show_id = s.id AND m.kind = 'person' AND m.gone_at IS NULL) AS crew
            FROM shows s
            WHERE s.region = ?1 AND s.starts_at IS NOT NULL AND s.starts_at > ?2 - ${CAPACITY.lateStartS} AND s.starts_at <= ?2 + ${CAPACITY.dueHoldS}
              AND (s.ends_at IS NULL OR s.ends_at > ?2)

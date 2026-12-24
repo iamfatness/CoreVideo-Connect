@@ -1,10 +1,12 @@
 import { env } from "cloudflare:test";
-import { handle, type Deps } from "../src/index";
+import type { Caller, ConnectAdminApi, CrewMember, MemberSettings, PlatformShow, RpcResult, ShowSettings } from "../src/adminApi";
+import { handle, type Ctx, type Deps } from "../src/index";
+import { adminOps } from "../src/showAdmin";
+import { loadSigningKey } from "../src/sign";
 import { StaticPlacer, type Placement, type Placer } from "../src/placer";
 import type { Jwks } from "../src/platform-verify";
 
 export const ORIGIN = "https://connect.test";
-export const ADMIN = { authorization: `Bearer ${env.ADMIN_KEY}` };
 export const NODE = { authorization: `Bearer ${env.NODE_SECRET}` };
 export const JSON_HDR = { "content-type": "application/json" };
 
@@ -38,7 +40,7 @@ export function call(deps: Deps, path: string, init: RequestInit = {}, envOver: 
   return handle(new Request(ORIGIN + path, init), { ...env, ...envOver } as Env, deps);
 }
 
-export function put(deps: Deps, path: string, body: unknown, headers: Record<string, string> = ADMIN): Promise<Response> {
+export function put(deps: Deps, path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return call(deps, path, { method: "PUT", headers: { ...headers, ...JSON_HDR }, body: JSON.stringify(body) });
 }
 
@@ -57,50 +59,83 @@ export const orgId = () => "o_" + rand(B64, 16);
 export const memberId = () => "mb_" + rand(B32, 16);
 export const personId = () => "p_" + rand(B64, 16);
 
-export type Seeded = { show: string; org: string; guest: string; crew: string; person: string };
+export type Seeded = {
+  show: string;
+  org: string;
+  guest: string;
+  crew: string;
+  person: string;
+  /** An org admin of `org`. */
+  admin: Caller;
+  /** The platform show as Manage passes it. */
+  ps: PlatformShow;
+  /** The show's crew as Manage passes it. */
+  crewList: CrewMember[];
+};
 
-/** A show with two channels, one person member and one guest-link member. */
+/** The ConnectAdmin operations with the test's deps (the entrypoint itself: rpc.test.ts). */
+export function ops(deps: Deps): ConnectAdminApi {
+  return adminOps({ env, deps });
+}
+
+export function caller(org: string, over: Partial<Caller> = {}): Caller {
+  return { person_id: personId(), org_id: org, org_role: "admin", platform_roles: [], acting: false, ...over };
+}
+
+export function platformShow(id: string, org: string, over: Partial<PlatformShow> = {}): PlatformShow {
+  return { id, org_id: org, name: "Booth show", slug: "booth-show", archived: false, ...over };
+}
+
+export const SETTINGS: ShowSettings = { region: "us-east-1", guest_slots: 5, starts_at: null, ends_at: null, ifb_duck_db: -12 };
+
+/** The value of an ok result; throws with the error otherwise. */
+export async function value<T>(p: Promise<RpcResult<T>>): Promise<T> {
+  const r = await p;
+  if (!r.ok) throw new Error(`rpc failed ${r.status} ${r.error}`);
+  return r.value;
+}
+
+const tl = (channel: number, level_db = 0, pan = 0) => ({ channel, talk: true, listen: true, level_db, pan });
+
+export const NO_OVERRIDES: MemberSettings["overrides"] = { assigns: [], feeds: [], ifbs: [], controller: null, all_talk: null };
+
+/**
+ * A show with two channels, one person member (no role, talk+listen on 1) and one guest-link member
+ * (no role, talk+listen on 2 at -6 dB, pan 0.5), all through the ConnectAdmin operations.
+ */
 export async function seedShow(deps: Deps): Promise<Seeded> {
-  const s: Seeded = { show: showId(), org: orgId(), guest: memberId(), crew: memberId(), person: personId() };
-  const ok = async (r: Promise<Response>) => {
-    const res = await r;
-    if (res.status !== 200) throw new Error(`seed failed ${res.status}: ${await res.text()}`);
-  };
-  await ok(put(deps, `/api/admin/shows/${s.show}`, { org: s.org, name: "Booth show" }));
-  await ok(
-    put(deps, `/api/admin/shows/${s.show}/channels`, [
+  const org = orgId();
+  const show = showId();
+  const person = personId();
+  const admin = caller(org);
+  const ps = platformShow(show, org);
+  const crewList: CrewMember[] = [{ person_id: person, name: "Director", crew_role: null }];
+  const a = ops(deps);
+  let v = await value(a.enableShow(admin, ps, crewList, SETTINGS));
+  const crew = v.members.find((m) => m.person === person)!.member;
+  await value(
+    a.putChannels(admin, ps, crewList, [
       { id: 1, name: "Production", color: "#ff0000" },
       { id: 2, name: "Camera", color: "#00ff00" },
     ]),
   );
-  await ok(
-    put(deps, `/api/admin/shows/${s.show}/members/${s.crew}`, {
-      kind: "person",
-      person: s.person,
-      name: "Director",
-      assigns: [{ channel: 1, talk: true, listen: true, level_db: 0, pan: 0 }],
-    }),
-  );
-  await ok(
-    put(deps, `/api/admin/shows/${s.show}/members/${s.guest}`, {
-      kind: "guest_link",
-      person: null,
-      name: "Guest",
-      assigns: [{ channel: 2, talk: true, listen: true, level_db: -6, pan: 0.5 }],
-    }),
-  );
-  return s;
+  await value(a.putMember(admin, ps, crewList, { member: crew, role: null, overrides: { ...NO_OVERRIDES, assigns: [tl(1)] }, tally_pin: null }));
+  v = await value(a.addGuest(admin, ps, crewList, { name: "Guest", role: null }));
+  const guest = v.members.find((m) => m.kind === "guest_link")!.member;
+  await value(a.putMember(admin, ps, crewList, { member: guest, role: null, overrides: { ...NO_OVERRIDES, assigns: [tl(2, -6, 0.5)] }, tally_pin: null }));
+  return { show, org, guest, crew, person, admin, ps, crewList };
 }
 
 export async function createLink(deps: TestDeps, s: Seeded, over: { expires_at?: number; max_uses?: number } = {}) {
-  const res = await post(
-    deps,
-    `/api/admin/shows/${s.show}/links`,
-    { member: s.guest, expires_at: over.expires_at ?? deps.clock.now + 3600, max_uses: over.max_uses ?? 5 },
-    ADMIN,
+  const l = await value(
+    ops(deps).createLink(s.admin, s.ps, s.crewList, { member: s.guest, expires_at: over.expires_at ?? deps.clock.now + 3600, max_uses: over.max_uses ?? 5 }),
   );
-  if (res.status !== 200) throw new Error(`link failed ${res.status}: ${await res.text()}`);
-  return (await res.json()) as { id: string; code: string; url: string };
+  return { ...l, code: new URL(l.url).hash.slice(1) };
+}
+
+/** The handler context (env, deps, loaded signing key) for calling join code directly. */
+export async function ctxFor(deps: Deps): Promise<Ctx> {
+  return { env, deps, key: await loadSigningKey(env.CONNECT_SIGNING_JWK, "1") };
 }
 
 /** A placer that answers from a script, then repeats its last answer. */
@@ -142,7 +177,7 @@ export async function signJws(key: CryptoKey, header: object, payload: object): 
 }
 
 /** A platform person access token (contract C1) for `person` in `org`. */
-export function personToken(k: PlatformKey, o: { person: string; org: string; shows: string[] | "*"; now: number; iss?: string }) {
+export function personToken(k: PlatformKey, o: { person: string; org: string; shows: string[] | "*"; now: number; iss?: string; product?: string[] }) {
   return signJws(
     k.privateKey,
     { alg: "ES256", typ: "at+jwt", kid: k.kid },
@@ -151,7 +186,7 @@ export function personToken(k: PlatformKey, o: { person: string; org: string; sh
       sub: o.person,
       org: o.org,
       kind: "person",
-      product: ["pro"],
+      product: o.product ?? ["pro"],
       roles: ["crew"],
       shows: o.shows,
       iat: o.now,

@@ -152,7 +152,7 @@ crates/connect-server/src/media/{feed.rs,mod.rs,rtc.rs}  second uplink track, li
 crates/connect-server/src/tally.rs                     TallySource (Worker WS) + per-session tally state
 crates/connect-server/tests/{e2e.rs,control.rs,tally.rs}
 crates/connect-testclient/src/lib.rs                   feed track, tone source
-services/connect/migrations/0004_manage.sql            platform-keyed shows, roles, feeds, IFBs, overrides
+services/connect/migrations/0005_manage.sql            platform-keyed shows, roles, feeds, IFBs, overrides
 services/connect/src/adminApi.ts                       ConnectAdmin contract types (copied verbatim into Manage)
 services/connect/src/rpc.ts                            ConnectAdmin WorkerEntrypoint
 services/connect/src/roles.ts                          templates, crew-role defaults, resolve to MemberConfig
@@ -488,15 +488,16 @@ Rules (spec 7):
 ### Task 4: Worker: Manage-owned show model, ConnectAdmin RPC, admin key removal, dev harness
 
 **Files:**
-- Create: `services/connect/migrations/0004_manage.sql`, `services/connect/src/{adminApi.ts,rpc.ts,roles.ts,showAdmin.ts}`,
+- Create: `services/connect/migrations/0005_manage.sql`, `services/connect/src/{adminApi.ts,rpc.ts,roles.ts,showAdmin.ts}`,
   `tests/dev-harness/{wrangler.jsonc,src/index.ts,package.json}`
 - Modify: `services/connect/src/{index.ts,db.ts,validate.ts,join.ts,guest.ts,internal.ts}`,
   `services/connect/src/alloc/servers.ts` (return typed values for RPC instead of Responses),
   `services/connect/wrangler.jsonc` (remove `ADMIN_KEY` from `secrets.required`; add the `TALLY`
-  service binding; var `TALLY_DEV_URL: ""`), `services/connect/scripts/admin.ts` (talks to the dev
-  harness; local only), `tests/e2e-browser/seed.ts` (seeds through the harness), `.dev.vars.example`,
+  service binding; var `TALLY_DEV_URL: ""`), `tests/e2e-browser/seed.ts` (seeds through the harness), `.dev.vars.example`,
   `CLAUDE.md`, `README.md`
-- Delete: `services/connect/src/admin.ts`, every `/api/admin/*` route
+- Delete: `services/connect/src/admin.ts`, every `/api/admin/*` route, the admin CLI
+  (`services/connect/scripts/`; local seeding is the harness, `connect-load setup|teardown` take
+  `--harness`)
 - Re-copy: `services/connect/src/platform-verify/` from cvp-platform-core after Task 8 changes
   `PERSON_PRODUCTS` (Task 8 Step 6 does the re-copy PR if Task 4 merged first)
 - Test: `services/connect/test/{rpc.test.ts,roles.test.ts,showAdmin.test.ts,harness.test.ts}`; update
@@ -510,7 +511,7 @@ Rules (spec 7):
   SEED_CHANNELS`, `export const SEED_ROLES: RoleTemplate[]`; `GET /internal/shows/:id/config` now
   returns the resolved v2 `ShowConfig`.
 
-D1 (`0004_manage.sql`): deletes all phase 0 show data (`guest_rejoins`, `guest_links`, `assigns`,
+D1 (`0005_manage.sql`): deletes all phase 0 show data (`guest_rejoins`, `guest_links`, `assigns`,
 `members`, `channels`, ended `placements`, `shows`). D1 migrations cannot branch, so the migration does
 not check for live placements; Task 10's hard gate guarantees there are none when it runs.
 `shows` adds `slug TEXT NOT NULL`, `archived INTEGER NOT NULL DEFAULT 0`, `ifb_duck_db REAL NOT NULL
@@ -571,7 +572,9 @@ expected to stay unresolved; local dev and Playwright use `TALLY_DEV_URL` (the d
   untrusted input), then goes through the version-guarded `configWrite` path. The dev harness
   (`corevideo-connect-dev-harness`) binds `{ service: "corevideo-connect", entrypoint: "ConnectAdmin" }`
   and serves `POST /rpc/:method {caller, args}` for an allowlist of method names, plus the fake tally
-  (Task 6); seed and CLI run `wrangler dev -c services/connect/wrangler.jsonc -c tests/dev-harness/wrangler.jsonc`.
+  (Task 6); the seed runs Connect and the harness as two `wrangler dev` sessions sharing a dev
+  registry private to the run (`WRANGLER_REGISTRY_PATH`), so Connect keeps its own port (a single
+  multi-config session exposes only its first Worker).
 - [ ] **Step 4: Run** — passes; `npm run typecheck`; Playwright suite green through the harness seed.
 - [ ] **Step 5: Commit** `feat(worker): Manage-owned show model and ConnectAdmin RPC; delete admin key`.
   PR C with a per-task adversarial review on the most capable model, briefed to reach another org's

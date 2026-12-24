@@ -10,6 +10,12 @@ declare global {
       TEST_JOIN_VECTORS: string;
       /** infra/aws/iam-policy.json, as text. Test-only binding. */
       TEST_IAM_POLICY: string;
+      /** src/adminApi.ts source text. Test-only binding. */
+      TEST_ADMIN_API_SRC: string;
+      /** wrangler.jsonc text. Test-only binding. */
+      TEST_WRANGLER_JSONC: string;
+      /** tests/dev-harness/wrangler.jsonc text. Test-only binding. */
+      TEST_HARNESS_WRANGLER_JSONC: string;
     }
   }
 }
