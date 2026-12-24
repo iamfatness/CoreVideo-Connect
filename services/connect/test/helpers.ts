@@ -280,11 +280,25 @@ export async function orgToken(
   return { org_id: o.org, org_name: o.org_name ?? `Org ${o.org.slice(2, 6)}`, token, exp: o.now + 3600 };
 }
 
-/** A Connect web session for `person` holding `orgs` (created as the callback does); returns its Cookie header and grant. */
-export async function webSession(deps: TestDeps, person: string, orgs: SsoOrgToken[], name = "Ada Director"): Promise<{ cookie: string; grant: string }> {
+/**
+ * A Connect web session for `person` holding `orgs` (created as the callback does); returns its
+ * Cookie header and grant. Its tokens were last refreshed `refreshedAgo` seconds ago (default 60:
+ * old enough that /api/me asks Manage again).
+ */
+export async function webSession(
+  deps: TestDeps,
+  person: string,
+  orgs: SsoOrgToken[],
+  name = "Ada Director",
+  refreshedAgo = 60,
+): Promise<{ cookie: string; grant: string }> {
   const grant = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = deps.clock.now;
   const { cookie } = await createWebSession(env.DB, { person: { id: person, name }, orgs, grant, grant_expires_at: now + 7 * 24 * 3600 }, now);
+  const id = cookie.split(";")[0]!.split("=")[1]!;
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
+  const idHash = [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
+  await env.DB.prepare("UPDATE web_sessions SET refreshed_at = ? WHERE id_hash = ?").bind(now - refreshedAgo, idHash).run();
   return { cookie: cookie.split(";")[0]!, grant };
 }
 

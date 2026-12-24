@@ -3,6 +3,7 @@
 import { type Jwks } from "./platform-verify";
 import { publicJwk, type SigningKey } from "./sign";
 import { json } from "./http";
+import { errorLabel } from "./web/errors";
 
 /** GET /.well-known/jwks.json: the Connect signing key's public half. */
 export function connectJwksResponse(key: SigningKey): Response {
@@ -18,6 +19,8 @@ const TTL_MS = 5 * 60_000;
 const FETCH_TIMEOUT_MS = 5_000;
 /** Wait after a failed fetch before trying again, ms. */
 const RETRY_MS = 30_000;
+/** A set stored in D1 longer ago than this is never served (seconds). */
+const STORED_MAX_AGE_S = 7 * 24 * 3600;
 
 /**
  * Fetches and caches the platform JWKS (PLATFORM_JWKS_URL, https only). One cache per isolate: the
@@ -25,8 +28,9 @@ const RETRY_MS = 30_000;
  * keeps serving the last good set until it is an hour old. A failed fetch is not retried for 30 s.
  *
  * With `db` (production): every successful fetch upserts the set into D1 `platform_jwks`, and when
- * the isolate has no usable set and Manage cannot be reached, the stored set is used (any age: keys
- * rotate with overlap and each token's own exp bounds its use; signed-in joins plan Review Focus 1).
+ * the isolate has no usable set and Manage cannot be reached, the stored set is used while it is at
+ * most 7 days old (keys rotate with overlap and each token's own exp bounds its use; signed-in joins
+ * plan Review Focus 1); its age is logged.
  * Only a set that passes the same checks is stored or served. With no set anywhere, joins answer 503.
  */
 export class PlatformJwksCache {
@@ -60,7 +64,7 @@ export class PlatformJwksCache {
           .bind(JSON.stringify(jwks), Math.floor(Date.now() / 1000))
           .run();
       } catch (e) {
-        console.error(JSON.stringify({ msg: "platform JWKS not persisted", error: e instanceof Error ? e.name : "non-error" }));
+        console.error(JSON.stringify({ msg: "platform JWKS not persisted", error: errorLabel(e) }));
       }
     }
     return jwks;
@@ -69,16 +73,21 @@ export class PlatformJwksCache {
   /** The set last stored in D1 (checked again), or `cause` thrown when there is none or it is bad. */
   private async stored(db: D1Database | undefined, cause: unknown): Promise<Jwks> {
     if (!db) throw cause;
-    let row: string | null;
+    let row: { jwks: string; fetched_at: number } | null;
     try {
-      row = await db.prepare("SELECT jwks FROM platform_jwks WHERE id = 1").first<string>("jwks");
+      row = await db.prepare("SELECT jwks, fetched_at FROM platform_jwks WHERE id = 1").first<{ jwks: string; fetched_at: number }>();
     } catch {
       throw cause;
     }
     if (row === null) throw cause;
+    const age = Math.floor(Date.now() / 1000) - row.fetched_at;
+    if (!(age <= STORED_MAX_AGE_S)) {
+      console.error(JSON.stringify({ msg: "stored platform JWKS too old; refused", age_s: age }));
+      throw cause;
+    }
     try {
-      const jwks = parseJwks(row);
-      console.error(JSON.stringify({ msg: "platform JWKS unreachable; using the set stored in D1" }));
+      const jwks = parseJwks(row.jwks);
+      console.error(JSON.stringify({ msg: "platform JWKS unreachable; using the set stored in D1", age_s: age }));
       return jwks;
     } catch {
       console.error(JSON.stringify({ msg: "stored platform JWKS refused" }));

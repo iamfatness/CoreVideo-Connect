@@ -4,8 +4,9 @@
 // show that is not archived, in an org for which the session holds a token that verifies with the
 // platform JWKS, names this person (sub) and that org, carries the `connect` product, and whose
 // `shows` allow-list admits the show: the same checks personJoin makes, so the list never offers a
-// show the join would refuse. Tokens are refreshed from Manage on every call (`access`); when Manage
-// is down the cached tokens with at least 60 s left answer instead. A grant Manage no longer knows
+// show the join would refuse. Tokens are refreshed from Manage (`access`) on every call except within
+// 60 s of the last refresh while every cached token has >= 120 s left; when Manage is down the cached
+// tokens with at least 60 s left answer instead. A grant Manage no longer knows
 // (`invalid_grant`) ends the session: signed out. Nothing here touches a node or a show config.
 
 import { myShowRows, type MyShowRow as ShowRow } from "../db";
@@ -14,6 +15,7 @@ import type { Ctx } from "../index";
 import { CONNECT_PRODUCT } from "../join";
 import { TokenError, verifyAccessToken, type AccessClaims } from "../platform-verify";
 import type { SsoOrgToken } from "../ssoApi";
+import { errorLabel } from "./errors";
 import { orgTokens } from "./seal";
 import { clearCookie, endWebSession, loadWebSession, saveOrgs, type WebSession } from "./session";
 
@@ -28,23 +30,35 @@ export const JOIN_OPENS_BEFORE_S = 7200;
 const CACHED_OK_S = 120;
 /** With Manage down, cached tokens with at least this long left still answer. */
 const FALLBACK_S = 60;
+/** /api/me does not ask Manage again within this long of the last refresh (tokens all >= 120 s left). */
+const ME_REFRESH_S = 60;
 
 /** Thrown when the platform JWKS cannot be had (answered 503). */
 export class PlatformKeysError extends Error {}
 
-/** On the clock: started and not yet ended (no end = not ended). */
+/** A show with a start and no end counts as ending this long after its start (controller ruling, 2026-12-24). */
+export const OPEN_ENDED_S = 12 * 3600;
+
+/** The scheduled end: ends_at, or starts_at + 12 h when there is none; null when unscheduled. */
+function endOf(row: ShowRow): number | null {
+  if (row.starts_at === null) return null;
+  return row.ends_at ?? row.starts_at + OPEN_ENDED_S;
+}
+
+/** On the clock: started and not yet ended. */
 function inWindow(row: ShowRow, nowS: number): boolean {
-  return row.starts_at !== null && row.starts_at <= nowS && (row.ends_at === null || nowS < row.ends_at);
+  const end = endOf(row);
+  return row.starts_at !== null && end !== null && row.starts_at <= nowS && nowS < end;
 }
 
 /**
- * Owner ruling 1: a live placement; or a scheduled show from 2 h before its start until its end; an
- * unscheduled show only with a live placement; an ended show only while still placed.
+ * Owner ruling 1: a live placement, always; otherwise a scheduled show from 2 h before its start until
+ * its end (no end: 12 h after the start); an unscheduled show only with a live placement.
  */
 export function joinable(row: ShowRow, nowS: number): boolean {
   if (row.live === 1) return true;
-  if (row.starts_at === null) return false;
-  if (row.ends_at !== null && nowS >= row.ends_at) return false;
+  const end = endOf(row);
+  if (row.starts_at === null || end === null || nowS >= end) return false;
   return row.starts_at - JOIN_OPENS_BEFORE_S <= nowS;
 }
 
@@ -69,7 +83,7 @@ async function tokensOf(c: Ctx, s: WebSession, mode: "refresh" | "cached-ok"): P
   try {
     r = await c.deps.platform.access({ client: "connect", grant: s.payload.grant });
   } catch (e) {
-    log("sso access failed: platform unavailable", { error: e instanceof Error ? e.name : "non-error" });
+    log("sso access failed: platform unavailable", { error: errorLabel(e) });
     return fallback();
   }
   if (!r.ok) {
@@ -158,7 +172,9 @@ export async function me(req: Request, c: Ctx): Promise<Response> {
   const now = c.deps.now();
   const s = await loadWebSession(req, db, now);
   if (!s) return signedOut();
-  const tokens = await sessionTokens(c, s, "refresh");
+  // Asked again at most once a minute while every cached token has >= 120 s left.
+  const recent = now - s.refreshedAt < ME_REFRESH_S && s.payload.orgs.every((t) => t.exp - now >= CACHED_OK_S);
+  const tokens = recent ? s.payload.orgs : await sessionTokens(c, s, "refresh");
   if (tokens === "signed_out") return signedOut();
   if (tokens === "unavailable") return fail(503, "platform_unavailable");
   let claims: AccessClaims[];

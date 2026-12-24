@@ -17,11 +17,12 @@
 // under waitUntil). Once a code is redeemed, a failure to store the session revokes the new grant.
 //
 // Logs never carry the code, state, verifier, grant, a token or a session id, nor the text of an
-// error this Worker did not raise (only its class name; see KNOWN_MESSAGES).
+// error this Worker did not raise (only its class name when that is a plain identifier; src/web/errors.ts).
 
 import { fail, secretEquals } from "../http";
 import type { Ctx } from "../index";
 import type { SsoClientId, SsoGranted } from "../ssoApi";
+import { errorLabel } from "./errors";
 import { b64urlEncode, orgTokens, sealLogin, unsealLogin } from "./seal";
 import {
   clearCookie,
@@ -55,23 +56,6 @@ function redirect(status: 302 | 303, location: string, cookies: string[] = []): 
 function once(sp: URLSearchParams, name: string): string | null {
   const all = sp.getAll(name);
   return all.length === 1 ? all[0]! : null;
-}
-
-/**
- * Messages of our own throws that are safe to log. Anything else thrown (by the platform across the
- * binding, D1, the runtime) is logged by its class name only: its text might carry a value.
- */
-const KNOWN_MESSAGES = new Set([
-  "platform redeem timed out",
-  "platform access timed out",
-  "platform revoke timed out",
-  "PLATFORM_SSO service binding missing",
-  "grant already expired",
-]);
-
-function errorLabel(e: unknown): string {
-  if (e instanceof Error) return KNOWN_MESSAGES.has(e.message) ? e.message : e.name || e.constructor?.name || "Error";
-  return `non-error ${typeof e}`;
 }
 
 function logError(msg: string, e?: unknown, extra: Record<string, unknown> = {}): void {

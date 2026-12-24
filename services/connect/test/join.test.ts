@@ -415,6 +415,90 @@ describe("session join", () => {
     expect(bearerRes.status).toBe(200);
   });
 
+  it("session_join_open_ended_show_window", async () => {
+    const k = await platformKey();
+    const placer = new ScriptedPlacer([{ state: "ready", node: "wss://node.test" }]);
+    const deps = testDeps({ platform: k.jwks, placer });
+    const s = await seedShow(deps);
+    const closed = await addShow(deps, s, { starts_at: T0 - 12 * 3600 });
+    const open = await addShow(deps, s, { starts_at: T0 - 12 * 3600 + 1 });
+    const placed = await addShow(deps, s, { starts_at: T0 - 12 * 3600 });
+    await placeLive(placed);
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const closedRes = await joinWith(deps, closed, cookie);
+    expect(closedRes.status).toBe(409);
+    expect(await closedRes.json()).toEqual({ error: "not_open" });
+    expect(placer.calls).toEqual([]);
+    expect((await joinWith(deps, open, cookie)).status).toBe(200);
+    expect((await joinWith(deps, placed, cookie)).status).toBe(200);
+  });
+
+  it("session_join_uses_and_verifies_a_token_in_the_60_to_119_s_window", async () => {
+    const { deps, s, tok } = await liveSetup({ tokenAt: T0 - 3540 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    deps.sso.answers.access = new Error("platform down");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await joinWith(deps, s.show, cookie)).status).toBe(200);
+    // The same token with its signature broken is refused, not trusted from the cache.
+    const forged = { ...tok, token: tok.token.slice(0, -4) + (tok.token.endsWith("AAAA") ? "BBBB" : "AAAA") };
+    const second = await webSession(deps, s.person, [forged]);
+    expect((await joinWith(deps, s.show, second.cookie)).status).toBe(403);
+  });
+
+  it("session_join_jwks_unavailable_is_platform_unavailable", async () => {
+    const k = await platformKey();
+    const deps = testDeps({
+      platformJwks: async () => {
+        throw new Error("down");
+      },
+    });
+    const s = await seedShow(deps);
+    await placeLive(s.show);
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "platform_unavailable" });
+  });
+
+  it("key_rotation_refuses_tokens_of_a_removed_kid", async () => {
+    const oldKey = await platformKey("plat-old");
+    const newKey = await platformKey("plat-new");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(oldKey.jwks)));
+    let cache = new PlatformJwksCache(URL_JWKS);
+    const deps = testDeps({ platformJwks: () => cache.get(env.DB) });
+    const s = await seedShow(deps);
+    await placeLive(s.show);
+    const oldTok = await orgToken(oldKey, { person: s.person, org: s.org, now: T0 });
+    const newTok = await orgToken(newKey, { person: s.person, org: s.org, now: T0 });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await joinWith(deps, s.show, (await webSession(deps, s.person, [oldTok])).cookie)).status).toBe(200);
+    // Manage rotates: the new set has only the new kid. Once it is fetched, the old kid's token is refused.
+    fetchSpy.mockImplementation(async () => new Response(JSON.stringify(newKey.jwks)));
+    cache = new PlatformJwksCache(URL_JWKS);
+    expect((await joinWith(deps, s.show, (await webSession(deps, s.person, [oldTok])).cookie)).status).toBe(403);
+    expect((await joinWith(deps, s.show, (await webSession(deps, s.person, [newTok])).cookie)).status).toBe(200);
+    expect(JSON.parse((await env.DB.prepare("SELECT jwks FROM platform_jwks WHERE id = 1").first<string>("jwks"))!)).toEqual(newKey.jwks);
+  });
+
+  it("stored_jwks_older_than_7_days_refused", async () => {
+    const k = await platformKey();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(k.jwks)));
+    await new PlatformJwksCache(URL_JWKS).get(env.DB);
+    fetchSpy.mockImplementation(async () => {
+      throw new Error("manage down");
+    });
+    const logs: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+    const nowS = Math.floor(Date.now() / 1000);
+    await env.DB.prepare("UPDATE platform_jwks SET fetched_at = ? WHERE id = 1").bind(nowS - 7 * 24 * 3600 + 30).run();
+    expect(await new PlatformJwksCache(URL_JWKS).get(env.DB)).toEqual(k.jwks);
+    expect(logs.join(" ")).toMatch(/"age_s":60\d{4}/);
+    await env.DB.prepare("UPDATE platform_jwks SET fetched_at = ? WHERE id = 1").bind(nowS - 7 * 24 * 3600 - 1).run();
+    await expect(new PlatformJwksCache(URL_JWKS).get(env.DB)).rejects.toThrow();
+  });
+
   it("fresh_isolate_joins_on_cached_token_with_manage_down", async () => {
     const k = await platformKey();
     // A successful fetch on some earlier isolate stored the set in D1.

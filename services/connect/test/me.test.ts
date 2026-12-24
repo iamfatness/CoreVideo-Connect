@@ -3,6 +3,7 @@
 // owner ruling 1 (Join for live shows and from 2 h before a scheduled start).
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { limiterFrom } from "../src/index";
 import type { Me } from "../src/web/me";
 import { joinable, type ShowRow } from "../src/web/me";
 import { SESSION_COOKIE, loadWebSession } from "../src/web/session";
@@ -89,6 +90,12 @@ describe("me", () => {
     expect(joinable(row({ starts_at: now - 7200, ends_at: now }), now)).toBe(false);
     expect(joinable(row({ starts_at: now - 7200, ends_at: now - 1 }), now)).toBe(false);
     expect(joinable(row({ starts_at: now - 7200, ends_at: now - 1, live: 1 }), now)).toBe(true);
+    // Started with no end (controller ruling): open from 2 h before until 12 h after the start.
+    expect(joinable(row({ starts_at: now + 7200 }), now)).toBe(true);
+    expect(joinable(row({ starts_at: now + 7201 }), now)).toBe(false);
+    expect(joinable(row({ starts_at: now - 12 * 3600 + 1 }), now)).toBe(true);
+    expect(joinable(row({ starts_at: now - 12 * 3600 }), now)).toBe(false);
+    expect(joinable(row({ starts_at: now - 12 * 3600, live: 1 }), now)).toBe(true);
   });
 
   it("me_only_shows_join_would_accept", async () => {
@@ -141,7 +148,8 @@ describe("me", () => {
     const { cookie } = await webSession(deps, s.person, [t1]);
     accessOk(deps, s.person, [t1]);
     expect(((await (await me(deps, cookie)).json()) as Me).shows.map((x) => x.id)).toEqual([s.show]);
-    // Added to another org after sign-in: the next call sees it.
+    // Added to another org after sign-in: the next call a minute later sees it.
+    deps.clock.now = T0 + 60;
     const t2 = await orgToken(k, { person: s.person, org: org2, now: T0 });
     accessOk(deps, s.person, [t1, t2]);
     expect(((await (await me(deps, cookie)).json()) as Me).shows.map((x) => x.id).sort()).toEqual([s.show, later].sort());
@@ -149,8 +157,78 @@ describe("me", () => {
     expect(access).toHaveLength(2);
     expect(access[0]!.args.client).toBe("connect");
     // The new tokens are saved in the sealed session.
-    const ws = await loadWebSession(new Request("https://connect.test/", { headers: { cookie } }), env.DB, T0);
+    const ws = await loadWebSession(new Request("https://connect.test/", { headers: { cookie } }), env.DB, T0 + 60);
     expect(ws!.payload.orgs.map((o) => o.org_id)).toEqual([s.org, org2]);
+  });
+
+  it("me_skips_manage_within_a_minute_of_a_refresh", async () => {
+    const { k, deps, s } = await setup();
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    accessOk(deps, s.person, [tok]);
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const access = () => deps.sso.calls.filter((c) => c.method === "access").length;
+    expect((await me(deps, cookie)).status).toBe(200);
+    expect(access()).toBe(1);
+    // 59 s later: served from the sealed cache, Manage not asked.
+    deps.clock.now = T0 + 59;
+    const res = await me(deps, cookie);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as Me).shows.map((x) => x.id)).toEqual([s.show]);
+    expect(access()).toBe(1);
+    // 60 s after the refresh: asked again.
+    deps.clock.now = T0 + 60;
+    await me(deps, cookie);
+    expect(access()).toBe(2);
+    // A token under 120 s from expiry is never served from the cache, however recent the refresh.
+    const short = await orgToken(k, { person: s.person, org: s.org, now: T0 - 3500 });
+    accessOk(deps, s.person, [short]);
+    const fresh = await webSession(deps, s.person, [short], "Ada", 0);
+    await me(deps, fresh.cookie);
+    expect(access()).toBe(3);
+  });
+
+  it("me_uses_a_token_in_the_60_to_119_s_window_when_manage_is_down", async () => {
+    const { k, deps, s } = await setup();
+    // 90 s left: not trusted as fresh (Manage is asked), but answers when Manage is down, verified.
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 - 3510 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    deps.sso.answers.access = new Error("platform down");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await me(deps, cookie);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(((await res.json()) as Me).shows.map((x) => x.id)).toEqual([s.show]);
+    expect(deps.sso.calls.map((c) => c.method)).toEqual(["access"]);
+  });
+
+  it("open_ended_show_closes_12h_after_start", async () => {
+    const { k, deps, s } = await setup();
+    const closed = await addShow(deps, s, { name: "Closed", starts_at: T0 - 12 * 3600 });
+    const open = await addShow(deps, s, { name: "Open", starts_at: T0 - 12 * 3600 + 1 });
+    const placed = await addShow(deps, s, { name: "Placed", starts_at: T0 - 48 * 3600 });
+    await placeLive(placed);
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    accessOk(deps, s.person, [tok]);
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const body = (await (await me(deps, cookie)).json()) as Me;
+    const by = new Map(body.shows.map((x) => [x.id, x]));
+    expect(by.get(closed)).toMatchObject({ state: "idle", joinable: false });
+    expect(by.get(open)).toMatchObject({ state: "live", joinable: true });
+    expect(by.get(placed)).toMatchObject({ state: "live", joinable: true });
+  });
+
+  it("me_on_auth_limit", async () => {
+    const seen: string[] = [];
+    const rl = (name: string, success: boolean) => ({
+      limit: async ({ key }: { key: string }) => {
+        seen.push(`${name} ${key}`);
+        return { success };
+      },
+    });
+    const limit = limiterFrom({ ...env, JOIN_LIMIT: rl("JOIN_LIMIT", true), AUTH_LIMIT: rl("AUTH_LIMIT", false) } as unknown as Env);
+    const res = await call(testDeps({ limit }), "/api/me", { headers: { "cf-connecting-ip": "203.0.113.8" } });
+    expect(res.status).toBe(429);
+    expect(seen).toEqual(["AUTH_LIMIT me:203.0.113.8"]);
   });
 
   it("me_platform_down_uses_cache_then_503", async () => {

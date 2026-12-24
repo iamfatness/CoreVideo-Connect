@@ -64,13 +64,13 @@ export type Deps = {
 class LimiterConfigError extends Error {}
 
 /**
- * The rate-limit bindings as a `limit` function: keys `auth:<ip>` (sign-in, /auth/*) on AUTH_LIMIT
+ * The rate-limit bindings as a `limit` function: keys `auth:<ip>` (sign-in, /auth/*) and `me:<ip>` (/api/me) on AUTH_LIMIT
  * (300 a minute, owner 2026-12-24), every other key on JOIN_LIMIT. A limiter that errors lets the
  * request through (logged); a missing binding is a misconfiguration (500).
  */
 export function limiterFrom(env: Env): (key: string) => Promise<boolean> {
   return async (key) => {
-    const name = key.startsWith("auth:") ? "AUTH_LIMIT" : "JOIN_LIMIT";
+    const name = key.startsWith("auth:") || key.startsWith("me:") ? "AUTH_LIMIT" : "JOIN_LIMIT";
     const rl = name === "AUTH_LIMIT" ? env.AUTH_LIMIT : env.JOIN_LIMIT;
     if (!rl || typeof rl.limit !== "function") throw new LimiterConfigError(`${name} rate limit binding missing`);
     try {

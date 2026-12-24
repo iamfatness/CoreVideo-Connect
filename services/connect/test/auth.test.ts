@@ -434,6 +434,15 @@ describe("sign-in", () => {
     expect(res.headers.get("location")).toBe("/signin/failed");
     expect(logs.join(" ")).not.toContain("leaked");
     expect(logs.join(" ")).toContain("TypeError");
+    // An error whose name is itself free text is logged as plain "Error".
+    const l2 = await signIn(deps);
+    const weird = new Error("x");
+    weird.name = `Leak ${code}`;
+    deps.sso.answers.redeem = weird;
+    logs.length = 0;
+    await callback(deps, { code: rand43(), state: l2.state, cookies: { [LOGIN_COOKIE]: l2.state } });
+    expect(logs.join(" ")).not.toContain(code);
+    expect(logs.join(" ")).toContain('"error":"Error"');
   });
 
   it("replaced_grant_revoke_does_not_block_redirect", async () => {
@@ -727,7 +736,7 @@ describe("cron and bindings", () => {
     const ins = (table: string, k: string, expires: number, lastSeen = now) =>
       table === "web_logins"
         ? env.DB.prepare("INSERT INTO web_logins (state_hash, verifier, expires_at) VALUES (?, 'v', ?)").bind(k, expires).run()
-        : env.DB.prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at) VALUES (?, ?, 's', ?, ?, ?)")
+        : env.DB.prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at, refreshed_at) VALUES (?, ?, 's', ?, ?, ?, 0)")
             .bind(k, person, now - 3600, lastSeen, expires)
             .run();
     const k = () => rand43();

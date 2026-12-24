@@ -7,7 +7,7 @@
 // is taken from the cache when every cached token has >= 120 s left, else after asking Manage (Manage
 // down: cached tokens with >= 60 s left; none: 503 platform_unavailable; invalid_grant: session ended,
 // 401); no token for the org yet: Manage is asked once; still none: 403. The token is verified with
-// the platform JWKS (none: 503 platform_keys_unavailable) and must name the session's person. A
+// the platform JWKS (none: 503 platform_unavailable, the session path's one 503 code) and must name the session's person. A
 // member who may join but whose show is not open by owner ruling 1 (src/web/me.ts joinable) gets 409
 // not_open, before any placement is asked. Then personJoin, unchanged.
 
@@ -145,7 +145,7 @@ async function sessionJoin(req: Request, c: Ctx): Promise<Response> {
   try {
     claims = (await verifiedClaims(c, [tok], s.person))[0];
   } catch (e) {
-    if (e instanceof PlatformKeysError) return fail(503, "platform_keys_unavailable");
+    if (e instanceof PlatformKeysError) return fail(503, "platform_unavailable");
     throw e;
   }
   if (!claims) return fail(403, "forbidden");

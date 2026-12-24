@@ -22,7 +22,8 @@ export const LOGIN_TTL_S = 600;
 
 const ID_RE = /^[A-Za-z0-9_-]{43}$/;
 
-export type WebSession = { id: string; idHash: string; person: string; payload: SessionPayload; expiresAt: number };
+/** `refreshedAt`: when the sealed tokens last came from Manage (Unix seconds). */
+export type WebSession = { id: string; idHash: string; person: string; payload: SessionPayload; expiresAt: number; refreshedAt: number };
 
 /** 32 random bytes, base64url (43 characters). */
 export function randomId(): string {
@@ -73,13 +74,13 @@ export async function createWebSession(db: D1Database, g: SsoGranted, nowS: numb
   const payload: SessionPayload = { grant: g.grant, grant_expires_at: g.grant_expires_at, person_name: g.person.name, orgs: g.orgs };
   const idHash = await sha256Hex(id);
   await db
-    .prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(idHash, g.person.id, await seal(id, payload, sessionAad(idHash, g.person.id, expiresAt)), nowS, nowS, expiresAt)
+    .prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at, refreshed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(idHash, g.person.id, await seal(id, payload, sessionAad(idHash, g.person.id, expiresAt)), nowS, nowS, expiresAt, nowS)
     .run();
   return { cookie: cookieLine(SESSION_COOKIE, id, expiresAt - nowS) };
 }
 
-type Row = { person: string; sealed: string; last_seen_at: number; expires_at: number };
+type Row = { person: string; sealed: string; last_seen_at: number; expires_at: number; refreshed_at: number };
 
 /**
  * The live session the request's cookie names, or null. A row idle 12 h, past its expiry, or that
@@ -89,7 +90,7 @@ export async function loadWebSession(req: Request, db: D1Database, nowS: number)
   const id = oneCookie(req, SESSION_COOKIE);
   if (id === null) return null;
   const idHash = await sha256Hex(id);
-  const row = await db.prepare("SELECT person, sealed, last_seen_at, expires_at FROM web_sessions WHERE id_hash = ?").bind(idHash).first<Row>();
+  const row = await db.prepare("SELECT person, sealed, last_seen_at, expires_at, refreshed_at FROM web_sessions WHERE id_hash = ?").bind(idHash).first<Row>();
   if (!row) return null;
   if (nowS >= row.expires_at || nowS - row.last_seen_at >= SESSION_IDLE_S) {
     await endWebSession(db, idHash);
@@ -104,17 +105,18 @@ export async function loadWebSession(req: Request, db: D1Database, nowS: number)
   if (nowS - row.last_seen_at >= SESSION_TOUCH_S) {
     await db.prepare("UPDATE web_sessions SET last_seen_at = ? WHERE id_hash = ? AND last_seen_at < ?").bind(nowS, idHash, nowS).run();
   }
-  return { id, idHash, person: row.person, payload, expiresAt: row.expires_at };
+  return { id, idHash, person: row.person, payload, expiresAt: row.expires_at, refreshedAt: row.refreshed_at };
 }
 
-/** Replaces the session's cached org tokens (re-sealed under its id). */
+/** Replaces the session's cached org tokens (re-sealed under its id), fresh from Manage at `nowS`. */
 export async function saveOrgs(db: D1Database, s: WebSession, orgs: SsoOrgToken[], nowS: number): Promise<void> {
   const payload: SessionPayload = { ...s.payload, orgs };
   await db
-    .prepare("UPDATE web_sessions SET sealed = ?, last_seen_at = MAX(last_seen_at, ?) WHERE id_hash = ?")
+    .prepare("UPDATE web_sessions SET sealed = ?, last_seen_at = MAX(last_seen_at, ?2), refreshed_at = ?2 WHERE id_hash = ?3")
     .bind(await seal(s.id, payload, sessionAad(s.idHash, s.person, s.expiresAt)), nowS, s.idHash)
     .run();
   s.payload = payload;
+  s.refreshedAt = nowS;
 }
 
 export async function endWebSession(db: D1Database, idHash: string): Promise<void> {

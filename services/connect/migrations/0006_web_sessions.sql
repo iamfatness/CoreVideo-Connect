@@ -27,7 +27,10 @@ CREATE TABLE web_sessions (
   sealed TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   last_seen_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  -- When the sealed tokens last came from Manage (sign-in or ssoAccess): /api/me skips Manage
+  -- within 60 s of it while every token has >= 120 s left.
+  refreshed_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX web_sessions_expires ON web_sessions (expires_at);
 CREATE INDEX web_sessions_last_seen ON web_sessions (last_seen_at);
