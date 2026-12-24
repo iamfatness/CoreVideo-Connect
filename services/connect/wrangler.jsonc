@@ -5,8 +5,8 @@
   "compatibility_date": "2026-12-18",
   "compatibility_flags": ["nodejs_compat"],
 
-  // Not deployed in phase 0 (production deploys need the owner's yes). No routes, no workers.dev:
-  // the production hostname (connect.corevideo.io) is added with the first deploy.
+  // Production (first deployed with the owner's yes, 2026-12-23): connect.corevideo.io only, no workers.dev.
+  "routes": [{ "pattern": "connect.corevideo.io", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
 
@@ -25,7 +25,7 @@
     {
       "binding": "DB",
       "database_name": "corevideo-connect",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "6e28ad94-521d-4ec7-a7ce-294b4812719d",
       "migrations_dir": "migrations"
     }
   ],
@@ -43,11 +43,10 @@
     "NODE_DOMAIN": "connect.corevideo.io",
     // The one AWS region with a Connect launch template (phase 0: us-east-1).
     "AWS_REGION": "us-east-1",
-    // The Connect launch template (instance type, AMI, network, disk). Empty until the owner creates
-    // it (Task 11): launches then fail closed (500 misconfigured), nothing is launched without it.
-    "AWS_LAUNCH_TEMPLATE_ID": "",
-    // Cloudflare zone id of connect.corevideo.io. Empty until the owner provides it.
-    "CF_ZONE_ID": "",
+    // The Connect launch template (instance type, AMI, network, disk), created 2026-12-23 (Task 11).
+    "AWS_LAUNCH_TEMPLATE_ID": "lt-0ddbe26a9e165fbc5",
+    // Cloudflare zone id of corevideo.io (node records n-<id>.connect.corevideo.io live in it).
+    "CF_ZONE_ID": "24c407453f8b3d97097898d13991fcbc",
     // c7i.large on-demand, us-east-1 (USD per hour), for the Servers page cost estimate.
     "NODE_HOURLY_USD": "0.08925",
     // Origin guest link URLs are built on (POST /api/admin/shows/:id/links).
