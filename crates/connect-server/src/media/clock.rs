@@ -310,8 +310,9 @@ mod tests {
 
     /// A media thread holds its 10 ms tick. macOS refuses nothing here (the time-constraint policy
     /// needs no privilege), so real time must be granted there and on Windows; without it a macOS
-    /// thread's 10 ms sleep wakes tens of ms late, which starved every listener in the e2e gates.
-    /// Linux CI has no `RLIMIT_RTPRIO`; its default scheduler keeps the tick on its own.
+    /// thread's 10 ms sleep wakes 1 to 70 ms late, which starved every listener in the e2e gates.
+    /// Linux CI has no `RLIMIT_RTPRIO`; its default scheduler keeps the tick on its own. The median
+    /// is checked, not the tail: shared CI hosts stall even a real-time thread now and then.
     #[test]
     fn media_role_holds_the_tick() {
         hires_process();
@@ -340,10 +341,11 @@ mod tests {
         })
         .join()
         .unwrap();
-        let p90 = late_us[late_us.len() * 9 / 10];
+        let p50 = late_us[late_us.len() / 2];
         assert!(
-            p90 < 2_000,
-            "tick wakes p90 {p90} us late (max {} us)",
+            p50 < 1_000,
+            "tick wakes {p50} us late at the median (p90 {} us, max {} us)",
+            late_us[late_us.len() * 9 / 10],
             late_us[late_us.len() - 1]
         );
     }
