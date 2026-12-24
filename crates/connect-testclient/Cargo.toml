@@ -24,7 +24,17 @@ p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
 serde_json.workspace = true
 str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-tungstenite = "0.28.0"
+# wss:// for connect-load against cloud nodes; the TLS config is built explicitly (aws-lc-rs, webpki roots).
+tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1.0.12"
+reqwest = { workspace = true, features = ["json"] }
+serde.workspace = true
+url.workspace = true
+
+[[bin]]
+name = "connect-load"
+path = "src/bin/connect-load.rs"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Threading"] }

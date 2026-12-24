@@ -36,6 +36,10 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 url.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# SCHED_FIFO and PR_SET_TIMERSLACK for the media threads (media/clock.rs).
+libc = "0.2.192"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Threading"] }
 

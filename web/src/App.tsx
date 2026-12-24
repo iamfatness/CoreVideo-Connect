@@ -185,7 +185,7 @@ export function App() {
         first = false;
         return p;
       },
-      (node, token) => ConnectSession.join(node, token, micStream()),
+      (node, token, ice) => ConnectSession.join(node, token, micStream(), ice),
     );
   };
 

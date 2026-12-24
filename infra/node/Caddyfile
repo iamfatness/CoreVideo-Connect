@@ -1,0 +1,35 @@
+# TLS in front of connect-server on a cloud node (infra/node/README.md).
+#
+# The node's own name, n-<id>.connect.corevideo.io, comes from CONNECT_NODE_HOST (boot.sh writes
+# it to /run/corevideo-connect/caddy.env). Caddy gets the certificate on first boot by TLS-ALPN-01
+# on 443 (the security group opens no port 80) and keeps it, with its ACME account, in /data,
+# which the unit mounts from /var/lib/caddy on the instance disk: it survives stop and start, so a
+# restarted node does not ask Let's Encrypt again.
+#
+# Only the WebSocket and the capacity manager's /internal/* reach the node (127.0.0.1:8080, plain
+# HTTP on loopback); everything else is 404.
+
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$CONNECT_NODE_HOST} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+
+	@node path /ws /internal/*
+	handle @node {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle {
+		respond 404
+	}
+}

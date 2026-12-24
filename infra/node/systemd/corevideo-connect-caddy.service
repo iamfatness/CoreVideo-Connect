@@ -1,0 +1,22 @@
+# TLS on 443 for n-<id>.connect.corevideo.io; certificate and ACME account in /var/lib/caddy
+# (instance disk: kept across stop and start). infra/node/Caddyfile.
+[Unit]
+Description=CoreVideo Connect TLS front (Caddy)
+Requires=docker.service corevideo-connect-boot.service
+After=docker.service corevideo-connect-boot.service
+
+[Service]
+ExecStartPre=-/usr/bin/docker rm -f connect-caddy
+ExecStart=/usr/bin/docker run --rm --pull=never --name connect-caddy \
+  --network host \
+  --env-file /run/corevideo-connect/caddy.env \
+  -v /etc/corevideo-connect/Caddyfile:/etc/caddy/Caddyfile:ro \
+  -v /var/lib/caddy:/data \
+  --log-driver journald \
+  corevideo-connect/caddy:node
+ExecStop=/usr/bin/docker stop --time 10 connect-caddy
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

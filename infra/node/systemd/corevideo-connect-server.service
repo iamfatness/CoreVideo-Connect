@@ -1,0 +1,30 @@
+# The mixer (connect-server image, loaded into the AMI; never pulled at runtime).
+#
+# Host networking: UDP 40000 is the media port every session shares, 127.0.0.1:8080 is the plain
+# HTTP Caddy proxies to. Real time: the media and udp-rx threads ask for SCHED_FIFO (50/51), which
+# an unprivileged process may use up to RLIMIT_RTPRIO, so the container gets rtprio 60 (the image
+# runs as nonroot; Docker gives a non-root container no effective capabilities, so CAP_SYS_NICE
+# would not help). If the kernel refuses anyway, the server logs it once and runs SCHED_OTHER;
+# GET /internal/stats reports "rt".
+[Unit]
+Description=CoreVideo Connect mixer (connect-server)
+Requires=docker.service corevideo-connect-boot.service
+After=docker.service corevideo-connect-boot.service
+
+[Service]
+ExecStartPre=-/usr/bin/docker rm -f connect-server
+ExecStart=/usr/bin/docker run --rm --pull=never --name connect-server \
+  --network host \
+  --ulimit rtprio=60:60 \
+  --env-file /run/corevideo-connect/server.env \
+  --log-driver journald \
+  corevideo-connect/server:node
+# The server exits on SIGTERM; its sessions end with it, so stopping a node is the capacity
+# manager's decision only (drain first: never on air).
+ExecStop=/usr/bin/docker stop --time 20 connect-server
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

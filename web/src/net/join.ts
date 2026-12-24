@@ -1,9 +1,11 @@
 // Guest join through the Connect Worker (services/connect src/guest.ts): POST /api/guest {code, name}
-// -> 200 {node, token} | 202 {status: "starting", retry_after_s} | 503 {status: "at_capacity"} |
+// -> 200 {node, token, ice} | 202 {status: "starting", retry_after_s} | 503 {status: "at_capacity"} |
 // 404 | 409 | 429 (retry-after). The code comes from the link's fragment and travels only in the body.
 // A 200 also carries `rejoin` (bound to this link, member and name, 12 h), kept per tab in
 // sessionStorage under the code; every later placement for that code posts {code, rejoin}, which
-// never spends a use (reconnects, a draining node, a reload).
+// never spends a use (reconnects, a draining node, a reload). `ice` (RTCIceServer[]) is the node's
+// TURN relay with short-lived credentials (services/connect src/turn.ts), given to the
+// RTCPeerConnection; the static node of local dev answers [].
 
 import { SessionError } from "./session";
 
@@ -12,7 +14,27 @@ export const GIVE_UP_MS = 180_000;
 /** Used when a 429 carries no usable retry-after. */
 const DEFAULT_RETRY_AFTER_S = 60;
 
-export type Placement = { node: string; token: string };
+export type Placement = { node: string; token: string; ice: RTCIceServer[] };
+
+/**
+ * The join answer's `ice`, kept only as far as it is well formed: entries with turn:/turns:/stun:
+ * URLs and string credentials. Anything else (absent, malformed) is dropped, which only costs the
+ * relay fallback, never the join.
+ */
+export function parseIce(v: unknown): RTCIceServer[] {
+  if (!Array.isArray(v)) return [];
+  const out: RTCIceServer[] = [];
+  for (const e of v) {
+    if (!e || typeof e !== "object") continue;
+    const { urls, username, credential } = e as Record<string, unknown>;
+    const list = typeof urls === "string" ? [urls] : Array.isArray(urls) ? urls : [];
+    const good = list.filter((u): u is string => typeof u === "string" && /^(turns?|stun):[^\s]+$/.test(u));
+    if (good.length === 0) continue;
+    if ((username !== undefined && typeof username !== "string") || (credential !== undefined && typeof credential !== "string")) continue;
+    out.push({ urls: good, ...(username !== undefined ? { username } : {}), ...(credential !== undefined ? { credential } : {}) });
+  }
+  return out;
+}
 
 export type JoinStatus =
   | { kind: "requesting" }
@@ -127,7 +149,7 @@ export async function placeGuest(code: string, name: string, d: PlaceDeps, opts:
       case 200:
         if (typeof b.node !== "string" || typeof b.token !== "string") throw new JoinFailure("server_error");
         if (typeof b.rejoin === "string" && b.rejoin !== "") d.rejoin.set(code, b.rejoin);
-        return { node: b.node, token: b.token };
+        return { node: b.node, token: b.token, ice: parseIce(b.ice) };
       case 202:
         startingSince ??= d.now();
         d.onStatus({ kind: "starting", since: startingSince });
@@ -165,13 +187,16 @@ export async function placeGuest(code: string, name: string, d: PlaceDeps, opts:
  * Places, then joins the node. A node that answers `Draining` (Review Focus 6) sends the client back
  * to the Worker once, which places the show on another node; any other refusal is final.
  */
-export async function connectGuest<S>(place: () => Promise<Placement>, join: (node: string, token: string) => Promise<S>): Promise<S> {
+export async function connectGuest<S>(
+  place: () => Promise<Placement>,
+  join: (node: string, token: string, ice: RTCIceServer[]) => Promise<S>,
+): Promise<S> {
   const first = await place();
   try {
-    return await join(first.node, first.token);
+    return await join(first.node, first.token, first.ice);
   } catch (e) {
     if (!(e instanceof SessionError) || e.code !== "draining") throw e;
   }
   const again = await place();
-  return join(again.node, again.token);
+  return join(again.node, again.token, again.ice);
 }

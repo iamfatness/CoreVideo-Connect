@@ -1,5 +1,5 @@
 // Mixer nodes and the Worker (plan "Shared interfaces", Node <-> Worker):
-//   POST /internal/nodes/bootstrap {code}       -> {node_id, secret}   (code single use, 10 min, hash only)
+//   POST /internal/nodes/bootstrap {code}       -> {node_id, secret, turn_secret}   (code single use, 10 min, hash only)
 //   POST /internal/nodes/:id/report             Bearer <node secret>, every 10 s
 //   GET  /internal/shows/:id/config|version     Bearer <node secret>, only shows placed on that node
 //   Worker -> node: POST https://n-<id>.<domain>/internal/drain | /internal/undrain, Bearer <node secret>
@@ -34,6 +34,17 @@ export async function nodeSecret(key: string | undefined, nodeId: string): Promi
   if (!NODE_ID.test(nodeId)) throw new Error("not a node id");
   const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64url(await crypto.subtle.sign("HMAC", k, enc.encode(`corevideo-connect node secret v1:${nodeId}`)));
+}
+
+/**
+ * The node's coturn shared secret (43 base64url characters; src/turn.ts mints TURN credentials
+ * with it). Derived like the node secret, under its own label, so neither reveals the other.
+ */
+export async function turnSecret(key: string | undefined, nodeId: string): Promise<string> {
+  if (typeof key !== "string" || key.length < MIN_SECRET_LEN) throw new NodeKeyError("NODE_SECRET_KEY missing or shorter than 32 characters");
+  if (!NODE_ID.test(nodeId)) throw new Error("not a node id");
+  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64url(await crypto.subtle.sign("HMAC", k, enc.encode(`corevideo-connect turn secret v1:${nodeId}`)));
 }
 
 /** SHA-256 of a secret, lower-case hex (what D1 stores). */
@@ -162,7 +173,7 @@ export async function requireShowReader(req: Request, c: Ctx, show: string): Pro
 
 // ---- bootstrap ----
 
-/** POST /internal/nodes/bootstrap {code} -> {node_id, secret}. */
+/** POST /internal/nodes/bootstrap {code} -> {node_id, secret, turn_secret}. */
 export async function bootstrapNode(req: Request, c: Ctx): Promise<Response> {
   const body = await readJson(req, 1024);
   if (!isObjectWith(body, ["code"]) || typeof body.code !== "string") throw new HttpError(400, "body");
@@ -188,7 +199,7 @@ export async function bootstrapNode(req: Request, c: Ctx): Promise<Response> {
     .bind(claimed.node_id, await secretHash(secret))
     .run();
   if (set.meta.changes !== 1) return fail(401, "invalid_code");
-  return json(200, { node_id: claimed.node_id, secret });
+  return json(200, { node_id: claimed.node_id, secret, turn_secret: await turnSecret(key, claimed.node_id) });
 }
 
 // ---- reports ----

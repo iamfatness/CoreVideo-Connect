@@ -1,0 +1,25 @@
+# Bootstrap (first boot) and per-boot runtime files: infra/node/boot.sh.
+# A failure (no metadata yet, the Worker unreachable) is retried every 10 s, at most 5 starts in
+# 5 minutes, so a node that cannot boot gives up well before the capacity manager's 10-minute
+# boot_timeout flags and stops it. A spent code (401) fails every retry the same way.
+[Unit]
+Description=CoreVideo Connect node boot (bootstrap, addresses, runtime config)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+# A retried boot that succeeds starts the server, Caddy and coturn (their own start attempt failed
+# with this unit the first time); while this unit is active they are kept running.
+Upholds=corevideo-connect-server.service corevideo-connect-caddy.service corevideo-connect-turn.service
+Wants=network-online.target
+After=network-online.target
+Before=corevideo-connect-server.service corevideo-connect-caddy.service corevideo-connect-turn.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=10
+ExecStart=/usr/local/libexec/corevideo-connect/boot.sh
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

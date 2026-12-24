@@ -2,10 +2,10 @@
 // compared only by its SHA-256. The code travels only in the JSON body, never in a URL path or
 // query, because request URLs are logged (observability); links carry it in the fragment.
 //
-//   {code, name}    first join: counts one use (only on a 200) and returns {node, token, rejoin}
+//   {code, name}    first join: counts one use (only on a 200) and returns {node, token, ice, rejoin}
 //   {code, rejoin}  rejoin (reconnect, a draining node): the bound name is used, any `name` is
 //                   ignored, no use is counted, and a used-up link still works while it is
-//                   unrevoked and unexpired. Returns {node, token}.
+//                   unrevoked and unexpired. Returns {node, token, ice}.
 //
 // `rejoin` is a 128-bit random credential bound to the link, member and normalized name for 12 h;
 // only its SHA-256 is stored (guest_rejoins). An unknown, expired or foreign rejoin answers 404
@@ -17,6 +17,7 @@ import { fail, HttpError, isObjectWith, json, readJson } from "./http";
 import { placementResponse, placeChecked } from "./join";
 import { normalizeGuestName } from "./names";
 import { mintJoinToken } from "./sign";
+import { iceServers } from "./turn";
 import type { Ctx } from "./index";
 
 export async function guestJoin(req: Request, c: Ctx): Promise<Response> {
@@ -40,6 +41,8 @@ export async function guestJoin(req: Request, c: Ctx): Promise<Response> {
   // The use is counted only once a node is ready: a 202 (starting) or 503 leaves the link untouched.
   const placement = await placeChecked(c.deps.placer, link.show_id, link.crew + link.guest_slots);
   if (placement.state !== "ready") return placementResponse(placement);
+  // Before the use is counted: a Worker that cannot mint TURN credentials (500) burns no use.
+  const ice = await iceServers(c.env, placement.node, link.member_id, now);
 
   if (!(await consumeLink(c.env.DB, link.id, now))) {
     // Lost a race: decide between "gone" and "used up" from the current row.
@@ -50,7 +53,7 @@ export async function guestJoin(req: Request, c: Ctx): Promise<Response> {
   const token = await mintJoinToken(c.key, { sub: link.member_id, show: link.show_id, org: link.org, name }, { now });
   const credential = newGuestCode();
   await insertRejoin(c.env.DB, { hash: await codeHash(credential), link: link.id, member: link.member_id, name, now });
-  return json(200, { node: placement.node, token, rejoin: credential });
+  return json(200, { node: placement.node, token, ice, rejoin: credential });
 }
 
 async function rejoin(raw: unknown, rawCode: string, c: Ctx): Promise<Response> {
@@ -65,5 +68,5 @@ async function rejoin(raw: unknown, rawCode: string, c: Ctx): Promise<Response> 
   const placement = await placeChecked(c.deps.placer, link.show_id, link.crew + link.guest_slots);
   if (placement.state !== "ready") return placementResponse(placement);
   const token = await mintJoinToken(c.key, { sub: link.member_id, show: link.show_id, org: link.org, name: link.name }, { now });
-  return placementResponse(placement, token);
+  return placementResponse(placement, token, await iceServers(c.env, placement.node, link.member_id, now));
 }

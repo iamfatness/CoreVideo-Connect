@@ -41,7 +41,8 @@ Join-token fixture vectors (`tests/fixtures/join-tokens.json`) are generated fro
 
 The Connect Worker (`services/connect`) needs Node 24: from the repo root, `npm ci`, then
 `npm run typecheck -w services/connect` and `npm test -w services/connect`. Its capacity manager runs mixer
-nodes on AWS EC2; the IAM policy and launch template notes are in [infra/aws](infra/aws/README.md).
+nodes on AWS EC2; the IAM policy and launch template notes are in [infra/aws](infra/aws/README.md), and the
+node image, boot, TURN and the AMI/launch-template scripts in [infra/node](infra/node/README.md).
 
 The web client (`web/`, React + Vite) is built with `npm run build -w web` into `web/dist`, which the Worker
 serves (`npm run dev -w services/connect` then open `http://localhost:8787/j#<code>` from `admin link create`).

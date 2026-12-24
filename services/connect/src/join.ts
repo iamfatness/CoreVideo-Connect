@@ -7,6 +7,7 @@ import { normalizeProfileName } from "./names";
 import { isNodeUrl, PlacerConfigError, type Placement, type Placer } from "./placer";
 import { TokenError, verifyAccessToken, type AccessClaims } from "./platform-verify";
 import { mintJoinToken, SHOW_ID } from "./sign";
+import { iceServers, type IceServer } from "./turn";
 import type { Ctx } from "./index";
 
 /** Name used when a stored member name normalizes to nothing (never from admin writes). */
@@ -23,12 +24,15 @@ export async function placeChecked(placer: Placer, show: string, reservation: nu
   return p;
 }
 
-/** `ready` -> 200 {node, token}; `starting` -> 202 {status, retry_after_s}; `at_capacity` -> 503. */
-export function placementResponse(p: Placement, token?: string): Response {
+/**
+ * `ready` -> 200 {node, token, ice} (`ice`: RTCIceServer[], the node's TURN relay, src/turn.ts);
+ * `starting` -> 202 {status, retry_after_s}; `at_capacity` -> 503.
+ */
+export function placementResponse(p: Placement, token?: string, ice?: IceServer[]): Response {
   switch (p.state) {
     case "ready":
-      if (token === undefined) throw new Error("ready placement without a token");
-      return json(200, { node: p.node, token });
+      if (token === undefined || ice === undefined) throw new Error("ready placement without a token");
+      return json(200, { node: p.node, token, ice });
     case "starting":
       return json(202, { status: "starting", retry_after_s: p.retry_after_s }, { "retry-after": String(p.retry_after_s) });
     case "at_capacity":
@@ -73,5 +77,5 @@ export async function signedInJoin(req: Request, c: Ctx): Promise<Response> {
   if (placement.state !== "ready") return placementResponse(placement);
   const name = normalizeProfileName(t.name ?? "") || FALLBACK_NAME;
   const joinToken = await mintJoinToken(c.key, { sub: t.member, show, org: t.org, name }, { now });
-  return placementResponse(placement, joinToken);
+  return placementResponse(placement, joinToken, await iceServers(c.env, placement.node, t.member, now));
 }

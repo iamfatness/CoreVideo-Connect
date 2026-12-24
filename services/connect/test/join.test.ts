@@ -29,8 +29,10 @@ describe("signed-in join", () => {
     const token = await personToken(k, { person: s.person, org: s.org, shows: [s.show], now: T0 });
     const res = await post(deps, "/api/join", { show: s.show }, bearer(token));
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { node: string; token: string };
+    const body = (await res.json()) as { node: string; token: string; ice: unknown[] };
     expect(body.node).toBe("wss://node.test");
+    // The static node has no TURN relay (cloud nodes: test/turn.test.ts).
+    expect(body.ice).toEqual([]);
     const r = await verifyJoinToken(body.token, (await connectJwks(deps)) as never, CONNECT_ISS, T0);
     expect(r).toMatchObject({ ok: true, claims: { sub: s.crew, show: s.show, org: s.org, name: "Director" } });
   });

@@ -4,8 +4,11 @@
 //!   `{sessions: {[show]: n}, overruns_per_min, cpu}` and the node secret.
 //! - `POST /internal/drain`: `200 {drained: true}` only with zero sessions (then every `Hello` gets
 //!   `Draining`), else `409 {sessions: n}`. `POST /internal/undrain`: `200`.
+//! - `GET /internal/stats`: `{ticks, overruns, sessions, shows, rt}` since start (the capacity
+//!   measurement, `connect-load`), with the node secret.
 //!
-//! Without `CONNECT_NODE_ID` (local dev, tests) there are no reports and both endpoints are 404.
+//! Without `CONNECT_NODE_ID` (local dev, tests) there are no reports and drain/undrain are 404;
+//! `/internal/stats` answers whenever a node secret is configured.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,7 +19,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use serde_json::json;
 
 use crate::session::Node;
@@ -29,6 +32,7 @@ pub fn routes() -> Router<Arc<Node>> {
     Router::new()
         .route("/internal/drain", post(drain))
         .route("/internal/undrain", post(undrain))
+        .route("/internal/stats", get(stats))
 }
 
 /// Constant-time byte comparison (length is not secret).
@@ -39,6 +43,14 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 /// `None` when the request may proceed, else the refusal.
 fn refuse(node: &Node, headers: &HeaderMap) -> Option<Response> {
     if node.cfg.node_id.is_none() {
+        return Some(StatusCode::NOT_FOUND.into_response());
+    }
+    refuse_secret(node, headers)
+}
+
+/// The node secret check alone: 404 when none is configured, 401 when it does not match.
+fn refuse_secret(node: &Node, headers: &HeaderMap) -> Option<Response> {
+    if node.cfg.node_secret.is_empty() {
         return Some(StatusCode::NOT_FOUND.into_response());
     }
     let presented = headers
@@ -67,6 +79,22 @@ async fn drain(State(node): State<Arc<Node>>, headers: HeaderMap) -> Response {
             (StatusCode::CONFLICT, Json(json!({ "sessions": sessions }))).into_response()
         }
     }
+}
+
+async fn stats(State(node): State<Arc<Node>>, headers: HeaderMap) -> Response {
+    if let Some(r) = refuse_secret(&node, &headers) {
+        return r;
+    }
+    let st = &node.env.stats;
+    let shows = node.sessions_per_show();
+    Json(json!({
+        "ticks": st.ticks.load(Ordering::Relaxed),
+        "overruns": st.overruns.load(Ordering::Relaxed),
+        "sessions": shows.values().sum::<usize>(),
+        "shows": shows,
+        "rt": crate::media::clock::rt_state().as_str(),
+    }))
+    .into_response()
 }
 
 async fn undrain(State(node): State<Arc<Node>>, headers: HeaderMap) -> Response {

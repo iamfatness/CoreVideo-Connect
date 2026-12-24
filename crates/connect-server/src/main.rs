@@ -43,10 +43,30 @@ async fn main() -> Result<()> {
     {
         let shutdown = shutdown.clone();
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            stop_signal().await;
             tracing::info!("shutting down");
             shutdown.cancel();
         });
     }
     connect_server::run(cfg, shows, verifier, shutdown).await
+}
+
+/// Ctrl-C, or SIGTERM on Unix (`docker stop`, systemd; as a container's PID 1 the process has no
+/// default SIGTERM action, so without this handler a stop waits for the kill timeout).
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+                return;
+            }
+            Err(e) => tracing::warn!("SIGTERM handler: {e}"),
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

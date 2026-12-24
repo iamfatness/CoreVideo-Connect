@@ -1,0 +1,8 @@
+# Build context is the repository root; the image needs only the Rust workspace.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates/
+!tests/fixtures/
+crates/**/target/

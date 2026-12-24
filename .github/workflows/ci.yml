@@ -115,3 +115,24 @@ jobs:
             target/e2e-browser/shots/
             target/e2e-browser/results/
           if-no-files-found: ignore
+
+  # Cloud node image (infra/node/): builds the connect-server image exactly as the AMI builder
+  # does (never pushed anywhere), checks it refuses to start unconfigured, and runs the boot test
+  # (boot.sh and turn-certs.sh in Amazon Linux 2023 against a fake IMDS and Worker; coturn on the
+  # rendered config with TURN REST credentials minted as the Worker mints them).
+  node-image:
+    name: node image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the node image (no push)
+        run: docker build -f infra/node/Dockerfile --build-arg GIT_SHA=${{ github.sha }} -t corevideo-connect/server:ci .
+      - name: The image refuses to start without configuration
+        run: |
+          out=$(docker run --rm corevideo-connect/server:ci 2>&1 || true)
+          echo "$out"
+          grep -q "CONNECT_PUBLIC_IP is required" <<<"$out"
+      - name: Node boot and TURN test
+        run: infra/node/test/boot-test.sh
+      - name: Boot unit retry under systemd (Upholds starts the dependents)
+        run: infra/node/test/systemd-test.sh

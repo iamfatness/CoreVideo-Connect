@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { connectGuest, GIVE_UP_MS, JoinFailure, memoryRejoinStore, placeGuest, type JoinStatus, type PlaceDeps } from "./join";
-import { SessionError } from "./session";
+import { connectGuest, GIVE_UP_MS, JoinFailure, memoryRejoinStore, parseIce, placeGuest, type JoinStatus, type PlaceDeps } from "./join";
+import { peerConfig, SessionError } from "./session";
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -28,7 +28,7 @@ function fakeWorker(replies: Reply[]) {
 describe("placeGuest", () => {
   it("join_posts_code_in_body_never_in_url", async () => {
     const w = fakeWorker([{ status: 200, body: { node: "wss://n-1.example", token: "tok" } }]);
-    await expect(placeGuest("abc", "Sam", w.deps)).resolves.toEqual({ node: "wss://n-1.example", token: "tok" });
+    await expect(placeGuest("abc", "Sam", w.deps)).resolves.toEqual({ node: "wss://n-1.example", token: "tok", ice: [] });
     expect(w.calls).toEqual([{ url: "/api/guest", body: { code: "abc", name: "Sam" } }]);
   });
 
@@ -38,7 +38,7 @@ describe("placeGuest", () => {
       { status: 202, body: { status: "starting", retry_after_s: 15 } },
       { status: 200, body: { node: "wss://n-1.example", token: "tok" } },
     ]);
-    await expect(placeGuest("abc", "Sam", w.deps)).resolves.toEqual({ node: "wss://n-1.example", token: "tok" });
+    await expect(placeGuest("abc", "Sam", w.deps)).resolves.toEqual({ node: "wss://n-1.example", token: "tok", ice: [] });
     expect(w.calls.length).toBe(3);
     expect(w.clock()).toBe(30_000);
     const starting = w.statuses.filter((s) => s.kind === "starting");
@@ -93,7 +93,7 @@ describe("connectGuest", () => {
   it("draining_error_rejoins_through_worker_once", async () => {
     let placed = 0;
     const joined: string[] = [];
-    const place = async () => ({ node: `wss://n-${++placed}.example`, token: `tok${placed}` });
+    const place = async () => ({ node: `wss://n-${++placed}.example`, token: `tok${placed}`, ice: [] as RTCIceServer[] });
     const session = { id: "s" };
     const join = async (node: string) => {
       joined.push(node);
@@ -182,5 +182,64 @@ describe("guest rejoin", () => {
       { code: "abc", name: "Sam" },
       { code: "abc", rejoin: "r".repeat(26) },
     ]);
+  });
+});
+
+// TURN relay (services/connect src/turn.ts): the join answer's `ice` reaches the peer connection,
+// on a first join, on a rejoin and on the Draining re-place.
+describe("ice servers", () => {
+  const TURN = {
+    urls: ["turn:n-a.connect.test:3478?transport=udp", "turn:n-a.connect.test:3478?transport=tcp", "turns:n-a.connect.test:5349?transport=tcp"],
+    username: "1900086400:mb_abcdefghijklmnop",
+    credential: "c2VjcmV0",
+  };
+
+  it("join_answer_ice_is_returned_and_given_to_the_peer_connection", async () => {
+    const w = fakeWorker([{ status: 200, body: { node: "wss://n-1.example", token: "tok", ice: [TURN], rejoin: "r".repeat(26) } }]);
+    const p = await placeGuest("abc", "Sam", w.deps);
+    expect(p.ice).toEqual([TURN]);
+    expect(peerConfig(p.ice)).toEqual({ bundlePolicy: "max-bundle", rtcpMuxPolicy: "require", iceServers: [TURN] });
+    expect(peerConfig([]).iceServers).toEqual([]);
+  });
+
+  it("rejoin_answer_ice_is_used_too", async () => {
+    const w = fakeWorker([
+      { status: 200, body: { node: "wss://n-1.example", token: "t1", ice: [], rejoin: "r".repeat(26) } },
+      { status: 200, body: { node: "wss://n-2.example", token: "t2", ice: [TURN] } },
+    ]);
+    const seen: [string, RTCIceServer[]][] = [];
+    let n = 0;
+    const join = async (node: string, _token: string, ice: RTCIceServer[]) => {
+      seen.push([node, ice]);
+      if (n++ === 0) throw new SessionError("draining", "node is draining");
+      return node;
+    };
+    let fresh = true;
+    await connectGuest(() => {
+      const p = placeGuest("abc", "Sam", w.deps, { fresh });
+      fresh = false;
+      return p;
+    }, join);
+    expect(w.calls[1]!.body).toEqual({ code: "abc", rejoin: "r".repeat(26) });
+    expect(seen).toEqual([
+      ["wss://n-1.example", []],
+      ["wss://n-2.example", [TURN]],
+    ]);
+  });
+
+  it("malformed_ice_is_dropped_not_fatal", () => {
+    expect(parseIce(undefined)).toEqual([]);
+    expect(parseIce("turn:x")).toEqual([]);
+    expect(
+      parseIce([
+        TURN,
+        { urls: "turn:one.test:3478" },
+        { urls: ["https://evil.test", "javascript:alert(1)"] },
+        { urls: ["turn:x.test"], username: 5 },
+        null,
+        "turn:x",
+        { urls: ["turn:ok.test", 7] },
+      ]),
+    ).toEqual([TURN, { urls: ["turn:one.test:3478"] }, { urls: ["turn:ok.test"] }]);
   });
 });

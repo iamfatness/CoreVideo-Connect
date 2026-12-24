@@ -43,6 +43,15 @@ export const MIC_CONSTRAINTS: MediaTrackConstraints = {
 };
 
 /** `wss://host` (or `https://host`, or `ws://localhost:port` in local dev) to the node's socket URL. */
+/**
+ * The peer connection's configuration: one bundled transport, and the node's TURN relay from the
+ * join answer (a client whose network blocks UDP to the node falls back to it; direct paths are
+ * still preferred).
+ */
+export function peerConfig(ice: RTCIceServer[]): RTCConfiguration {
+  return { bundlePolicy: "max-bundle", rtcpMuxPolicy: "require", iceServers: ice };
+}
+
 export function socketUrl(node: string): string {
   const u = new URL(node);
   if (u.protocol === "https:") u.protocol = "wss:";
@@ -74,8 +83,8 @@ export class ConnectSession {
    * Joins `node` with a join token. `mic` null joins listen-only (no track is sent). Rejects with
    * `SessionError` when the node refuses (its `ErrorCode`), or the socket fails first.
    */
-  static async join(node: string, token: string, mic: MediaStream | null): Promise<ConnectSession> {
-    const pc = new RTCPeerConnection({ bundlePolicy: "max-bundle", rtcpMuxPolicy: "require" });
+  static async join(node: string, token: string, mic: MediaStream | null, ice: RTCIceServer[] = []): Promise<ConnectSession> {
+    const pc = new RTCPeerConnection(peerConfig(ice));
     const track = mic?.getAudioTracks()[0] ?? null;
     // Gate 1: no audio leaves until a key is pressed.
     if (track) track.enabled = false;

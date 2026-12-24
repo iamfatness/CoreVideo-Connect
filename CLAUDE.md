@@ -32,10 +32,11 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   Mirrors the platform verifier's checks (`cvp-platform-core/services/platform/src/verify/`)
 - `crates/connect-server/` the mixer node (lib + `connect-server` binary). tokio runs `GET /ws` (one task
   per WebSocket; first message `Hello`, any join error is `Error` then close), `GET /healthz`,
-  `POST /internal/drain|undrain`, one config poller per show (version every 2 s) and the node report
+  `POST /internal/drain|undrain`, `GET /internal/stats` (node secret), one config poller per show (version every 2 s) and the node report
   loop. One shared non-blocking UDP socket; its `udp-rx` thread routes STUN to sessions by ICE ufrag and
   everything else by remote address; an address is bound to a session only after its `Rtc` accepted a
-  STUN check from it (MESSAGE-INTEGRITY verified), at most 8 per session. One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
+  STUN check from it (MESSAGE-INTEGRITY verified), at most 8 per session, and never moved away from a
+  connected session that accepted a datagram from it within the last 10 s (`ADDR_HOLD`). One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
   carries `a=ptime:10`), jitter buffers (`media/jitter.rs`: 0-extra floor, +1 frame per underrun, -1
   after 0.5 s, cap 3), Opus decoders/encoders and the `Mixer`, and ticks every 10 ms on absolute
   deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads); encodes run on a rayon pool.
@@ -135,18 +136,34 @@ The plan's "Shared interfaces" section is the contract between crates and servic
 `connect-proto` types (implemented here), the Connect join token, and the Node to Worker capacity
 API (`POST /internal/nodes/:id/report` every 10 s; `POST /internal/drain` answers `200 {drained: true}`
 only with zero sessions, after which the node refuses `Hello` with `ErrorCode::Draining`, else
-`409 {sessions}`; `POST /internal/undrain`; the node secret comes from `POST /internal/nodes/bootstrap {code}`).
+`409 {sessions}`; `POST /internal/undrain`; the node secret and TURN secret come from
+`POST /internal/nodes/bootstrap {code}` → `{node_id, secret, turn_secret}`; node `GET /internal/stats`; join
+answers `{node, token, ice}`).
 Change the plan and the code together.
 
 Note: `cargo test --workspace` unifies connect-server's dev-dependency features, so connect-auth's
 feature-off test (`test_key_refused.rs`) runs only in CI's separate `cargo test -p connect-auth` step.
 
-The node binary reads its secret from `CONNECT_NODE_SECRET` in the environment; Task 11's boot script
+The node binary reads its secret from `CONNECT_NODE_SECRET` in the environment; `infra/node/boot.sh`
 fills it by calling `POST /internal/nodes/bootstrap {code}` (the binary has no bootstrap client).
 
 `infra/aws/` holds the Connect-only IAM policy (`iam-policy.json`, checked by `test/alloc/aws.test.ts`) and
-the launch template and DNS notes. `infra/node/` arrives with a later plan task; see the plan's file
-structure.
+the launch template and DNS notes. `infra/node/` is the cloud node (README there): `Dockerfile`
+(multi-stage, distroless, `nonroot`), `boot.sh` (IMDSv2 user data -> bootstrap -> root-only
+`/var/lib/corevideo-connect/node.env`; per boot `/run/corevideo-connect/{server.env,caddy.env,turnserver.conf}`),
+`Caddyfile` (TLS-ALPN-01 on 443, `/ws` and `/internal/*` to 127.0.0.1:8080), `turnserver.conf` (coturn,
+REST shared secret, relays only to the node's own mixer), `turn-certs.sh`, `systemd/` units (all three
+images baked into the AMI, `--pull=never`), `images.env` (Caddy and coturn by digest), `build-ami.sh` and
+`launch-template.sh` (AWS; `--dry-run` prints every call, `--yes` runs; neither: refuse), and
+`test/boot-test.sh` (Docker only; CI job `node image`). TURN credentials for join answers: `src/turn.ts`
+in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConnection`
+(`web/src/net/session.ts` `peerConfig`). Real-time scheduling: `crates/connect-server/src/media/clock.rs`
+(Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` sized
+cores-1; Windows time-critical, encode pool one step below; refused -> one warning, `rt` in
+`/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,
+20-300 µs). Capacity: `connect-load` (`crates/connect-testclient/src/bin/connect-load.rs`, `load.rs`)
+and the local node `cargo run -p connect-server --example load-node` (trusts the test key; examples
+build with dev-dependencies).
 
 ## Build and test
 
@@ -191,7 +208,8 @@ it with `CONNECT_URL=... CONNECT_ADMIN_KEY=... npm run admin -w services/connect
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests and the mixer bench on ubuntu, windows and macos, and the `worker`
 job (ubuntu: npm ci, `wrangler types --check`, typecheck, test), and the `web` job (ubuntu: web typecheck,
 unit tests and build, then the Playwright browser e2e; latency printed and uploaded with the logs and
-screenshots as the `e2e-browser` artifact). ubuntu, windows, worker and web gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
+screenshots as the `e2e-browser` artifact), and the `node image` job (ubuntu: builds `infra/node/Dockerfile`, never
+pushed, and runs `infra/node/test/boot-test.sh`). ubuntu, windows, worker and web gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 
