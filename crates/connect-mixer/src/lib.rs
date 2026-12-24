@@ -5,10 +5,21 @@
 //! assign for `c` has `talk` and its key is down or latched, and a listener hears `c` only while its
 //! assign has `listen` and it listens. A listener never hears itself or another device of the same
 //! person. A talker reachable through several routes is summed once, at the loudest route's gain and
-//! pan; an active private call with the talker's call key down is a 0 dB centre route. Each output is
-//! limited to -1 dBFS.
+//! pan; an active private call with the talker's call key down is a 0 dB centre route, and so is an
+//! IFB the talker keys whose talent is the listener's member. Program feeds are listen-only: a
+//! listener hears a feed while its member has a feed assign for it and it listens, at its own level
+//! and pan, ducked by the show's `ifb_duck_db` while any IFB to its member is keyed; never its own
+//! feed. Feeds are summed after voice. Each output is limited to -1 dBFS.
+//!
+//! Pro keys (spec 7, `keys.rs`): all-talk keys every channel the member may talk on; a controller's
+//! remote mic kill drops another session's keys and holds it muted (never disconnected) until it
+//! keys again; a call signal reaches every member with listen on the channel; each listener's reply
+//! target follows the loudest talkable route (or call) that reached it.
 
 mod calls;
+mod feeds;
+mod ifb;
+mod keys;
 mod limiter;
 mod mix;
 mod state;
@@ -16,13 +27,16 @@ mod state;
 use std::collections::HashMap;
 
 use connect_proto::{
-    CallId, CallState, ChannelId, KeyAction, MemberId, SessionId, ShowConfig, ShowView,
+    CallId, CallState, ChannelId, IfbId, KeyAction, MemberId, Reply, SessionId, ShowConfig,
+    ShowView,
 };
 
 pub use calls::MAX_CALLS;
 pub use limiter::{CEILING, RELEASE_S};
 
 use calls::Calls;
+use feeds::Publishers;
+use ifb::ifb_bit;
 use limiter::Release;
 use mix::Scratch;
 use state::{Session, Show, bit, clamp_level, db_to_gain};
@@ -38,6 +52,16 @@ pub enum MixError {
     UnknownMember,
     NotPermitted,
     NoSuchCall,
+    /// Another session holds it (the feed another session publishes).
+    Busy,
+}
+
+/// Who is keyed right now: on each channel and into each IFB (only those with someone keyed),
+/// sorted by id and then session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TalkingNow {
+    pub channels: Vec<(ChannelId, Vec<SessionId>)>,
+    pub ifbs: Vec<(IfbId, Vec<SessionId>)>,
 }
 
 pub struct Mixer {
@@ -46,6 +70,7 @@ pub struct Mixer {
     /// Session id to index in `sessions`.
     index: HashMap<SessionId, usize>,
     calls: Calls,
+    publishers: Publishers,
     release: Release,
     scratch: Scratch,
 }
@@ -57,6 +82,7 @@ impl Mixer {
             sessions: Vec::new(),
             index: HashMap::new(),
             calls: Calls::new(),
+            publishers: Publishers::new(),
             release: Release::new(),
             scratch: Scratch::new(),
         }
@@ -69,6 +95,12 @@ impl Mixer {
     /// the assign's level, as on join. A listen level persists only where the session itself set it
     /// with [`Mixer::listen`]; every other listened channel takes the new assign's `level_db`. Pan
     /// always follows the config.
+    ///
+    /// Feeds and IFBs the same way: IFB keys the member may no longer key and feed listens without a
+    /// feed assign are dropped (not suspended); newly assigned feeds start listening at the assign's
+    /// level and pan; a feed listen keeps the session's own level and pan only where it set them with
+    /// [`Mixer::feed_listen`]. A session whose member is no longer a feed's publisher (or whose feed
+    /// is gone) stops publishing it.
     pub fn apply_config(&mut self, cfg: &ShowConfig) -> Vec<SessionId> {
         let show = Show::build(cfg);
         let mut gone: Vec<SessionId> = self
@@ -92,10 +124,34 @@ impl Mixer {
             // Listened channels the session never set itself, plus newly granted ones: assign level.
             let follow = (s.listen & !s.overridden) | (new.listen & !old.listen);
             s.start_listening(new, follow);
+            s.ifb_down &= new.ifb_talk;
+            s.ifb_latched &= new.ifb_talk;
+            if !new.all_talk {
+                s.all_down = false;
+                s.all_latched = false;
+            }
+            if let Some(Reply::Channel { channel, .. }) = s.reply
+                && bit(channel).is_none_or(|b| new.talk & b == 0)
+            {
+                s.reply = None;
+            }
+            s.feed_listen &= new.feeds;
+            s.feed_overridden &= new.feeds;
+            let follow = (s.feed_listen & !s.feed_overridden) | (new.feeds & !old.feeds);
+            s.start_feed_listening(new, follow);
             s.member = member;
             s.person = new.person.then_some(member);
         }
         self.show = show;
+        for (i, p) in self.publishers.by_feed.iter_mut().enumerate() {
+            let Some(s) = *p else { continue };
+            let allowed = self.index.get(&s).is_some_and(|&slot| {
+                self.show.members[self.sessions[slot].member].publishes & (1u64 << i) != 0
+            });
+            if !allowed {
+                *p = None;
+            }
+        }
         gone
     }
 
@@ -110,7 +166,8 @@ impl Mixer {
         Ok(self.show.view(m))
     }
 
-    /// Removes a session: its keys go with it and its calls end. Unknown ids are ignored.
+    /// Removes a session: its keys (talk and IFB) go with it, its calls end and it stops publishing.
+    /// Unknown ids are ignored.
     pub fn remove_session(&mut self, s: SessionId) {
         let Some(slot) = self.index.remove(&s) else {
             return;
@@ -120,6 +177,8 @@ impl Mixer {
             self.index.insert(moved.id, slot);
         }
         self.calls.end_all(s);
+        self.publishers.release(s);
+        self.prune_call_replies();
     }
 
     pub fn view(&self, s: SessionId) -> Option<ShowView> {
@@ -127,7 +186,7 @@ impl Mixer {
         Some(self.show.view(self.sessions[slot].member))
     }
 
-    fn slot(&self, s: SessionId) -> Result<usize, MixError> {
+    pub(crate) fn slot(&self, s: SessionId) -> Result<usize, MixError> {
         self.index.get(&s).copied().ok_or(MixError::UnknownSession)
     }
 
@@ -145,6 +204,7 @@ impl Mixer {
             KeyAction::Latch => session.latched |= b,
             KeyAction::Unlatch => session.latched &= !b,
         }
+        session.unkill(a);
         Ok(())
     }
 
@@ -211,12 +271,14 @@ impl Mixer {
             return Err(MixError::NotPermitted);
         }
         self.calls.end(c);
+        self.prune_call_replies();
         Ok(())
     }
 
-    /// Each side's call key gates its own voice into the call. Voice flows only once answered.
+    /// Each side's call key gates its own voice into the call. Voice flows only once answered. A
+    /// call key down clears a mic kill.
     pub fn call_key(&mut self, s: SessionId, c: CallId, down: bool) -> Result<(), MixError> {
-        self.slot(s)?;
+        let slot = self.slot(s)?;
         let call = self.calls.get_mut(c).ok_or(MixError::NoSuchCall)?;
         if call.from == s {
             call.from_key = down;
@@ -224,6 +286,9 @@ impl Mixer {
             call.to_key = down;
         } else {
             return Err(MixError::NotPermitted);
+        }
+        if down {
+            self.sessions[slot].killed = false;
         }
         Ok(())
     }
@@ -238,20 +303,25 @@ impl Mixer {
             .collect()
     }
 
-    /// Whether `s`'s input can reach anyone: a permitted talk key down or latched, or an active call
-    /// with its call key down.
+    /// Whether `s`'s input can reach anyone: a permitted talk, all-talk or IFB key down or latched,
+    /// or an active call with its call key down. Never while killed.
     pub fn is_transmitting(&self, s: SessionId) -> bool {
         let Some(&slot) = self.index.get(&s) else {
             return false;
         };
         let session = &self.sessions[slot];
-        session.talk_mask(&self.show.members[session.member]) != 0
+        if session.killed {
+            return false;
+        }
+        let t = &self.show.members[session.member];
+        session.talk_mask(t) != 0
+            || session.ifb_mask(t) != 0
             || self.calls.list.iter().any(|c| c.carries_from(s))
     }
 
-    /// Sessions keyed on each channel (channels with nobody keyed are left out), sorted by channel and
-    /// then session.
-    pub fn talking(&self) -> Vec<(ChannelId, Vec<SessionId>)> {
+    /// Sessions keyed on each channel and into each IFB (those with nobody keyed are left out),
+    /// sorted by id and then session.
+    pub fn talking(&self) -> TalkingNow {
         let mut talking = Vec::new();
         for ch in &self.show.channels {
             let Some(b) = bit(ch.id) else { continue };
@@ -266,6 +336,23 @@ impl Mixer {
                 talking.push((ch.id, ids));
             }
         }
-        talking
+        let mut ifbs = Vec::new();
+        for (i, _) in &self.show.ifbs {
+            let Some(b) = ifb_bit(i.id) else { continue };
+            let mut ids: Vec<SessionId> = self
+                .sessions
+                .iter()
+                .filter(|s| s.ifb_mask(&self.show.members[s.member]) & b != 0)
+                .map(|s| s.id)
+                .collect();
+            if !ids.is_empty() {
+                ids.sort_unstable();
+                ifbs.push((i.id, ids));
+            }
+        }
+        TalkingNow {
+            channels: talking,
+            ifbs,
+        }
     }
 }

@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 
 use connect_mixer::{FRAME, Mixer};
-use connect_proto::{Assign, Channel, ChannelId, MemberConfig, MemberKind, SessionId, ShowConfig};
+use connect_proto::{
+    Assign, Channel, ChannelId, DEFAULT_DUCK_DB, Feed, FeedAssign, FeedId, Ifb, IfbId,
+    MemberConfig, MemberKind, SessionId, ShowConfig,
+};
 
 pub fn assign(channel: ChannelId, talk: bool, listen: bool, level_db: f32, pan: f32) -> Assign {
     Assign {
@@ -35,6 +38,12 @@ pub fn person(id: &str, assigns: Vec<Assign>) -> MemberConfig {
         person: Some(format!("p_{id}")),
         name: id.to_string(),
         assigns,
+        role: None,
+        feeds: vec![],
+        ifb_talk: vec![],
+        controller: false,
+        all_talk: false,
+        tally_pin: None,
     }
 }
 
@@ -45,6 +54,12 @@ pub fn guest(id: &str, assigns: Vec<Assign>) -> MemberConfig {
         person: None,
         name: id.to_string(),
         assigns,
+        role: None,
+        feeds: vec![],
+        ifb_talk: vec![],
+        controller: false,
+        all_talk: false,
+        tally_pin: None,
     }
 }
 
@@ -63,6 +78,34 @@ pub fn show(channels: &[ChannelId], members: Vec<MemberConfig>) -> ShowConfig {
             })
             .collect(),
         members,
+        feeds: vec![],
+        ifbs: vec![],
+        ifb_duck_db: DEFAULT_DUCK_DB,
+    }
+}
+
+pub fn feed(id: FeedId, publisher: &str) -> Feed {
+    Feed {
+        id,
+        name: format!("feed{id}"),
+        color: "#aa3300".into(),
+        publisher: publisher.to_string(),
+    }
+}
+
+pub fn ifb(id: IfbId, talent: &str) -> Ifb {
+    Ifb {
+        id,
+        name: format!("ifb{id}"),
+        talent: talent.to_string(),
+    }
+}
+
+pub fn feed_assign(feed: FeedId, level_db: f32, pan: f32) -> FeedAssign {
+    FeedAssign {
+        feed,
+        level_db,
+        pan,
     }
 }
 
@@ -76,9 +119,36 @@ pub fn tick(m: &mut Mixer, talkers: &[(SessionId, f32)]) -> Out {
 }
 
 pub fn tick_into(m: &mut Mixer, talkers: &[(SessionId, f32)], out: &mut Out) {
-    let inputs: HashMap<SessionId, [f32; FRAME]> =
-        talkers.iter().map(|&(s, v)| (s, [v; FRAME])).collect();
-    m.mix(&inputs, out);
+    tick_feeds_into(m, talkers, &[], out);
+}
+
+/// One tick with voice from `talkers` and feed input from `feeds`, each a constant frame.
+pub fn tick_feeds(m: &mut Mixer, talkers: &[(SessionId, f32)], feeds: &[(SessionId, f32)]) -> Out {
+    let mut out = Out::new();
+    tick_feeds_into(m, talkers, feeds, &mut out);
+    out
+}
+
+pub fn tick_feeds_into(
+    m: &mut Mixer,
+    talkers: &[(SessionId, f32)],
+    feeds: &[(SessionId, f32)],
+    out: &mut Out,
+) {
+    let frames = |list: &[(SessionId, f32)]| -> HashMap<SessionId, [f32; FRAME]> {
+        list.iter().map(|&(s, v)| (s, [v; FRAME])).collect()
+    };
+    m.mix(&frames(talkers), &frames(feeds), out);
+}
+
+/// Left channel of an interleaved stereo frame.
+pub fn left(frame: &[f32; 2 * FRAME]) -> Vec<f32> {
+    frame.iter().step_by(2).copied().collect()
+}
+
+/// Right channel of an interleaved stereo frame.
+pub fn right(frame: &[f32; 2 * FRAME]) -> Vec<f32> {
+    frame.iter().skip(1).step_by(2).copied().collect()
 }
 
 pub fn peak(frame: &[f32; 2 * FRAME]) -> f32 {

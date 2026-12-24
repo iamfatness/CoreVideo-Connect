@@ -25,7 +25,7 @@ fn key_without_talk_permission_is_rejected() {
 
     // State unchanged: nothing transmits, nothing is heard, nobody is talking.
     assert!(!m.is_transmitting(1));
-    assert!(m.talking().is_empty());
+    assert!(m.talking().channels.is_empty());
     let out = tick(&mut m, &[(1, 0.25)]);
     assert!(!heard(&out, 2));
 }
@@ -253,10 +253,10 @@ fn talking_reports_keyed_sessions_per_channel() {
     m.key(9, 1, KeyAction::Down).unwrap();
     m.key(4, 1, KeyAction::Down).unwrap();
     m.key(5, 2, KeyAction::Latch).unwrap();
-    assert_eq!(m.talking(), vec![(1, vec![4, 9]), (2, vec![5])]);
+    assert_eq!(m.talking().channels, vec![(1, vec![4, 9]), (2, vec![5])]);
     m.key(4, 1, KeyAction::Up).unwrap();
     m.key(5, 2, KeyAction::Unlatch).unwrap();
-    assert_eq!(m.talking(), vec![(1, vec![9])]);
+    assert_eq!(m.talking().channels, vec![(1, vec![9])]);
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn non_finite_input_does_not_silence_other_talkers() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let mut out = Out::new();
         let inputs = std::collections::HashMap::from([(1, [bad; FRAME]), (2, [0.25; FRAME])]);
-        m.mix(&inputs, &mut out);
+        m.mix(&inputs, &std::collections::HashMap::new(), &mut out);
         assert!(
             out[&3].iter().all(|&s| s == 0.25),
             "input {bad}: listener got {:?}, want 0.25",

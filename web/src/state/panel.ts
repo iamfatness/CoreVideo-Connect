@@ -188,6 +188,13 @@ function server(s: PanelState, msg: ServerMsg, at: number): PanelState {
       return s.pendingCallTo !== null && msg.code === "not_permitted" ? { ...s, pendingCallTo: null } : s;
     case "pong":
       return s;
+    // Protocol v2 feeds, IFB, pro keys and tally: shown by the panel in phase 1 Task 7.
+    case "feed_state":
+    case "call_signal":
+    case "mic_killed":
+    case "reply_target":
+    case "tally":
+      return s;
   }
 }
 

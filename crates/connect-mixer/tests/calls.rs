@@ -159,10 +159,10 @@ fn remove_session_ends_calls_and_keys() {
     let c = m.call_start(1, 2).unwrap();
     m.call_answer(2, c).unwrap();
     m.call_key(1, c, true).unwrap();
-    assert_eq!(m.talking(), vec![(1, vec![1])]);
+    assert_eq!(m.talking().channels, vec![(1, vec![1])]);
 
     m.remove_session(1);
-    assert!(m.talking().is_empty());
+    assert!(m.talking().channels.is_empty());
     assert!(m.calls_of(2).is_empty());
     assert!(!m.is_transmitting(1));
     assert_eq!(m.call_end(2, c), Err(MixError::NoSuchCall));

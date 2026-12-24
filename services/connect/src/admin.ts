@@ -9,7 +9,7 @@ import { createShow, deleteMember, insertLink, loadShow, revokeLink, updateShow,
 import { codeHash, newGuestCode, newLinkId } from "./ids";
 import { fail, HttpError, json, readJson } from "./http";
 import { SHOW_ID } from "./sign";
-import { LINK_ID, parseChannels, parseLinkRequest, parseMember, parseShowMeta, validateShowConfig } from "./validate";
+import { LINK_ID, noV2Show, parseChannels, parseLinkRequest, parseMember, parseShowMeta, validateShowConfig } from "./validate";
 import type { Ctx } from "./index";
 
 const RETRIES = 5;
@@ -45,7 +45,7 @@ export async function putShow(req: Request, rawId: string, c: Ctx): Promise<Resp
   const meta = parseShowMeta(await readJson(req));
   const row = { id, ...meta };
   if (await createShow(c.env.DB, row)) {
-    const problem = validateShowConfig({ show: id, org: meta.org, name: meta.name, version: 1, channels: [], members: [] });
+    const problem = validateShowConfig({ show: id, org: meta.org, name: meta.name, version: 1, channels: [], members: [], ...noV2Show() });
     if (problem) throw new Error(`new show failed validation: ${problem}`);
     return json(200, { version: 1 });
   }

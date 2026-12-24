@@ -162,6 +162,19 @@ function parseAssign(a: unknown): Assign {
   return { channel: o.channel as number, talk: o.talk as boolean, listen: o.listen as boolean, level_db: o.level_db as number, pan: o.pan as number };
 }
 
+/**
+ * Protocol v2 show fields this Worker does not store yet (phase 1 Task 4 does): no feeds, no IFBs,
+ * the default duck. Grants nothing.
+ */
+export function noV2Show(): Pick<ShowConfig, "feeds" | "ifbs" | "ifb_duck_db"> {
+  return { feeds: [], ifbs: [], ifb_duck_db: -12 };
+}
+
+/** Protocol v2 member fields this Worker does not store yet: nothing granted. */
+export function noV2Member(): Pick<MemberConfig, "role" | "feeds" | "ifb_talk" | "controller" | "all_talk" | "tally_pin"> {
+  return { role: null, feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: null };
+}
+
 export function parseMember(id: string, body: unknown): MemberConfig {
   if (!MEMBER_ID.test(id)) bad("member_id");
   if (!isObjectWith(body, ["id", "kind", "person", "name", "assigns"])) bad("body");
@@ -172,7 +185,7 @@ export function parseMember(id: string, body: unknown): MemberConfig {
   if (b.kind === "person" ? typeof person !== "string" || !PERSON_ID.test(person) : person !== null) bad("member_person");
   const name = normalizeName(b.name) ?? bad("member_name");
   if (!Array.isArray(b.assigns) || b.assigns.length > MAX_CHANNELS) bad("assigns");
-  return { id, kind: b.kind as MemberConfig["kind"], person: person as string | null, name, assigns: (b.assigns as unknown[]).map(parseAssign) };
+  return { id, kind: b.kind as MemberConfig["kind"], person: person as string | null, name, assigns: (b.assigns as unknown[]).map(parseAssign), ...noV2Member() };
 }
 
 export type LinkRequest = { member: string; expires_at: number; max_uses: number };

@@ -71,6 +71,12 @@ fn member(id: &str, assigns: Vec<connect_proto::Assign>) -> MemberConfig {
         person: Some(format!("p_{id}")),
         name: id.into(),
         assigns,
+        role: None,
+        feeds: vec![],
+        ifb_talk: vec![],
+        controller: false,
+        all_talk: false,
+        tally_pin: None,
     }
 }
 
@@ -102,6 +108,9 @@ fn show() -> ShowConfig {
             member(C, vec![assign(1, true, false), assign(2, false, true)]),
             member(D, vec![assign(2, true, false), assign(3, false, true)]),
         ],
+        feeds: vec![],
+        ifbs: vec![],
+        ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
     }
 }
 

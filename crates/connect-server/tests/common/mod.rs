@@ -54,6 +54,12 @@ pub fn member(id: &str, name: &str, assigns: Vec<Assign>) -> MemberConfig {
         person: Some(format!("p_{id}")),
         name: name.into(),
         assigns,
+        role: None,
+        feeds: vec![],
+        ifb_talk: vec![],
+        controller: false,
+        all_talk: false,
+        tally_pin: None,
     }
 }
 
@@ -90,6 +96,9 @@ pub fn show_config_for(show: &str, version: u64) -> ShowConfig {
             ),
             member(CAROL, "Carol", vec![assign(3, false, true)]),
         ],
+        feeds: vec![],
+        ifbs: vec![],
+        ifb_duck_db: connect_proto::DEFAULT_DUCK_DB,
     }
 }
 
@@ -419,7 +428,7 @@ pub async fn join(addr: SocketAddr, sub: &str) -> Joined {
 /// Talking entry for `ch`, empty when nobody talks there.
 pub fn talking_on(m: &ServerMsg, ch: ChannelId) -> Option<Vec<SessionId>> {
     match m {
-        ServerMsg::Talking { channels } => Some(
+        ServerMsg::Talking { channels, .. } => Some(
             channels
                 .iter()
                 .find(|(c, _)| *c == ch)

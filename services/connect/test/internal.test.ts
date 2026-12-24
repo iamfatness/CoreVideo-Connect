@@ -25,6 +25,8 @@ describe("internal node API", () => {
     }
   });
 
+  const NOTHING_V2 = { role: null, feeds: [], ifb_talk: [], controller: false, all_talk: false, tally_pin: null };
+
   it("config_is_the_show_config", async () => {
     const deps = testDeps();
     const s = await seedShow(deps);
@@ -41,9 +43,13 @@ describe("internal node API", () => {
         { id: 2, name: "Camera", color: "#00ff00" },
       ],
       members: [
-        { id: s.crew, kind: "person", person: s.person, name: "Director", assigns: [{ channel: 1, talk: true, listen: true, level_db: 0, pan: 0 }] },
-        { id: s.guest, kind: "guest_link", person: null, name: "Guest", assigns: [{ channel: 2, talk: true, listen: true, level_db: -6, pan: 0.5 }] },
+        { id: s.crew, kind: "person", person: s.person, name: "Director", assigns: [{ channel: 1, talk: true, listen: true, level_db: 0, pan: 0 }], ...NOTHING_V2 },
+        { id: s.guest, kind: "guest_link", person: null, name: "Guest", assigns: [{ channel: 2, talk: true, listen: true, level_db: -6, pan: 0.5 }], ...NOTHING_V2 },
       ].sort((a, b) => (a.id < b.id ? -1 : 1)) as ShowConfig["members"],
+      // Protocol v2 grants this Worker does not store yet: none, default duck.
+      feeds: [],
+      ifbs: [],
+      ifb_duck_db: -12,
     };
     expect(cfg).toEqual(expected);
   });

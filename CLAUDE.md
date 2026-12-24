@@ -15,7 +15,15 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 
 ## Layout
 
-- `crates/connect-proto/` wire messages and show config types (serde), TypeScript export (ts-rs)
+- `crates/connect-proto/` wire messages and show config types (serde), TypeScript export (ts-rs).
+  `PROTOCOL_VERSION = 2` (feeds, IFBs, roles view, tally, pro-key messages). The v2 config fields
+  (`feeds`, `ifbs`, `ifb_duck_db`, member `role`/`feeds`/`ifb_talk`/`controller`/`all_talk`/`tally_pin`)
+  default to nothing granted (duck -12 dB) when absent, so a pre-v2 config parses and grants the same.
+  Until phase 1 Task 4 the Worker serves them empty (`noV2Show`/`noV2Member` in `src/validate.ts`); until
+  Task 3 the node refuses the v2 client messages with `NotPermitted` (the session stays), though the
+  mixer already has feeds, IFB and the pro keys.
+  `FeedListen` `level_db`/`pan` are optional on the wire (left out or null = the feed assign's value;
+  the mixer's `feed_listen` takes NaN for that)
 - `crates/chirp/` chirp probe signal and matched-filter detector (port of ZComms `src/audio/signal.*`,
   `correlator.*`) for isolation and latency tests; CLI `chirp gen --seconds N out.wav`,
   `chirp detect [--channel N] in.wav` (one onset in seconds per line). Its tests build libopus from
@@ -23,11 +31,34 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   tones, click trains, clipped square waves and speech-like noise bursts are never detected (raw and
   through Opus), which the isolation gates rely on
 - `crates/connect-mixer/` pure per-listener mix-minus mixer (no I/O): sessions, talk keys, listens,
-  private calls, -1 dBFS limiter. Channel access comes only from the show config. `tests/isolation.rs`
-  is the zero-tolerance gate (10,000 random shows: nobody hears a channel or call they are not
-  assigned to); `tests/alloc.rs` proves `mix` allocates nothing once warm; `benches/mix.rs` times one
-  tick at 100 sessions, 32 channels, 10 talkers (budget under 1 ms; CI prints it). The workspace builds
-  this crate at `opt-level = 3` in dev so the proptest stays quick
+  private calls, program feeds (`src/feeds.rs`: listen-only, published by the feed's publisher member,
+  one feed track per session, so publishing another feed releases the one it held; `Busy` only while
+  another session holds the feed; per-listener level and pan; never heard by the publisher's own
+  person; summed after voice), IFB (`src/ifb.rs`: a keyed IFB is a 0 dB centre route into its talent
+  member's ear under the loudest-route rule, and ducks every feed that talent hears by `ifb_duck_db`,
+  ramped linearly across one 10 ms tick both ways; like the voice route, the talent's own self keying
+  never ducks it), pro keys (`src/keys.rs`, spec 7: `all_talk` talks on every channel the member may
+  talk on while down or latched, only with the member's `all_talk`, dropped when config revokes it;
+  `mic_kill` by a `controller` member's session, never self, clears the target's channel, all-talk, IFB
+  and call keys (calls stay up) and holds it `killed`, so it is never transmitting, never in
+  `talking()` and never removed by the node's keyed-silence liveness rule, until its next Down/Latch
+  on any key or call key down; it keeps listening and publishing its feed; `call_signal` recipients
+  are every other session, not the sender's self, whose member has listen on the channel, listening
+  or not; `reply_target` is updated inside `mix`'s per-listener route loop from talkers this tick:
+  the loudest route on a channel the listener may talk on, or an active call carrying the talker
+  (call wins only when strictly louder; ties: lower channel/call id, then lower session), kept when
+  nobody talks, cleared when the call ends or talk on that channel is revoked), -1 dBFS limiter.
+  `mix(voice, feeds, out)`
+  takes the mic and feed-track frames separately. Every route comes only from the show config.
+  `tests/isolation.rs` is the zero-tolerance gate (10,000 random shows with channels, calls, up to 4
+  feeds and 3 IFBs, all-talk keys, mic kills, call signals and multi-talker ticks: nobody hears a
+  channel, call, IFB or feed they are not assigned to, at the expected gain including the settled
+  duck; a killed session never transmits; call signal recipients and every reply target match an
+  independent model after every tick; it prints per-path coverage counts and fails if a feed, IFB or
+  pro-key path is reached in fewer than 50 cases); `tests/alloc.rs` proves `mix` allocates nothing once warm (feeds
+  published, an IFB keyed and released); `benches/mix.rs` times one tick at 100 sessions, 32 channels,
+  10 talkers, and again with 8 feeds and 2 IFBs keyed (budget under 1 ms; CI prints it). The workspace
+  builds this crate at `opt-level = 3` in dev so the proptest stays quick
 - `crates/connect-auth/` join-token verification for nodes: hand-parsed ES256 compact JWS (`typ: cj+jwt`,
   `aud: connect-node`, life <= 120 s, 60 s skew), Connect JWKS parse/fetch, per-node `jti` replay set.
   Mirrors the platform verifier's checks (`cvp-platform-core/services/platform/src/verify/`)

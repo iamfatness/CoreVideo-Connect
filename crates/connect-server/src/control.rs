@@ -240,9 +240,11 @@ enum Next {
     Close(ServerMsg),
 }
 
-fn command(session: SessionId, m: ClientMsg) -> Result<Cmd, ServerMsg> {
+fn command(session: SessionId, m: ClientMsg) -> Result<Cmd, Box<ServerMsg>> {
     Ok(match m {
-        ClientMsg::Hello { .. } => return Err(error(ErrorCode::NotPermitted, "already joined")),
+        ClientMsg::Hello { .. } => {
+            return Err(Box::new(error(ErrorCode::NotPermitted, "already joined")));
+        }
         ClientMsg::Key { channel, action } => Cmd::Key {
             session,
             channel,
@@ -255,7 +257,10 @@ fn command(session: SessionId, m: ClientMsg) -> Result<Cmd, ServerMsg> {
         } => {
             // Carried review item: never hand the mixer a NaN or out-of-range level.
             if !level_db.is_finite() || !(MIN_LEVEL_DB..=MAX_LEVEL_DB).contains(&level_db) {
-                return Err(error(ErrorCode::NotPermitted, "level_db outside -60..=6"));
+                return Err(Box::new(error(
+                    ErrorCode::NotPermitted,
+                    "level_db outside -60..=6",
+                )));
             }
             Cmd::Listen {
                 session,
@@ -273,6 +278,19 @@ fn command(session: SessionId, m: ClientMsg) -> Result<Cmd, ServerMsg> {
             down,
         },
         ClientMsg::Ping { .. } => unreachable!("answered on the socket"),
+        // Protocol v2 messages the node does not act on yet (phase 1 Task 3 wires feeds, IFB and
+        // the pro keys the mixer already has): refused, the session stays.
+        ClientMsg::FeedListen { .. }
+        | ClientMsg::FeedPublish { .. }
+        | ClientMsg::IfbKey { .. }
+        | ClientMsg::AllTalk { .. }
+        | ClientMsg::CallSignal { .. }
+        | ClientMsg::MicKill { .. } => {
+            return Err(Box::new(error(
+                ErrorCode::NotPermitted,
+                "not supported by this node yet",
+            )));
+        }
     })
 }
 
