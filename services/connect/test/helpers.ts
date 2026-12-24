@@ -5,6 +5,8 @@ import { adminOps } from "../src/showAdmin";
 import { loadSigningKey } from "../src/sign";
 import { StaticPlacer, type Placement, type Placer } from "../src/placer";
 import type { Jwks } from "../src/platform-verify";
+import type { SsoAccess, SsoGrantArgs, SsoGranted, SsoRedeemArgs, SsoResult } from "../src/ssoApi";
+import type { PlatformSso } from "../src/web/platform";
 
 export const ORIGIN = "https://connect.test";
 export const NODE = { authorization: `Bearer ${env.NODE_SECRET}` };
@@ -13,15 +15,53 @@ export const JSON_HDR = { "content-type": "application/json" };
 /** Base test clock (Unix seconds); tests move it with `clock.now = ...`. */
 export const T0 = 1_900_000_000;
 
-export type TestDeps = Deps & { clock: { now: number } };
+export type TestDeps = Deps & { clock: { now: number }; sso: FakePlatform };
+
+/** What a FakePlatform method answers: a result, an Error (thrown: platform unavailable), or a function of the args. */
+export type FakeAnswer<A, T> = SsoResult<T> | Error | ((a: A) => SsoResult<T> | Promise<SsoResult<T>>);
 
 /**
- * Deps with a settable clock, the static placer, a platform JWKS the test controls, no rate limit,
- * and no allocator unless one is given.
+ * Manage's PlatformSso as the test sets it: records every call (method and args, in order) and
+ * answers from `answers`. A method with no answer throws (the platform is unavailable).
  */
-export function testDeps(over: Partial<Deps> & { platform?: Jwks; clock?: { now: number } } = {}): TestDeps {
+export class FakePlatform implements PlatformSso {
+  readonly authorizeUrl = `${env.PLATFORM_ISSUER}/sso/authorize`;
+  calls: ({ method: "redeem"; args: SsoRedeemArgs } | { method: "access" | "revoke"; args: SsoGrantArgs })[] = [];
+  answers: {
+    redeem?: FakeAnswer<SsoRedeemArgs, SsoGranted>;
+    access?: FakeAnswer<SsoGrantArgs, SsoAccess>;
+    revoke?: FakeAnswer<SsoGrantArgs, null>;
+  } = {};
+
+  private async answer<A, T>(a: A, x: FakeAnswer<A, T> | undefined): Promise<SsoResult<T>> {
+    if (x === undefined) throw new Error("FakePlatform: no answer set");
+    if (x instanceof Error) throw x;
+    return typeof x === "function" ? x(a) : x;
+  }
+  redeem(a: SsoRedeemArgs) {
+    this.calls.push({ method: "redeem", args: a });
+    return this.answer(a, this.answers.redeem);
+  }
+  access(a: SsoGrantArgs) {
+    this.calls.push({ method: "access", args: a });
+    return this.answer(a, this.answers.access);
+  }
+  revoke(a: SsoGrantArgs) {
+    this.calls.push({ method: "revoke", args: a });
+    return this.answer(a, this.answers.revoke);
+  }
+}
+
+/**
+ * Deps with a settable clock, the static placer, a platform JWKS the test controls (`platform`), a
+ * FakePlatform for Manage SSO (`sso`), no rate limit, and no allocator unless one is given.
+ */
+export function testDeps(over: Omit<Partial<Deps>, "platform"> & { platform?: Jwks; sso?: FakePlatform; clock?: { now: number } } = {}): TestDeps {
   const clock = over.clock ?? { now: T0 };
+  const sso = over.sso ?? new FakePlatform();
   return {
+    platform: sso,
+    sso,
     placer: over.placer ?? new StaticPlacer(env.STATIC_NODE_URL),
     platformJwks: over.platformJwks ?? (async () => over.platform ?? { keys: [] }),
     now: over.now ?? (() => clock.now),

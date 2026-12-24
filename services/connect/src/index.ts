@@ -8,6 +8,10 @@
 //   POST   /internal/nodes/:id/report                 that node's secret
 //   GET    /internal/shows/:id/config | /version      a node secret, only for shows placed on that node
 //                                                     (NODE_SECRET only while STATIC_NODE_URL is set)
+//   GET    /auth/signin?provider=google|microsoft     302 to Manage /sso/authorize (PKCE); rate limited per IP
+//   GET    /auth/callback?code&state                 303 / with __Host-cc_session, or /signin/failed; rate limited per IP
+//   POST   /auth/signout                             204, session ended, grant revoked (Origin = PUBLIC_ORIGIN); rate limited per IP
+//                                                     (src/web/auth.ts; every /auth/* answer is no-store, no-referrer)
 //   GET    /internal/shows/:id/tally                  same secret; WebSocket relay of the CVP tally
 //                                                     service's stream for the show's slug (src/tally.ts)
 // There is no admin route: Manage administers Connect through the ConnectAdmin entrypoint
@@ -31,6 +35,9 @@ import { PlacerConfigError, StaticPlacer, type Placer } from "./placer";
 import { TallyConfigError, tallyRelay } from "./tally";
 import type { Jwks } from "./platform-verify";
 import { loadSigningKey, SigningKeyError, type SigningKey } from "./sign";
+import { AUTH_HEADERS, callback, signIn, signOut } from "./web/auth";
+import { platformFromEnv, type PlatformSso } from "./web/platform";
+import { sweepWebAuth } from "./web/session";
 
 export type Deps = {
   placer: Placer;
@@ -44,6 +51,8 @@ export type Deps = {
   limit: (key: string) => Promise<boolean>;
   /** Fetch for TALLY_DEV_URL (the dev harness's fake tally; local dev and tests only). */
   tallyDevFetch: (req: Request) => Promise<Response>;
+  /** Manage's SSO (the PLATFORM_SSO binding; each call times out after 5 s). */
+  platform: PlatformSso;
 };
 
 /** Thrown when the rate-limit binding is missing (answered 500, logged). */
@@ -92,7 +101,7 @@ export function defaultDeps(env: Env): Deps {
   const allocator = allocatorFor(env);
   // A static node (local dev, e2e) when STATIC_NODE_URL is set; otherwise the capacity manager.
   const placer = env.STATIC_NODE_URL ? new StaticPlacer(env.STATIC_NODE_URL) : new CapacityPlacer(env.DB, allocator, now);
-  return { placer, platformJwks: () => c.get(), now, allocator, limit: limiterFrom(env), tallyDevFetch: (r) => fetch(r) };
+  return { placer, platformJwks: () => c.get(), now, allocator, limit: limiterFrom(env), tallyDevFetch: (r) => fetch(r), platform: platformFromEnv(env) };
 }
 
 /** 429 when this client address is over its limit for `what` (keyed per endpoint and IP). */
@@ -124,6 +133,14 @@ async function route(req: Request, c: Ctx): Promise<Response> {
     if (m !== "POST") return methodNotAllowed("POST");
     return (await rateLimited(req, c, "join")) ?? signedInJoin(req, c);
   }
+  if (path === "/auth/signin" || path === "/auth/callback") {
+    if (m !== "GET") return methodNotAllowed("GET");
+    return (await rateLimited(req, c, "auth")) ?? (path === "/auth/signin" ? signIn(req, c) : callback(req, c));
+  }
+  if (path === "/auth/signout") {
+    if (m !== "POST") return methodNotAllowed("POST");
+    return (await rateLimited(req, c, "auth")) ?? signOut(req, c);
+  }
   if (path === "/internal/nodes/bootstrap") {
     if (m !== "POST") return methodNotAllowed("POST");
     return (await rateLimited(req, c, "bootstrap")) ?? bootstrapNode(req, c);
@@ -153,8 +170,15 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     console.error(JSON.stringify({ msg: "signing key refused; every route answers 500", error: e instanceof SigningKeyError ? e.message : String(e) }));
     return fail(500, "misconfigured");
   }
+  const res = await routeOrFail(req, { env, deps, key });
+  // Nothing under /auth/ is cached or passes a referrer on (the callback URL carries the code).
+  if (new URL(req.url).pathname.startsWith("/auth/")) for (const [k, v] of Object.entries(AUTH_HEADERS)) res.headers.set(k, v);
+  return res;
+}
+
+async function routeOrFail(req: Request, c: Ctx): Promise<Response> {
   try {
-    return await route(req, { env, deps, key });
+    return await route(req, c);
   } catch (e) {
     if (e instanceof HttpError) return fail(e.status, e.code);
     if (e instanceof PlacerConfigError || e instanceof NodeKeyError || e instanceof LimiterConfigError || e instanceof TallyConfigError) {
@@ -175,11 +199,15 @@ export default {
   },
   // Every minute: each active region's allocator ticks (scheduled starts, show ends, idle
   // drain-then-stop, spares, health, DNS). Not in static mode, where no allocator runs.
-  // Also every minute (static mode too): crew members who left while their show was live are purged
+  // Also every minute (static mode too): expired pending sign-ins and expired or idle web sessions are
+  // deleted, and crew members who left while their show was live are purged
   // once its placement has ended.
   scheduled(_controller, env, ctx) {
     // The time the tick runs, not the time it was scheduled for (a late tick must not act on the past).
     const now = Math.floor(Date.now() / 1000);
+    ctx.waitUntil(
+      sweepWebAuth(env.DB, now).catch((e: unknown) => console.error(JSON.stringify({ msg: "web session sweep failed", error: e instanceof Error ? e.message : String(e) }))),
+    );
     ctx.waitUntil(
       purgeGoneMembers(env.DB, now).catch((e: unknown) => console.error(JSON.stringify({ msg: "gone member purge failed", error: e instanceof Error ? e.message : String(e) }))),
     );

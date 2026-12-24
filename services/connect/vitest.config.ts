@@ -72,6 +72,14 @@ export default defineConfig({
             compatibilityDate: wranglerConfig.compatibility_date,
             bindings: { FIXTURE: readFileSync(`${fixtures}/tally-watch-all.json`, "utf8") },
           },
+          // The PLATFORM_SSO binding (corevideo-platform, entrypoint PlatformSso) resolves to a stub
+          // whose answers the test sets (test/auth.test.ts binding_path_through_stub_worker).
+          {
+            name: "corevideo-platform",
+            modules: true,
+            scriptPath: "./test/stubs/platform.js",
+            compatibilityDate: wranglerConfig.compatibility_date,
+          },
           {
             name: "corevideo-connect-dev-harness",
             modules: [{ type: "ESModule", path: "harness.mjs", contents: harnessBundle }],

@@ -66,7 +66,10 @@ describe("admin surface removed", () => {
   it("tally_dev_url_empty_in_wrangler_jsonc", () => {
     const c = connectConfig();
     expect(c.vars?.TALLY_DEV_URL).toBe("");
-    expect(c.services).toEqual([{ binding: "TALLY", service: "corevideo-tally", entrypoint: "TallyInternal" }]);
+    expect(c.services).toEqual([
+      { binding: "TALLY", service: "corevideo-tally", entrypoint: "TallyInternal" },
+      { binding: "PLATFORM_SSO", service: "corevideo-platform", entrypoint: "PlatformSso" },
+    ]);
   });
 });
 
