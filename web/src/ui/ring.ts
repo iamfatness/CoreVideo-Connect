@@ -4,9 +4,12 @@
 // Browsers keep an AudioContext suspended until the page has had a user gesture. After a reload or
 // an automatic rejoin there may have been none, so the context is unlocked on the first pointerdown
 // or keydown anywhere on the page (`installAudioUnlock`; the Join click counts). `start` reports
-// whether the ring is audible; when it is not, the panel falls back to a visible pulse.
+// whether the ring is audible; when it is not, the panel falls back to a visible pulse. The ring
+// follows the Comms ear (`ear`): in one ear only when the panel's mix is.
 
 const PERIOD_S = 2;
+import { toEar, type Ear } from "../net/ear";
+
 const TONES: ReadonlyArray<readonly [hz: number, at: number]> = [
   [1046.5, 0],
   [1318.5, 0.18],
@@ -15,7 +18,7 @@ const TONE_S = 0.14;
 const LEVEL = 0.18;
 
 /** The parts of an AudioContext the ringer uses (fakes in tests). */
-export type RingContext = Pick<AudioContext, "state" | "currentTime" | "resume" | "createOscillator" | "createGain" | "createMediaStreamDestination" | "close">;
+export type RingContext = Pick<AudioContext, "state" | "currentTime" | "resume" | "createOscillator" | "createGain" | "createMediaStreamDestination" | "createChannelMerger" | "close">;
 /** The parts of an <audio> element the ringer uses. */
 export type RingOutput = {
   srcObject: MediaProvider | null;
@@ -64,6 +67,8 @@ export class Ringer {
   private on = false;
   private played = false;
   private sink = "";
+  /** The Comms ear the tone plays in (read at each burst). */
+  ear: Ear = "both";
 
   constructor(private readonly deps: RingDeps = browserDeps) {}
 
@@ -156,7 +161,7 @@ export class Ringer {
       g.gain.linearRampToValueAtTime(LEVEL, s + 0.01);
       g.gain.setValueAtTime(LEVEL, s + TONE_S - 0.01);
       g.gain.linearRampToValueAtTime(0, s + TONE_S);
-      osc.connect(g).connect(dest);
+      toEar(ctx, osc.connect(g), dest, this.ear);
       osc.start(s);
       osc.stop(s + TONE_S + 0.01);
     }

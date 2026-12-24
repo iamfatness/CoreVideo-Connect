@@ -116,7 +116,7 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 
 | State | What shows | Copy |
 | --- | --- | --- |
-| Join | Card: brand row, title, Name field, Mic select with level meter, Headphones select (where the browser can route output), Join | "CoreVideo Connect", "Join", "Name", "Mic", "Headphones", "Join" |
+| Join | Card: brand row, title, Name field, Mic select with level meter, Headphones select (where the browser can route output), Comms ear (three-way segmented radio group, Both by default, remembered on the device), Join | "CoreVideo Connect", "Join", "Name", "Mic", "Headphones", "Comms ear", "Both", "Left", "Right", "Join" |
 | Join, mic blocked | Mic field shows status and an action | "Mic blocked" / "No mic", "Allow mic" |
 | Joining | Join button busy | "Joining" (or "Busy" while rate limited) |
 | Starting (node booting, Worker 202) | Card: big state, progress toward the usual minute, elapsed clock, "~1:00" | "Starting" |

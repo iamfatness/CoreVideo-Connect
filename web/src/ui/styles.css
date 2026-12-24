@@ -169,6 +169,16 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .field .with-meter .meter { width: 100%; height: 8px; }
 .field .blocked { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 14px; border-radius: 10px; border: 1px dashed var(--line); color: var(--bad); font-weight: 600; }
 .field .blocked .btn { margin-left: auto; height: 34px; color: var(--ink); }
+/* Comms ear: a three-way segmented control on the join card, native radios underneath. */
+fieldset.field { display: block; margin: 0; padding: 0; border: 0; min-width: 0; }
+.field legend { padding: 0; margin-bottom: 6px; font-weight: 600; font-size: 13px; color: var(--ink-2); }
+.seg { display: grid; width: 100%; box-sizing: border-box; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; height: 48px; padding: 3px; border-radius: 10px; border: 1px solid var(--line); background: var(--raise); }
+.seg-opt { position: relative; display: grid; place-items: center; border-radius: 7px; font-weight: 600; color: var(--ink-2); cursor: pointer; transition: background-color 120ms cubic-bezier(.2, .8, .2, 1), color 120ms cubic-bezier(.2, .8, .2, 1); }
+.field .seg-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 7px; opacity: 0; cursor: pointer; }
+.seg-opt:hover { color: var(--ink); background: color-mix(in oklab, var(--ink) 7%, transparent); }
+.seg-opt:has(input:checked) { background: var(--inverse); color: var(--on-inverse); }
+.seg-opt:has(input:focus-visible) { outline: 3px solid var(--inverse); outline-offset: 2px; }
+@media (forced-colors: active) { .seg-opt:has(input:checked) { outline: 2px solid Highlight; } }
 .field-error { margin: 0; color: var(--bad); font-weight: 600; font-size: 13px; }
 .btn.big { height: 56px; font-size: 18px; border-radius: 12px; }
 .card .big-state { font: 700 54px/1 "Barlow Semi Condensed", sans-serif; margin: 0; }

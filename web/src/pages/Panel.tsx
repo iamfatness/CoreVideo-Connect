@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ConnectSession } from "../net/session";
+import { EarRouter, type Ear } from "../net/ear";
 import { meter } from "../net/media";
 import { activeCall, callSignalFlashing, callSignalFrom, canTalk, ifbToMe, keyedSessions, ringingFrom, SIGNAL_EVERY_MS, SIGNAL_FLASH_MS, stripChannel } from "../state/panel";
 import type { PanelStore } from "../state/store";
@@ -28,6 +29,8 @@ type Props = {
   mic: { stream: MediaStream; label: string } | { why: "denied" | "absent" };
   link: LinkView;
   sinkId: string;
+  /** Comms ear (Both, or the whole mix folded to mono in one ear). */
+  ear: Ear;
   onLeave: () => void;
   onRetry: () => void;
   onAllowMic: () => void;
@@ -67,11 +70,15 @@ const KILL_SHOWN_MS = 3_000;
 const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || t.matches("input:not([type=range]):not([type=button]), select, textarea"));
 
-export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish, feedStream, feedStatus }: Props) {
+export function Panel({ store, session, myName, mic, link, sinkId, ear, onLeave, onRetry, onAllowMic, inputs, feedInput, onFeedInput, onPublish, feedStream, feedStatus }: Props) {
   const phone = usePhone();
   const s = useSyncExternalStore(store.subscribe, store.get);
   const appRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const sinkRef = useRef(sinkId);
+  sinkRef.current = sinkId;
+  const earRef = useRef(ear);
+  earRef.current = ear;
   const [rtt, setRtt] = useState<number | null>(null);
   const micStream = "stream" in mic ? mic.stream : null;
 
@@ -192,7 +199,27 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
     const a = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
     // "" is the system default output.
     if (a?.setSinkId) void a.setSinkId(sinkId).catch(() => {});
+    void earRouter.current?.setSink(sinkId);
   }, [sinkId, session]);
+  // Comms ear: Left / Right fold the mix to mono in one ear (Web Audio); Both leaves the element as it is.
+  const earRouter = useRef<EarRouter | null>(null);
+  useEffect(() => {
+    const r = new EarRouter();
+    earRouter.current = r;
+    void r.setSink(sinkRef.current);
+    window.__connectHooks?.ear?.(() => ({ ear: r.choice, gains: r.gains, elementMuted: audioRef.current?.muted ?? false }));
+    return () => {
+      r.close();
+      earRouter.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    earRouter.current?.attach(session?.remoteAudio ?? null, audioRef.current);
+  }, [session]);
+  useEffect(() => {
+    earRouter.current?.setEar(ear);
+    if (ringer.current) ringer.current.ear = ear;
+  }, [ear]);
 
   useEffect(() => {
     if (!micStream || !appRef.current) return;
@@ -218,8 +245,6 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
   useEffect(() => () => ringer.current?.close(), []);
   const caller = ringingFrom(s, now);
   const ringing = caller !== null;
-  const sinkRef = useRef(sinkId);
-  sinkRef.current = sinkId;
   const [ringAudible, setRingAudible] = useState(true);
   useEffect(() => {
     if (!ringing) {
@@ -228,6 +253,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
       return;
     }
     ringer.current ??= new Ringer();
+    ringer.current.ear = earRef.current;
     let alive = true;
     void ringer.current.start(sinkRef.current).then((audible) => alive && setRingAudible(audible));
     return () => {
@@ -283,7 +309,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
     }
     if (fresh) {
       signaller.current ??= new Signaller();
-      void signaller.current.play(sinkRef.current).then((audible) => audible && setTones((n) => n + 1));
+      void signaller.current.play(sinkRef.current, earRef.current).then((audible) => audible && setTones((n) => n + 1));
     }
     const id = setTimeout(tick, SIGNAL_FLASH_MS + 50);
     return () => clearTimeout(id);
