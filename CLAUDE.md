@@ -168,7 +168,8 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   2 s pings, WebRTC peer with two audio transceivers: voice `sendrecv` and the feed uplink `sendonly`,
   whose encoding stays inactive until `setFeedTrack` puts a track on it; the offer is munged by
   `src/net/sdp.ts` per m-section: Opus `maxaveragebitrate` 32000 on voice, 64000 on the feed, and
-  transport-cc left out (with it a second active audio stream made Chrome damage a talker's voice:
+  transport-cc left out (`rtcp-fb:<pt or *> transport-cc` and its extmap, with or without a
+  direction; with it a second active audio stream made Chrome damage a talker's voice:
   9-11 of 15 bursts heard; evidence and likely mechanism in sdp.ts); `NotPermitted`, `Busy` and `RateLimited` errors never end the session); `src/net/media.ts`
   `getFeedInput` captures a feed input with echo cancellation, noise suppression and AGC off;
   `src/state/panel.ts` pure reducer,
@@ -178,7 +179,8 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   assign's). Phase 1 panel (design: `docs/design/web-panel.md` "Phase 1 additions"): Keys row (Reply,
   bound at press to the node's `ReplyTarget` and released on that key whatever the target is by then;
   All talk and IFB keys held only, Shift latches; one IFB key per IFB, named by its talent; on phone
-  widths the Keys row rides in the sticky dock as compact 48 px keys), Feeds row (listen, level, pan,
+  widths and landscape phones the Keys row rides in the sticky dock as compact 48 px keys, names wrapped
+  to two lines, never truncated), Feeds row (listen, level, pan,
   "No source" when not live; the publisher's input, Publish and input meter, "Input blocked" / "No
   input" / "In use"; one publish change at a time; App re-publishes after a reconnect and retries
   once after 1 s on `Busy`), tally edge (`src/ui/TallyEdge.tsx`: red program / green preview 6 px
@@ -193,7 +195,9 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   Keyboard: 1-9 strips 1-9, 0 / - / = strips 10-12, Shift latches, a tap under 260 ms latches; R reply,
   A all-talk (Shift+A latches), Z X C V B N M IFB keys 1-7 (`src/ui/keys.ts`); Esc (and
   the live bar's Off) drops every talk and call key (`release_all`); Backquote talks on the active private
-  call. The dock (top bar + live bar, alert bars, call rows) is sticky; an incoming call rings
+  call. The dock (top bar + live bar, alert bars; on phones, portrait or landscape by height, the
+  compact Keys row) is sticky, and calls lie in a call bar fixed over the foot of the page, so a call
+  moves no strip or key (`comms.spec.ts`); an incoming call rings
   (`src/ui/ring.ts`, WebAudio on the panel's output device, unlocked on the page's first gesture) and
   flags the tab title for up to 30 s (`ringingFrom`); a ring the browser will not play falls back to a
   pulsing call row and flipping title (`data-ring-audible="no"`). The dock is capped at half the screen;

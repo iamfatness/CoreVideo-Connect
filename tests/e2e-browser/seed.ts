@@ -48,6 +48,16 @@ export type Seed = {
 /** The feed D publishes, the IFB A keys into T's ear, and T's tally PIN. */
 export const FEED_ID = 1;
 export const IFB_ID = 1;
+/** Six more IFBs (2-7) to talents with long names who never join: a producer with seven IFB keys,
+ *  so the phone dock's compact keys are shown and checked with real-length names. */
+export const MORE_IFB_TALENTS = [
+  "Alexandra Whitfield-Okafor",
+  "Maximilian Oyelaran",
+  "Priyanka Venkataraman",
+  "Bartholomew Achterberg",
+  "Siobhan Ní Fhlannagáin",
+  "Christopher Delacroix-Ward",
+] as const;
 export const TALLY_PIN = 1685;
 
 const SHOW = "s_e2eshow000000000";
@@ -88,7 +98,12 @@ const g = (name: string, assigns: Assign[], more: Partial<Grant> = {}): Grant =>
 // specs talks), bound to tally PIN 1685. The Producer and Talent templates are emptied first, so
 // every grant is the member's own overrides and the isolation specs' expectations hold.
 const MEMBERS: Record<"a" | "b" | "c" | "d" | "t", Grant> = {
-  a: g("Kim Hale", [a(1, true, true), a(2, true, true), a(3, true, true)], { role: "producer", ifbs: [IFB_ID], controller: true, all_talk: true }),
+  a: g("Kim Hale", [a(1, true, true), a(2, true, true), a(3, true, true)], {
+    role: "producer",
+    ifbs: [IFB_ID, ...MORE_IFB_TALENTS.map((_, i) => i + 2)],
+    controller: true,
+    all_talk: true,
+  }),
   b: g(
     "Sam Ortiz",
     [...[1, 2, 3, 4, 5, 6, 9, 11].map((c) => a(c, true, true)), ...[7, 8, 10, 12].map((c) => a(c, false, true))],
@@ -296,7 +311,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     }
     // The feed (published by D) and the IFB (into T's ear) name members, so they come after them.
     await rpc("putFeeds", [{ id: FEED_ID, name: "Program", color: "#3aa5e8", publisher: ids.d }]);
-    await rpc("putIfbs", [{ id: IFB_ID, name: "Host IFB", talent: ids.t }]);
+    const more: string[] = [];
+    for (const name of MORE_IFB_TALENTS) {
+      const show = await rpc<AdminShow>("addGuest", { name, role: null });
+      more.push(show.members.find((x) => x.kind === "guest_link" && x.name === name)!.member);
+    }
+    await rpc("putIfbs", [{ id: IFB_ID, name: "Host IFB", talent: ids.t }, ...more.map((talent, i) => ({ id: i + 2, name: `Guest ${i + 1} IFB`, talent }))]);
     for (const [k, m] of Object.entries(MEMBERS) as [keyof typeof MEMBERS, Grant][]) {
       const id = ids[k];
       await rpc("putMember", {

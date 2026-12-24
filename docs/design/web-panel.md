@@ -25,7 +25,12 @@ assigned channel is visible at once, with no group paging.
 Desktop (wider than 1100 px). The phase 1 rows (Keys, Feeds), the tally edge and the pro keys are
 under "Phase 1 additions" at the end.
 
-The **dock** (items 1-2, plus the call rows while a call exists) is sticky: it never scrolls out of
+Calls (since Task 7 fix round 2) lie in a **call bar** fixed over the foot of the page (shadow above,
+at most 40% of the screen; the grid's bottom padding keeps the last strips reachable above it), so a
+call starting or ending moves no strip and no key (owner rule; `comms.spec.ts` checks every strip's
+and key's box before, while ringing, in the call and after, desktop and phone).
+
+The **dock** (items 1-2, and on a phone the compact Keys row) is sticky: it never scrolls out of
 view, so an open mic, an alert or a ringing call is always on screen, on a phone too. It is capped at
 half the screen height (it scrolls inside itself past that); on phones and short (landscape) screens
 the call row is one compact line with 48 px keys (Hang up shows its icon only).
@@ -40,7 +45,7 @@ the call row is one compact line with 48 px keys (Hang up shows its icon only).
    status and one action.
 3. **Crew row**: label "Crew", then one pill per other person on the show (green dot, name); a pill
    calls that person. It scrolls with the grid and stays in the page while calls exist (phase 1:
-   controllers' Mic off keys live on it); the call rows go into the dock (see States); the in-call
+   controllers' Mic off keys live on it); the call rows go into the call bar (see States); the in-call
    talk key is a full talk key (96 px, 72 px on a phone), blue (the call colour, R38),
    with the `` ` `` key cap.
 4. **Channel grid**: 6 columns of tiles (2 rows for 12 channels), 12 px gaps.
@@ -121,7 +126,7 @@ unlatches. Talk keys suppress text selection, the context menu and scrolling whi
 | Panel idle | Top bar, crew row, grid | "Talk", "Crew" |
 | Talkers active | Tiles glow, talker names on the strip | names |
 | My key on | Live bar over the top bar; my talk key filled | "Mic on", channel names, "Talking" / "Latched", "Off" |
-| Incoming call | Call row in the dock, tinted blue (the call colour), phone icon rings; a two-tone ring every 2 s on the panel's output device; the tab title reads `Call · <name> · …` (`Call · …` when the name is unknown); both stop on answer, decline, end or after 30 s. If the browser will not play the ring (no gesture on the page yet), the call row pulses blue and the title flips between `Call · <name>` and the full title | caller name, "Answer", "Decline" |
+| Incoming call | Call row in the call bar, tinted blue (the call colour), phone icon rings; a two-tone ring every 2 s on the panel's output device; the tab title reads `Call · <name> · …` (`Call · …` when the name is unknown); both stop on answer, decline, end or after 30 s. If the browser will not play the ring (no gesture on the page yet), the call row pulses blue and the title flips between `Call · <name>` and the full title | caller name, "Answer", "Decline" |
 | Calling | Call row | name, "Calling", "Hang up" |
 | In call | Call row with a clock and a full-size talk key (`` ` ``) | name, `m:ss`, "Talk" / "Talking" / "Latched", "Hang up" |
 | Listen only (no mic or permission denied) | Mic chip in the alert colour; alert bar; talk keys dashed and disabled with a crossed mic | "Listen only", "Mic blocked" / "No mic", "Allow mic" |
@@ -222,8 +227,8 @@ text in place, and the transient alerts (mic killed, IFB in the ear) sit where n
 Order under the dock: crew row, **Keys** row, **Feeds** row, channel grid. On a phone the Keys row
 moves into the dock (below).
 
-- **Crew row**: now always in the page, also while a call or a ring exists (the call rows still go
-  into the dock), so a controller's Mic off keys are always there. A pill **lights** (inverse
+- **Crew row**: now always in the page, also while a call or a ring exists (the call rows go into
+  the call bar over the foot of the page), so a controller's Mic off keys are always there. A pill **lights** (inverse
   colours, like the live bar) while that person transmits (talk, IFB or all-talk), for everyone.
 - **Keys row** (label "Keys"; present when the member may talk on any channel, has all-talk, or may
   key an IFB). Talk-class keys, 196-300 x 72 px, icon left, key cap top right:
@@ -237,11 +242,13 @@ moves into the dock (below).
     the operator looks for), the IFB's name under it; IFB colour. Lit (glow and border) while someone
     else keys the same IFB. **Hold only** (R40): a tap never latches an IFB; Shift+key (or
     Space/Enter on the focused key) latches on purpose.
-- **Phone dock keys** (R37, widths up to 720 px): when the member has Reply, All talk or IFB keys,
-  the Keys row rides in the sticky dock as compact 48 px keys, 4 columns (Reply takes two), at most
-  two rows (it scrolls inside itself past that), the second text line hidden except the Reply
-  target, which replaces the word "Reply" once there is one. The dock stays at most half the screen
-  in portrait and landscape (landscape is wider than 720 px: the desktop rows, nothing in the dock).
+- **Phone dock keys** (R37; widths up to 720 px, and landscape phones by height up to 520 px, as
+  the compact call row): when the member has Reply, All talk or IFB keys, the Keys row rides in the
+  sticky dock as compact 48 px keys, 3 columns on a portrait phone (more in landscape, Reply takes
+  two), at most two rows (it scrolls inside itself past that). Names wrap to two lines, never
+  truncated (checked with seven IFBs to long names); icons, key caps and the second text line are
+  hidden, except the Reply target, which replaces the word "Reply" once there is one. The dock stays
+  at most half the screen in portrait and landscape.
 - **Feeds row** (label "Feeds"; one card per feed the member may hear or publish, 340 px, full width
   on a phone): programme icon in the feed colour, name, status at the right ("Live" with a green
   dot; "No source" in the alert colour with a hollow dot, dashed card border and a grey icon; for the

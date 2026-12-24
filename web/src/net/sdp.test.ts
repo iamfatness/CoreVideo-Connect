@@ -127,6 +127,20 @@ describe("mungeOffer", () => {
     expect(out).toContain("a=rtpmap:111 opus/48000/2");
   });
 
+  it("munge_leaves_out_wildcard_rtcp_fb_transport_cc", () => {
+    const out = mungeOffer(OFFER.replace("a=rtcp-fb:111 transport-cc", "a=rtcp-fb:* transport-cc"));
+    expect(out).not.toContain("transport-cc");
+    expect(out).toContain("a=rtpmap:111 opus/48000/2");
+  });
+
+  it("munge_leaves_out_transport_cc_extmap_with_direction", () => {
+    const offer = OFFER.replace("a=rtcp-mux\r\n", "a=rtcp-mux\r\na=extmap:3/sendrecv http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\na=extmap:5/recvonly urn:ietf:params:rtp-hdrext:sdes:mid\r\n");
+    const out = mungeOffer(offer);
+    expect(out).not.toContain("transport-wide-cc");
+    // Other header extensions, with a direction or not, stay.
+    expect(out).toContain("a=extmap:5/recvonly urn:ietf:params:rtp-hdrext:sdes:mid");
+  });
+
   it("munge_without_opus_is_identity", () => {
     const offer = OFFER.replace("opus/48000/2", "foo/48000/2");
     expect(mungeOffer(offer)).toBe(offer);

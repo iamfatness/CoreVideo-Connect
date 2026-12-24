@@ -124,18 +124,26 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(a.getByTestId("reply")).toContainText("Sam Ortiz");
     await expect(a.locator(".crew li").filter({ hasText: "Sam Ortiz" })).toHaveAttribute("data-keyed", "on");
     await evidence(a, `panel-keys-controller-desktop-${scheme}`);
-    // Phone (R37): the pro keys ride in the sticky dock, compact, the dock at most half the screen.
+    // Phone, portrait and landscape (R37): the pro keys ride in the sticky dock, compact, the dock at
+    // most half the screen; seven IFB keys with long talent names read in full (never clipped).
     for (const [label, vp] of [["phone", phone], ["phone-landscape", { width: 844, height: 390 }]] as const) {
       await a.setViewportSize(vp);
       await a.waitForTimeout(200);
-      if (label === "phone") {
-        await expect(a.locator(".dock").getByTestId("reply")).toBeVisible();
-        await expect(a.locator(".dock").getByTestId("reply")).toContainText("Sam Ortiz");
-        expect((await a.getByTestId("ifb-1").boundingBox())!.height).toBeGreaterThanOrEqual(48);
-      }
+      await expect(a.locator(".dock").getByTestId("reply")).toBeVisible();
+      await expect(a.locator(".dock").getByTestId("reply")).toContainText("Sam Ortiz");
+      await expect(a.locator(".dock").getByTestId("ifb-7")).toBeAttached();
+      expect((await a.getByTestId("ifb-1").boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      const clipped = await a.locator(".dock .pkey.ifb .pk-label").evaluateAll((els) =>
+        els.filter((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent),
+      );
+      expect(clipped, `${label}: clipped IFB names`).toEqual([]);
       expect((await a.locator(".dock").boundingBox())!.height).toBeLessThanOrEqual(vp.height / 2 + 1);
       await evidence(a, `panel-keys-controller-${label}-${scheme}`);
       await noOverflow(a);
+      // The keys past two rows scroll inside the dock: the last IFB keys with the longest names.
+      await a.locator(".dock .pkeys").evaluate((e) => e.scrollTo(0, e.scrollHeight));
+      await evidence(a, `panel-keys-ifb-long-names-${label}-${scheme}`);
+      await a.locator(".dock .pkeys").evaluate((e) => e.scrollTo(0, 0));
       // Scrolled to the foot of the page, the IFB key is still on screen (portrait).
       if (label === "phone") {
         await a.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
@@ -207,6 +215,8 @@ for (const [label, viewport] of [
     const dockAtMostHalf = async () => {
       const box = await b.locator(".dock").boundingBox();
       expect(box!.height).toBeLessThanOrEqual(viewport.height / 2 + 1);
+      // The call lies over the foot of the page, at most 40% of it.
+      expect((await b.locator(".callbar").boundingBox())!.height).toBeLessThanOrEqual(viewport.height * 0.4 + 1);
       expect(await b.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
     };
     await a.getByRole("button", { name: "Call Sam Ortiz" }).click();

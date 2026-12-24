@@ -117,7 +117,7 @@ kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; 
 @media (prefers-reduced-motion: reduce) { .app[data-ring-audible="no"] .call.ringing { background: color-mix(in oklch, var(--call) 36%, var(--surface)); } }
 
 /* Channel tiles */
-.grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 16px 20px 96px; }
+.grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 16px 20px 168px; }
 .tile { --act: 0; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 28px 1fr auto; gap: 8px; min-height: 276px; padding: 12px; border-radius: 14px; border: 1px solid var(--line);
   background: color-mix(in oklab, var(--ch) calc(var(--act) * var(--glow)), var(--surface)); transition: background-color 90ms linear, border-color 150ms; }
 .tile[data-active="on"] { --act: 1; border-color: var(--ch); box-shadow: inset 0 0 0 2px var(--ch); }
@@ -236,6 +236,29 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
 .pkey[data-active="on"]:not([aria-pressed="true"]) { background: color-mix(in oklab, var(--ch) var(--glow), var(--surface)); border-color: var(--ch); box-shadow: inset 0 0 0 2px var(--ch); }
 .pkey.reply[aria-disabled="true"] small { color: var(--ink-3); }
 
+/* R37 phone dock keys (portrait, and landscape phones by height; Panel's usePhone): compact 48 px
+   keys, 3 columns on a portrait phone (more when wider), at most two rows, scrolling inside past
+   that. Names wrap to two lines rather than truncate; the second text line and the key caps are
+   hidden, except the Reply target, which replaces the word "Reply" once there is one. */
+.keysrow.compact { padding: 6px 14px; min-height: 0; }
+.keysrow.compact h2 { display: none; }
+.keysrow.compact .pkeys { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 6px; max-height: 102px; overflow-y: auto; overscroll-behavior: contain; }
+.keysrow.compact .pkey { width: auto; min-width: 0; max-width: none; min-height: 48px; height: 48px; padding: 4px 8px; column-gap: 6px; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; place-items: center; text-align: center; }
+@media (min-width: 721px) { .keysrow.compact .pkeys { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); } }
+.keysrow.compact .pkey .ic { display: none; }
+.keysrow.compact .pkey .pk-label { font-size: 14px; line-height: 1.05; letter-spacing: .01em; white-space: normal; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.keysrow.compact .pkey.alltalk .pk-label { letter-spacing: .04em; }
+.keysrow.compact .pkey small, .keysrow.compact .pkey kbd { display: none; }
+.keysrow.compact .pkey.reply { grid-column: span 2; grid-template-columns: auto minmax(0, 1fr); place-items: center start; text-align: left; }
+.keysrow.compact .pkey.reply .ic { display: block; grid-row: auto; width: 18px; height: 18px; }
+.keysrow.compact .pkey.reply[data-target="yes"] .pk-label { display: none; }
+.keysrow.compact .pkey.reply[data-target="yes"] small { display: block; font-size: 13px; font-weight: 700; color: inherit; white-space: normal; line-height: 1.1; }
+
+/* Calls lie over the foot of the page (fixed): a call starting or ending moves no strip and no key.
+   The grid's bottom padding keeps the last strips reachable above it. */
+.callbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; max-height: 40vh; max-height: 40dvh; overflow-y: auto; background: var(--ground); border-top: 1px solid var(--line); box-shadow: 0 -6px 20px color-mix(in oklab, var(--ink) 18%, transparent); }
+.callbar .row:last-child { border-bottom: 0; }
+
 /* Feeds row. A feed card is quiet while it has a source and loud when it has lost it. */
 .feeds { display: flex; flex-wrap: wrap; gap: 10px; flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0; }
 .feed { --ch: var(--c, var(--ink-3)); --ch: oklch(from var(--c, var(--ink-3)) var(--ch-l) var(--ch-c) h); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 340px; max-width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
@@ -290,15 +313,6 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
   .chip.ifbear .ifbwho { display: none; }
   .killbar { padding: 0 14px; font-size: 18px; }
   .kill span { display: none; }
-  .dock .keysrow { padding: 6px 14px; min-height: 0; }
-  .dock .pkeys { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; max-height: 102px; overflow-y: auto; overscroll-behavior: contain; }
-  .dock .pkey { width: auto; min-width: 0; max-width: none; min-height: 48px; height: 48px; padding: 4px 6px; column-gap: 4px; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto; }
-  .dock .pkey .ic { grid-row: auto; width: 18px; height: 18px; }
-  .dock .pkey .pk-label { font-size: 15px; letter-spacing: .02em; }
-  .dock .pkey small, .dock .pkey kbd { display: none; }
-  .dock .pkey.reply { grid-column: span 2; }
-  .dock .pkey.reply[data-target="yes"] .pk-label { display: none; }
-  .dock .pkey.reply[data-target="yes"] small { display: block; font-size: 13px; font-weight: 700; color: inherit; }
   .feed { width: 100%; }
   .keys, .top .me { display: none; }
   .top .spacer { display: none; }
@@ -318,7 +332,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 
   .call .acts .stop .label { display: none; }
   .call .calltalk { width: auto; min-width: 96px; min-height: 48px; font-size: 18px; }
   .call .calltalk small, .call .calltalk kbd { display: none; }
-  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 88px; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 104px; }
   .tile { min-height: 0; padding: 10px; grid-template-rows: auto 28px auto auto; gap: 6px; }
   .tile .who { font-size: 16px; }
   .tile kbd { display: none; }

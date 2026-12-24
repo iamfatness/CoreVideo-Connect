@@ -54,7 +54,9 @@ export function mungeOffer(sdp: string): string {
 
 const OPUS_RTPMAP = /^a=rtpmap:\d+ opus\/48000(\/\d+)?$/i;
 /** The transport-wide congestion control feedback and header extension lines. */
-const TRANSPORT_CC = /^a=(rtcp-fb:\d+ transport-cc|extmap:\d+ \S*transport-wide-cc\S*)$/;
+/** Any payload type or the wildcard (`rtcp-fb:*`); an extmap with or without a direction
+ *  (`extmap:3/sendrecv`). */
+const TRANSPORT_CC = /^a=(rtcp-fb:(\d+|\*) transport-cc|extmap:\d+(\/\w+)? \S*transport-wide-cc\S*)$/;
 
 function mungeSection(lines: string[], rate: string): string[] {
   const pts = new Set<string>();

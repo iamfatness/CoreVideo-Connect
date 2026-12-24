@@ -43,8 +43,9 @@ type Props = {
   feedStatus: string | null;
 };
 
-/** Phone widths (the container query's 720 px): the pro keys move into the sticky dock. */
-const PHONE = "(max-width: 720px)";
+/** Phones, portrait (the container query's 720 px) or landscape (short, as the compact call row):
+ *  the pro keys move into the sticky dock as compact keys (R37). */
+const PHONE = "(max-width: 720px), (max-height: 520px)";
 function usePhone(): boolean {
   const [phone, setPhone] = useState(() => typeof matchMedia === "function" && matchMedia(PHONE).matches);
   useEffect(() => {
@@ -328,6 +329,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
       allTalk={s.allTalk}
       hasIfbs={s.ifbs.length > 0}
       canKey={canKey}
+      compact={phone}
       dispatch={store.dispatch}
     >
       <IfbKeys ifbs={s.ifbs} keys={s.ifbKeys} busy={ifbBusy} canKey={canKey} dispatch={store.dispatch} />
@@ -467,10 +469,16 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
             </button>
           </div>
         )}
-        {s.calls.length > 0 && <CallRows calls={s.calls} roster={s.roster} me={s.session} canCall={up} micOk={canKey} dispatch={store.dispatch} />}
         {/* On a phone the pro keys ride in the dock (compact, R37), so IFB is never scrolled away. */}
         {phone && proKeys}
       </div>
+      {/* Calls lie over the foot of the page (fixed, never scrolled away): starting or ending a call
+          moves no strip and no key. */}
+      {s.calls.length > 0 && (
+        <div className="callbar">
+          <CallRows calls={s.calls} roster={s.roster} me={s.session} canCall={up} micOk={canKey} dispatch={store.dispatch} />
+        </div>
+      )}
       {/* The crew stays in the page during calls too: a controller's Mic off keys never go away. */}
       <CallRows
         crew

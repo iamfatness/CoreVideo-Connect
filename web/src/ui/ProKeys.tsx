@@ -93,6 +93,8 @@ export type ProKeysProps = {
   children?: ReactNode;
   hasIfbs: boolean;
   canKey: boolean;
+  /** Phone: compact 48 px keys in the sticky dock (R37). */
+  compact?: boolean;
   dispatch: (e: PanelEvent) => void;
 };
 
@@ -100,7 +102,7 @@ export function ProKeys(p: ProKeysProps) {
   if (!p.showReply && !p.allTalkGrant && !p.hasIfbs) return null;
   const target = [p.replyWho, p.replyWhat].filter(Boolean).join(" · ");
   return (
-    <section className="row keysrow" aria-label="Keys">
+    <section className={p.compact ? "row keysrow compact" : "row keysrow"} aria-label="Keys">
       <h2>Keys</h2>
       <div className="pkeys">
         {p.showReply && (
