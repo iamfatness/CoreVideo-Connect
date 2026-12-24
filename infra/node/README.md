@@ -74,7 +74,8 @@ aws ec2 get-console-output --latest --instance-id <i-...> --query Output --outpu
 ```
 
 `GET https://n-<id>.connect.corevideo.io/internal/stats` with `Authorization: Bearer <node secret>`
-answers `{ticks, overruns, sessions, shows, rt, encodes, phase_ns}`: `encodes` counts Opus encodes
+answers `{ticks, overruns, sessions, shows, rt, encodes, max_jitter_extra, phase_ns}`:
+`max_jitter_extra` is the largest server jitter-buffer extra delay seen (frames of 10 ms, 0-3); `encodes` counts Opus encodes
 (one per distinct mix per tick) and `phase_ns` the time spent in each tick phase (`decode`, `mix`,
 `encode`, `send`, `rest`, and `input`: packets and commands handled between ticks), all shows,
 nanoseconds; difference two reads to see where a tick goes. The node secret is

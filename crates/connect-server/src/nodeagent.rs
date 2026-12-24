@@ -94,6 +94,7 @@ async fn stats(State(node): State<Arc<Node>>, headers: HeaderMap) -> Response {
         "shows": shows,
         "rt": crate::media::clock::rt_state().as_str(),
         "encodes": st.encodes.load(Ordering::Relaxed),
+        "max_jitter_extra": st.max_jitter_extra.load(Ordering::Relaxed),
         "phase_ns": crate::media::Phase::ALL
             .iter()
             .map(|p| (p.name().to_owned(), json!(st.phase_ns[*p as usize].load(Ordering::Relaxed))))
