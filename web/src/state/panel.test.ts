@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChannelView } from "../protocol/ChannelView";
 import type { ClientMsg } from "../protocol/ClientMsg";
 import type { ServerMsg } from "../protocol/ServerMsg";
+import type { ShowView } from "../protocol/ShowView";
 import {
   activeCall,
   canTalk,
@@ -25,12 +26,23 @@ const ch = (id: number, talk: boolean, listen: boolean, level_db = 0): ChannelVi
   pan: 0,
 });
 
+const view = (channels: ChannelView[]): ShowView => ({
+  name: "Harbour Lights Live",
+  channels,
+  feeds: [],
+  ifbs: [],
+  role: null,
+  controller: false,
+  all_talk: false,
+  tally: false,
+});
+
 const welcome = (channels: ChannelView[]): Extract<ServerMsg, { type: "welcome" }> => ({
   type: "welcome",
   session: 7,
   member: "mb_aaaaaaaaaaaaaaaa",
   sdp_answer: "v=0\r\n",
-  show: { name: "Harbour Lights Live", channels },
+  show: view(channels),
 });
 
 const SHOW = [ch(1, true, true), ch(2, true, true, -6), ch(3, false, true), ch(12, true, false)];
@@ -128,12 +140,12 @@ describe("panelReducer", () => {
 
   it("reducer_config_message_removes_lost_channel_and_its_key", () => {
     let s = run(live(), { type: "latch", channel: 1 }, { type: "latch", channel: 2 }).s;
-    s = run(s, { type: "server", at: 0, msg: { type: "talking", channels: [[1, [9]], [2, [7, 9]]] } }).s;
+    s = run(s, { type: "server", at: 0, msg: { type: "talking", channels: [[1, [9]], [2, [7, 9]]], ifbs: [] } }).s;
     const r = run(s, {
       type: "server",
       at: 0,
       // Channel 1 gone; channel 2 now listen-only.
-      msg: { type: "config", show: { name: "Harbour Lights Live", channels: [ch(2, false, true, -6), ch(3, false, true)] } },
+      msg: { type: "config", show: view([ch(2, false, true, -6), ch(3, false, true)]) },
     });
     expect(r.s.channels.map((c) => c.channel.id)).toEqual([2, 3]);
     expect(r.s.talk).toEqual({});

@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use connect_proto::{
-    Assign, Channel, ChannelId, ClientMsg, KeyAction, MemberConfig, MemberKind, PROTOCOL_VERSION,
-    ServerMsg, ShowConfig,
+    Assign, Channel, ChannelId, ClientMsg, DEFAULT_DUCK_DB, KeyAction, MemberConfig, MemberKind,
+    PROTOCOL_VERSION, ServerMsg, ShowConfig,
 };
 use futures_util::SinkExt;
 use futures_util::stream::{SplitSink, StreamExt};
@@ -95,8 +95,17 @@ pub fn load_show(i: usize) -> ShowConfig {
                     level_db: 0.0,
                     pan: 0.0,
                 }],
+                role: None,
+                feeds: vec![],
+                ifb_talk: vec![],
+                controller: false,
+                all_talk: false,
+                tally_pin: None,
             })
             .collect(),
+        feeds: vec![],
+        ifbs: vec![],
+        ifb_duck_db: DEFAULT_DUCK_DB,
     }
 }
 

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{CallId, Channel, ChannelId, MemberId, SessionId};
+use crate::{CallId, Channel, ChannelId, FeedId, IfbId, MemberId, SessionId};
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +48,34 @@ pub enum ClientMsg {
     Ping {
         t: f64,
     },
+    /// Listen to a feed on or off at `level_db` (clamped to `-60..=6`) and `pan` (clamped to
+    /// `-1..=1`); NaN means the feed assign's value.
+    FeedListen {
+        feed: FeedId,
+        on: bool,
+        level_db: f32,
+        pan: f32,
+    },
+    /// Start or stop publishing this session's feed track as `feed`.
+    FeedPublish {
+        feed: FeedId,
+        on: bool,
+    },
+    IfbKey {
+        ifb: IfbId,
+        action: KeyAction,
+    },
+    AllTalk {
+        action: KeyAction,
+    },
+    /// Flash the channel's key on every panel listening to it.
+    CallSignal {
+        channel: ChannelId,
+    },
+    /// Remote mic kill (controller members only).
+    MicKill {
+        session: SessionId,
+    },
 }
 
 /// One channel as a member sees it.
@@ -60,11 +88,44 @@ pub struct ChannelView {
     pub pan: f32,
 }
 
+/// One feed as a member sees it: one it may listen to, publish, or both.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+pub struct FeedView {
+    pub id: FeedId,
+    pub name: String,
+    pub color: String,
+    /// May listen (has a feed assign).
+    pub listen: bool,
+    /// The feed assign's level, dB (0 without one).
+    pub level_db: f32,
+    /// The feed assign's pan (0 without one).
+    pub pan: f32,
+    /// May publish (the member is the feed's publisher).
+    pub publish: bool,
+}
+
+/// An IFB the member may key.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+pub struct IfbView {
+    pub id: IfbId,
+    pub name: String,
+    /// The talent member's name.
+    pub talent: String,
+}
+
 /// The show as a member sees it.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 pub struct ShowView {
     pub name: String,
     pub channels: Vec<ChannelView>,
+    pub feeds: Vec<FeedView>,
+    /// IFBs this member may key.
+    pub ifbs: Vec<IfbView>,
+    pub role: Option<String>,
+    pub controller: bool,
+    pub all_talk: bool,
+    /// Bound to a tally PIN.
+    pub tally: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -82,6 +143,25 @@ pub enum CallState {
     Ended { reason: String },
 }
 
+/// Who the reply key answers.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reply {
+    Channel { channel: ChannelId, from: SessionId },
+    Call { call: CallId, from: SessionId },
+}
+
+/// Tally for the source a member is bound to.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TallyState {
+    Program,
+    Preview,
+    Clear,
+    /// No fresh, live tally data: never shown as a colour.
+    NoSignal,
+}
+
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -93,6 +173,9 @@ pub enum ErrorCode {
     /// The node is draining: go back to the Worker to be placed on another node.
     Draining,
     Internal,
+    /// Someone else holds it (a feed another session publishes).
+    Busy,
+    RateLimited,
 }
 
 /// Node to client.
@@ -111,9 +194,10 @@ pub enum ServerMsg {
     Roster {
         sessions: Vec<RosterEntry>,
     },
-    /// Who is talking on each channel. Sent at most 10 Hz, only on change.
+    /// Who is talking on each channel and keying each IFB. Sent at most 10 Hz, only on change.
     Talking {
         channels: Vec<(ChannelId, Vec<SessionId>)>,
+        ifbs: Vec<(IfbId, Vec<SessionId>)>,
     },
     CallIncoming {
         call: CallId,
@@ -130,5 +214,26 @@ pub enum ServerMsg {
     Pong {
         t: f64,
         server_t: f64,
+    },
+    /// Feeds with a publishing session. Sent on change.
+    FeedState {
+        live: Vec<FeedId>,
+    },
+    CallSignal {
+        channel: ChannelId,
+        from: SessionId,
+    },
+    /// To every session, for the roster log.
+    MicKilled {
+        session: SessionId,
+        by: SessionId,
+    },
+    /// Sent on change, at most 10 Hz.
+    ReplyTarget {
+        target: Option<Reply>,
+    },
+    /// `None` = not bound to a tally source. Sent on change.
+    Tally {
+        state: Option<TallyState>,
     },
 }

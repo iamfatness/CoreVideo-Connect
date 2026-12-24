@@ -28,7 +28,7 @@ fn config_change_revokes_talk_while_keyed() {
     assert!(m.apply_config(&next).is_empty());
     assert!(!heard(&tick(&mut m, &[(1, 0.25)]), 2));
     assert!(!m.is_transmitting(1));
-    assert!(m.talking().is_empty());
+    assert!(m.talking().channels.is_empty());
     assert!(!m.view(1).unwrap().channels[0].talk);
 
     // Restoring talk does not restore the old key: the key was dropped, not suspended.
@@ -126,7 +126,7 @@ fn config_change_removes_member_returns_sessions() {
     assert!(m.view(5).is_none());
     assert!(m.view(3).is_none());
     assert!(m.calls_of(4).is_empty());
-    assert!(m.talking().is_empty());
+    assert!(m.talking().channels.is_empty());
     assert_eq!(m.key(5, 1, KeyAction::Down), Err(MixError::UnknownSession));
     assert_eq!(m.add_session(6, &"a".into()), Err(MixError::UnknownMember));
     let out = tick(&mut m, &[(5, 0.25)]);
@@ -173,4 +173,47 @@ fn config_change_moves_default_levels_but_keeps_session_overrides() {
         (ch2 - want).abs() < 1e-6,
         "channel 2 keeps the session's -6 dB: {ch2}"
     );
+}
+
+#[test]
+fn config_change_grants_feed_listen_at_assign_level_and_keeps_session_overrides() {
+    let cfg = |assigned: bool, db: f32| {
+        let mut c = show(
+            &[1],
+            vec![
+                person("p", vec![]),
+                person("l", vec![]),
+                person("k", vec![]),
+            ],
+        );
+        c.feeds = vec![feed(1, "p"), feed(2, "k")];
+        c.members[1].feeds = vec![feed_assign(2, db, 0.0)];
+        if assigned {
+            c.members[1].feeds.push(feed_assign(1, db, 0.5));
+        }
+        c
+    };
+    let mut m = Mixer::new(&cfg(false, 0.0));
+    m.add_session(1, &"p".into()).unwrap();
+    m.add_session(2, &"l".into()).unwrap();
+    m.add_session(3, &"k".into()).unwrap();
+    m.feed_publish(1, 1, true).unwrap();
+    m.feed_publish(3, 2, true).unwrap();
+    m.feed_listen(2, 2, true, -6.0, -1.0).unwrap();
+    assert!(!heard(&tick_feeds(&mut m, &[], &[(1, 0.25)]), 2));
+
+    // Newly granted feed 1 starts listening at the assign's level and pan; feed 2 keeps the
+    // session's own level and pan.
+    m.apply_config(&cfg(true, -20.0));
+    let out = tick_feeds(&mut m, &[], &[(1, 0.25)]);
+    assert!((right(&out[&2])[0] - 0.025).abs() < 1e-6);
+    assert!((left(&out[&2])[0] - 0.0125).abs() < 1e-6);
+    let out = tick_feeds(&mut m, &[], &[(3, 0.25)]);
+    assert!((left(&out[&2])[0] - 0.25 * 10f32.powf(-0.3)).abs() < 1e-6);
+    assert!(right(&out[&2])[0].abs() < 1e-6);
+
+    // A listen the session never set follows the next assign level.
+    m.apply_config(&cfg(true, -6.0));
+    let out = tick_feeds(&mut m, &[], &[(1, 0.25)]);
+    assert!((right(&out[&2])[0] - 0.25 * 10f32.powf(-0.3)).abs() < 1e-6);
 }

@@ -13,7 +13,7 @@ pub use config::*;
 pub use msg::*;
 
 /// Version a client sends in `Hello { v }`. A node refuses any other with `BadVersion`.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Platform show id.
 pub type ShowId = String;
@@ -25,6 +25,10 @@ pub type SessionId = u32;
 pub type ChannelId = u16;
 /// Server-assigned per call.
 pub type CallId = u32;
+/// Program feed id, `1..=64`.
+pub type FeedId = u16;
+/// IFB id, `1..=32`.
+pub type IfbId = u16;
 
 /// Writes the TypeScript bindings for every protocol type into `dir`, one file per type.
 ///

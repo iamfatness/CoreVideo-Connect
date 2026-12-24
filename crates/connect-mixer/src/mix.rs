@@ -5,19 +5,23 @@ use std::collections::HashMap;
 use connect_proto::SessionId;
 
 use crate::calls::MAX_CALLS;
+use crate::feeds::{FEEDS, FeedMask};
+use crate::ifb::IfbMask;
 use crate::state::Mask;
 use crate::{FRAME, Mixer};
 
 /// Largest input sample magnitude mixed; decoded Opus stays within +/-1, so this only bounds garbage.
 const MAX_INPUT: f32 = 4.0;
 
-/// A session whose input counts this tick, with its routes computed once.
+/// A session whose voice counts this tick, with its routes computed once.
 #[derive(Clone, Copy)]
 pub(crate) struct Talker {
     slot: usize,
     person: Option<usize>,
     /// Channels it talks on (keyed and permitted).
     channels: Mask,
+    /// IFBs it keys (keyed and permitted).
+    ifbs: IfbMask,
     /// Session slots its call voice reaches (active call, own call key down).
     partners: [usize; MAX_CALLS],
     n_partners: usize,
@@ -25,10 +29,28 @@ pub(crate) struct Talker {
     frame: usize,
 }
 
+/// A feed with a publishing session that sent input this tick.
+#[derive(Clone, Copy)]
+pub(crate) struct FeedSource {
+    /// The feed's mask bit.
+    bit: FeedMask,
+    /// Index `id - 1`.
+    index: usize,
+    /// The publisher's session slot and person.
+    slot: usize,
+    person: Option<usize>,
+    /// Index into `Scratch::feed_frames`.
+    frame: usize,
+}
+
 /// Buffers reused from tick to tick so the steady state allocates nothing.
 pub(crate) struct Scratch {
     talkers: Vec<Talker>,
     frames: Vec<[f32; FRAME]>,
+    feeds: Vec<FeedSource>,
+    feed_frames: Vec<[f32; FRAME]>,
+    /// One listener's feeds, summed before the duck.
+    feed_mix: [f32; 2 * FRAME],
 }
 
 impl Scratch {
@@ -36,39 +58,74 @@ impl Scratch {
         Scratch {
             talkers: Vec::new(),
             frames: Vec::new(),
+            feeds: Vec::with_capacity(FEEDS),
+            feed_frames: Vec::new(),
+            feed_mix: [0.0; 2 * FRAME],
         }
     }
 }
 
+/// Copies `input` into `frame`: non-finite samples become 0.0, the rest are clamped to +/-4.0.
+fn sanitize(frame: &mut [f32; FRAME], input: &[f32; FRAME]) {
+    for (d, &x) in frame.iter_mut().zip(input.iter()) {
+        *d = if x.is_finite() {
+            x.clamp(-MAX_INPUT, MAX_INPUT)
+        } else {
+            0.0
+        };
+    }
+}
+
+/// Adds `x` into the interleaved stereo `out` at `gain` and `pan`.
+fn add_panned(out: &mut [f32; 2 * FRAME], x: &[f32; FRAME], gain: f32, pan: f32) {
+    let left = gain * (1.0 - pan).min(1.0);
+    let right = gain * (1.0 + pan).min(1.0);
+    for (o, &x) in out.as_chunks_mut::<2>().0.iter_mut().zip(x.iter()) {
+        o[0] += x * left;
+        o[1] += x * right;
+    }
+}
+
 impl Mixer {
-    /// Mixes one tick. `inputs` holds each session's decoded mono frame (missing = silent); input from a
-    /// session that is not keyed on a permitted channel or in an active call with its call key down is
-    /// ignored. `out` ends up with exactly one interleaved stereo frame per live session; entries for
-    /// sessions that have left are removed. Allocates only when a new session first appears in `out` or
-    /// more sessions talk at once than ever before.
+    /// Mixes one tick. `voice` holds each session's decoded mono mic frame and `feeds` each session's
+    /// decoded feed-track frame (missing = silent). Voice from a session that is not keyed on a
+    /// permitted channel or IFB or in an active call with its call key down is ignored, and so is feed
+    /// input from a session that does not publish a feed. `out` ends up with exactly one interleaved
+    /// stereo frame per live session; entries for sessions that have left are removed. Allocates only
+    /// when a new session first appears in `out` or more sessions talk (or publish) at once than ever
+    /// before.
     ///
     /// Input samples that are not finite (NaN, infinity) are taken as 0.0 and the rest are clamped to
     /// +/-4.0, so one broken input cannot poison the sum for other talkers.
     ///
     /// Tie-breaks when a talker reaches a listener by several routes at the same gain: among channel
     /// routes the lowest channel id wins (its pan is used); a channel route beats an equal-gain (0 dB)
-    /// call route, which replaces the channel route only when strictly louder.
+    /// call or IFB route, which replaces the channel route only when strictly louder.
+    ///
+    /// Feeds are summed after voice, before the limiter. Each listener's duck gain moves linearly from
+    /// its previous value to this tick's target (the show's duck while any IFB to its member is keyed,
+    /// else 1.0) across the tick's samples, reaching the target on the last one.
     pub fn mix(
         &mut self,
-        inputs: &HashMap<SessionId, [f32; FRAME]>,
+        voice: &HashMap<SessionId, [f32; FRAME]>,
+        feeds: &HashMap<SessionId, [f32; FRAME]>,
         out: &mut HashMap<SessionId, [f32; 2 * FRAME]>,
     ) {
         let index = &self.index;
         out.retain(|s, _| index.contains_key(s));
 
-        // Talkers and their route sets, once per tick.
+        // Talkers and their route sets, once per tick; and every IFB keyed by anyone.
         let scratch = &mut self.scratch;
         scratch.talkers.clear();
+        let mut keyed_ifbs: IfbMask = 0;
         for (slot, s) in self.sessions.iter().enumerate() {
-            let Some(input) = inputs.get(&s.id) else {
+            let t = &self.show.members[s.member];
+            let ifbs = s.ifb_mask(t);
+            keyed_ifbs |= ifbs;
+            let Some(input) = voice.get(&s.id) else {
                 continue;
             };
-            let channels = s.talk_mask(&self.show.members[s.member]);
+            let channels = s.talk_mask(t);
             let mut partners = [0usize; MAX_CALLS];
             let mut n_partners = 0;
             for c in self.calls.list.iter().filter(|c| c.carries_from(s.id)) {
@@ -79,36 +136,58 @@ impl Mixer {
                     n_partners += 1;
                 }
             }
-            if channels == 0 && n_partners == 0 {
+            if channels == 0 && ifbs == 0 && n_partners == 0 {
                 continue;
             }
             let frame = scratch.talkers.len();
             if frame == scratch.frames.len() {
                 scratch.frames.push([0.0; FRAME]);
             }
-            for (d, &x) in scratch.frames[frame].iter_mut().zip(input.iter()) {
-                *d = if x.is_finite() {
-                    x.clamp(-MAX_INPUT, MAX_INPUT)
-                } else {
-                    0.0
-                };
-            }
+            sanitize(&mut scratch.frames[frame], input);
             scratch.talkers.push(Talker {
                 slot,
                 person: s.person,
                 channels,
+                ifbs,
                 partners,
                 n_partners,
                 frame,
             });
         }
 
+        // Published feeds that sent input this tick. The publisher's member is checked again here:
+        // a stale publisher entry can never open a route.
+        scratch.feeds.clear();
+        for (i, publisher) in self.publishers.by_feed.iter().enumerate() {
+            let Some(p) = *publisher else { continue };
+            let Some(&slot) = index.get(&p) else { continue };
+            let bit = 1u64 << i;
+            let s = &self.sessions[slot];
+            if self.show.members[s.member].publishes & bit == 0 {
+                continue;
+            }
+            let Some(input) = feeds.get(&p) else { continue };
+            let frame = scratch.feeds.len();
+            if frame == scratch.feed_frames.len() {
+                scratch.feed_frames.push([0.0; FRAME]);
+            }
+            sanitize(&mut scratch.feed_frames[frame], input);
+            scratch.feeds.push(FeedSource {
+                bit,
+                index: i,
+                slot,
+                person: s.person,
+                frame,
+            });
+        }
+
         let release = self.release;
+        let duck_gain = self.show.duck_gain;
         for (slot, l) in self.sessions.iter_mut().enumerate() {
             let buf = out.entry(l.id).or_insert([0.0; 2 * FRAME]);
             buf.fill(0.0);
-            let listen = l.listen & self.show.members[l.member].listen;
-            let pans = &self.show.members[l.member].pan;
+            let member = &self.show.members[l.member];
+            let listen = l.listen & member.listen;
             let mut silent = true;
             for t in &scratch.talkers {
                 // Never self: the same session, or another device of the same person.
@@ -125,11 +204,13 @@ impl Mixer {
                     routes &= routes - 1;
                     if !routed || l.gain[i] > gain {
                         gain = l.gain[i];
-                        pan = pans[i];
+                        pan = member.pan[i];
                         routed = true;
                     }
                 }
-                if t.partners[..t.n_partners].contains(&slot) && (!routed || 1.0 > gain) {
+                let call = t.partners[..t.n_partners].contains(&slot);
+                let ifb = t.ifbs & member.talent_of != 0;
+                if (call || ifb) && (!routed || 1.0 > gain) {
                     gain = 1.0;
                     pan = 0.0;
                     routed = true;
@@ -138,16 +219,53 @@ impl Mixer {
                     continue;
                 }
                 silent = false;
-                let left = gain * (1.0 - pan).min(1.0);
-                let right = gain * (1.0 + pan).min(1.0);
-                for (o, &x) in buf
-                    .as_chunks_mut::<2>()
-                    .0
-                    .iter_mut()
-                    .zip(scratch.frames[t.frame].iter())
-                {
-                    o[0] += x * left;
-                    o[1] += x * right;
+                add_panned(buf, &scratch.frames[t.frame], gain, pan);
+            }
+
+            // Feeds, after voice: summed, then ducked on a one-tick ramp.
+            let from = l.duck;
+            let to = if keyed_ifbs & member.talent_of != 0 {
+                duck_gain
+            } else {
+                1.0
+            };
+            l.duck = to;
+            let feed_listen = l.feed_listen & member.feeds;
+            let mut fed = false;
+            if feed_listen != 0 {
+                let mix = &mut scratch.feed_mix;
+                for f in &scratch.feeds {
+                    if f.bit & feed_listen == 0
+                        || f.slot == slot
+                        || (l.person.is_some() && l.person == f.person)
+                    {
+                        continue;
+                    }
+                    if !fed {
+                        mix.fill(0.0);
+                        fed = true;
+                    }
+                    let frame = &scratch.feed_frames[f.frame];
+                    add_panned(mix, frame, l.feed_gain[f.index], l.feed_pan[f.index]);
+                }
+                if fed {
+                    silent = false;
+                    let step = (to - from) / FRAME as f32;
+                    for (n, (o, m)) in buf
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(mix.as_chunks::<2>().0.iter())
+                        .enumerate()
+                    {
+                        let g = if n + 1 == FRAME {
+                            to
+                        } else {
+                            from + step * (n + 1) as f32
+                        };
+                        o[0] += m[0] * g;
+                        o[1] += m[1] * g;
+                    }
                 }
             }
             l.limiter.process(buf, silent, release);

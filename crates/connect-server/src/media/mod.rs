@@ -224,6 +224,7 @@ pub fn spawn(show: &ShowId, cfg: &ShowConfig, env: MediaEnv) -> Result<MediaHand
         sessions: Vec::new(),
         index: HashMap::new(),
         inputs: HashMap::new(),
+        feeds: HashMap::new(),
         out: HashMap::new(),
         cmd_rx,
         pkt_rx,
@@ -277,6 +278,9 @@ struct Show {
     index: HashMap<SessionId, usize>,
     /// Every session has an entry from `Add` on, so ticks never allocate for a newcomer.
     inputs: HashMap<SessionId, [f32; FRAME]>,
+    /// Decoded feed-track frames. Nothing fills it until the node carries the feed track (phase 1
+    /// Task 3), so no feed is heard yet.
+    feeds: HashMap<SessionId, [f32; FRAME]>,
     out: HashMap<SessionId, [f32; 2 * FRAME]>,
     cmd_rx: Receiver<Cmd>,
     pkt_rx: Receiver<Packet>,
@@ -827,7 +831,7 @@ impl Show {
         }
 
         // 2. Every personal mix.
-        self.mixer.mix(&self.inputs, &mut self.out);
+        self.mixer.mix(&self.inputs, &self.feeds, &mut self.out);
 
         // 3. Encode, in parallel when it pays.
         let out = &self.out;
@@ -905,7 +909,7 @@ impl Show {
         {
             self.talking_dirty = false;
             self.talking_sent = Some(now);
-            let all = self.mixer.talking();
+            let all = self.mixer.talking().channels;
             let mut sends = Vec::new();
             for s in &mut self.sessions {
                 let mine: Vec<(ChannelId, Vec<SessionId>)> = all
@@ -919,7 +923,13 @@ impl Show {
                 }
             }
             for (id, channels) in sends {
-                self.send(id, ServerMsg::Talking { channels });
+                self.send(
+                    id,
+                    ServerMsg::Talking {
+                        channels,
+                        ifbs: Vec::new(),
+                    },
+                );
             }
         }
     }

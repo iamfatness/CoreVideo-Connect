@@ -7,6 +7,7 @@
 
 import type { MemberConfig } from "../../../web/src/protocol/MemberConfig";
 import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
+import { noV2Member, noV2Show } from "./validate";
 
 export type ShowRow = {
   id: string;
@@ -47,7 +48,8 @@ export async function loadShow(db: D1Database, show: string): Promise<Snapshot |
     name: row.name,
     version: row.version,
     channels: (ch!.results as ChannelRow[]).map((c) => ({ id: c.id, name: c.name, color: c.color })),
-    members: (mem!.results as MemberRow[]).map((m) => ({ id: m.id, kind: m.kind, person: m.person, name: m.name, assigns: assigns.get(m.id) ?? [] })),
+    members: (mem!.results as MemberRow[]).map((m) => ({ id: m.id, kind: m.kind, person: m.person, name: m.name, assigns: assigns.get(m.id) ?? [], ...noV2Member() })),
+    ...noV2Show(),
   };
   return { row, cfg };
 }
