@@ -1,5 +1,5 @@
 // VENDORED, do not edit: verbatim copy of cvp-platform-core services/platform/src/verify/accessToken.ts at
-// commit f09ab9ab367fa75b12cd2dd3c8dab03dfc4dc97e (last change to that directory on main). Update
+// commit 63abe9597c59cb5fdd5fd542f6be2ce300831bda (last change to that directory on main). Update
 // by copying the directory again and changing this header; never rewrite the checks here.
 
 // Access token verification (docs/reference/platform-api.md C1). Imports nothing outside src/verify/.
@@ -30,7 +30,7 @@ export const ACCESS_SKEW_S = 60;
 export const ACCESS_LIFETIME_S = 3600;
 
 export const MACHINE_PRODUCTS = ["pro", "edge", "volt-server"] as const;
-export const PERSON_PRODUCTS = ["pro", "edge", "volt"] as const;
+export const PERSON_PRODUCTS = ["pro", "edge", "volt", "connect"] as const;
 
 /**
  * Verifies an access token: ES256 under a JWKS key, `typ: "at+jwt"`, issuer, `exp > now - 60`,

@@ -1,5 +1,5 @@
 // VENDORED, do not edit: verbatim copy of cvp-platform-core services/platform/src/verify/dpop.ts at
-// commit f09ab9ab367fa75b12cd2dd3c8dab03dfc4dc97e (last change to that directory on main). Update
+// commit 63abe9597c59cb5fdd5fd542f6be2ce300831bda (last change to that directory on main). Update
 // by copying the directory again and changing this header; never rewrite the checks here.
 
 // DPoP proof verification (RFC 9449; docs/reference/platform-api.md C3). No replay check here: the
