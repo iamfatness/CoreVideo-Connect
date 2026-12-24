@@ -74,7 +74,10 @@ aws ec2 get-console-output --latest --instance-id <i-...> --query Output --outpu
 ```
 
 `GET https://n-<id>.connect.corevideo.io/internal/stats` with `Authorization: Bearer <node secret>`
-answers `{ticks, overruns, sessions, shows, rt}`. The node secret is
+answers `{ticks, overruns, sessions, shows, rt, encodes, phase_ns}`: `encodes` counts Opus encodes
+(one per distinct mix per tick) and `phase_ns` the time spent in each tick phase (`decode`, `mix`,
+`encode`, `send`, `rest`, and `input`: packets and commands handled between ticks), all shows,
+nanoseconds; difference two reads to see where a tick goes. The node secret is
 `base64url(HMAC-SHA256(NODE_SECRET_KEY, "corevideo-connect node secret v1:<id>"))`:
 
 ```sh

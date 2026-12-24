@@ -84,6 +84,58 @@ pub struct Stats {
     pub max_jitter_extra: AtomicU64,
     /// Datagrams the shared socket could not take (send buffer full).
     pub send_dropped: AtomicU64,
+    /// Opus encodes run (one per distinct mix per tick).
+    pub encodes: AtomicU64,
+    /// Time spent in each tick phase, all shows, nanoseconds: see [`Phase`].
+    pub phase_ns: [AtomicU64; Phase::COUNT],
+}
+
+/// The parts of a tick [`Stats::phase_ns`] times.
+#[derive(Clone, Copy, Debug)]
+pub enum Phase {
+    /// Jitter buffers and decode.
+    Decode,
+    /// Every personal mix.
+    Mix,
+    /// Opus encodes.
+    Encode,
+    /// RTP write, SRTP and the socket.
+    Send,
+    /// Liveness and `Talking`.
+    Rest,
+    /// Packets and commands handled between ticks (str0m input, STUN, DTLS, RTCP).
+    Input,
+}
+
+impl Phase {
+    pub const COUNT: usize = 6;
+    pub const ALL: [Phase; Phase::COUNT] = [
+        Phase::Decode,
+        Phase::Mix,
+        Phase::Encode,
+        Phase::Send,
+        Phase::Rest,
+        Phase::Input,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Decode => "decode",
+            Phase::Mix => "mix",
+            Phase::Encode => "encode",
+            Phase::Send => "send",
+            Phase::Rest => "rest",
+            Phase::Input => "input",
+        }
+    }
+}
+
+impl Stats {
+    fn add_phase(&self, p: Phase, since: Instant) -> Instant {
+        let now = Instant::now();
+        self.phase_ns[p as usize].fetch_add((now - since).as_nanos() as u64, Ordering::Relaxed);
+        now
+    }
 }
 
 /// What the media thread puts in a client's queue.
@@ -336,12 +388,19 @@ impl Show {
                 let wait = due.min(next_tick - GUARD) - now;
                 let flow = select! {
                     recv(self.cmd_rx) -> c => match c {
-                        Ok(c) => self.command(c),
+                        Ok(c) => {
+                            let t = Instant::now();
+                            let f = self.command(c);
+                            self.env.stats.add_phase(Phase::Input, t);
+                            f
+                        }
                         Err(_) => Flow::Stop,
                     },
                     recv(self.pkt_rx) -> p => {
                         if let Ok(p) = p {
+                            let t = Instant::now();
                             self.packet(p);
+                            self.env.stats.add_phase(Phase::Input, t);
                         }
                         Flow::Go
                     },
@@ -353,6 +412,7 @@ impl Show {
                 }
             }
             sleeper.sleep_until(next_tick);
+            let input = Instant::now();
             // Everything that arrived before the deadline makes this tick.
             for _ in 0..CMD_BATCH {
                 match self.cmd_rx.try_recv() {
@@ -367,7 +427,7 @@ impl Show {
             while let Ok(p) = self.pkt_rx.try_recv() {
                 self.packet(p);
             }
-            let start = Instant::now();
+            let start = self.env.stats.add_phase(Phase::Input, input);
             self.tick(start);
             self.reap();
             let end = Instant::now();
@@ -805,6 +865,7 @@ impl Show {
             panic!("test hook: media thread panic for show {}", self.show);
         }
         let stats = self.env.stats.clone();
+        let mut t = Instant::now();
         // 1. Jitter buffers and decode.
         for s in &mut self.sessions {
             let play = s.jitter.tick();
@@ -830,8 +891,10 @@ impl Show {
             }
         }
 
+        t = stats.add_phase(Phase::Decode, t);
         // 2. Every personal mix.
         self.mixer.mix(&self.inputs, &self.feeds, &mut self.out);
+        t = stats.add_phase(Phase::Mix, t);
 
         // 3. Encode, in parallel when it pays.
         let out = &self.out;
@@ -846,6 +909,11 @@ impl Show {
         } else {
             self.sessions.iter_mut().for_each(encode);
         }
+        stats.encodes.fetch_add(
+            self.sessions.iter().filter(|s| s.packet_len > 0).count() as u64,
+            Ordering::Relaxed,
+        );
+        t = stats.add_phase(Phase::Encode, t);
 
         // 4. Send.
         for i in 0..self.sessions.len() {
@@ -872,6 +940,7 @@ impl Show {
             self.drain(i, now);
         }
 
+        t = stats.add_phase(Phase::Send, t);
         // 5. Liveness.
         for s in &self.sessions {
             let reason = if s.failed || !s.rtc.is_alive() {
@@ -932,6 +1001,7 @@ impl Show {
                 );
             }
         }
+        stats.add_phase(Phase::Rest, t);
     }
 }
 
