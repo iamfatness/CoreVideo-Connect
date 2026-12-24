@@ -273,7 +273,10 @@ Model (stored per show in the Connect Worker):
   product whose show allow-list permits the show (platform spec call 2: the allow-list lives on the
   membership). Phase 1 binds tally by **panelist number (PIN)**, the only source identity the CVP
   tally service publishes (a local CVP input gets one through a panelist link); tally's show name is
-  the platform show's slug (platform spec 9.5).
+  the platform show's slug (platform spec 9.5). Role templates gain **Director** (seven in all), the
+  default controller and all-talk role named above; it is picked by hand, no platform crew role maps
+  to it. Tally colours stay red = program, green = preview (broadcast standard), deliberately unlike
+  the panelist tally page's red / yellow / green-off-air scheme.
 
 ## 8. Clients
 

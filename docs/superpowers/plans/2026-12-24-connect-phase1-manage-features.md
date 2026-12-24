@@ -74,7 +74,7 @@ phase 1:
 | 2 | Manage → Connect over a service binding to `ConnectAdmin`; caller context re-checked; `/api/admin/*` and `ADMIN_KEY` deleted; local seeding through a dev-only harness Worker that binds the same entrypoint (never deployed, no production surface) | controller |
 | 3 | Connect config keyed by platform show id; org/name/slug/archived from the platform show; the phase 0 test show is dropped | controller |
 | 4 | `connect` added to platform person products | controller |
-| 5 | Six role templates per show (Producer, TD, Camera, Talent, A1, Stage), names fixed, contents editable; crew role picks the default: `producer`→Producer, `td`→TD, `a1`→A1, `a2`→A1, `gfx`→Camera, none→no role; guests default to Talent; per-member overrides | controller (gfx mapping: planner call) |
+| 5 | Seven role templates per show (Producer, Director, TD, Camera, Talent, A1, Stage), names fixed, contents editable; crew role picks the default: `producer`→Producer, `td`→TD, `a1`→A1, `a2`→A1, `gfx`→Camera, none→no role; Director is pick-only (no crew role maps to it); guests default to Talent; per-member overrides | controller (Director: controller ruling after review; gfx mapping: planner call) |
 | 6 | Feeds: a web member allowed to publish a feed publishes a chosen audio input on a second uplink track; listen-only routing | controller |
 | 7 | IFB key talks into the talent's ear and ducks that talent's feeds by `ifb_duck_db` (default -12) | controller |
 | 8 | Tally: members bound to a source; CVP via the tally service, cloud side; the web panel shows a colour edge | controller |
@@ -82,6 +82,9 @@ phase 1:
 | 10 | Signed-in joins out of scope (platform phase 3, with the owner) | controller |
 | 11 | UI rules above; owner reviews screenshots before production deploy | controller |
 | 12 | Last task is deploy + live proof behind an owner yes | controller |
+| 13 | Tally colours in Connect: red = program, green = preview (broadcast standard). The tally page's own scheme (red / yellow preview / green off air, cvp-platform-core `services/tally/worker.mjs:28-30`) is **not** copied | controller |
+| 14 | `connect` joins `ALL_PRODUCTS`, so new org creators and invite defaults get it: intended | controller |
+| 15 | Platform, tally and Connect Workers are all in Cloudflare account `2ada3c6114b6e32dc14f32affd7afafc` (verified); tally's route stays `tally.iamfatness.us` (the binding needs no host) | controller (verified) |
 
 Calls made while planning (overrule freely):
 
@@ -113,9 +116,12 @@ Calls made while planning (overrule freely):
 
 ## Dependencies and owner questions
 
-- **Same Cloudflare account.** Service bindings only work within one account. Task 10 Step 1 checks that
-  `corevideo-platform`, `corevideo-connect` and `corevideo-tally` are on the same account and stops for
-  the owner if not.
+- **Same Cloudflare account: verified.** `corevideo-platform`, `corevideo-tally` and `corevideo-connect`
+  are all in account `2ada3c6114b6e32dc14f32affd7afafc`, so both service bindings work. Tally is served
+  at `tally.iamfatness.us`; Connect never uses its host (binding only).
+- **Tally publish trust (accepted risk until platform 9.5).** Publishing uses the shared `PUBLISH_KEYS`;
+  any key holder can publish any show slug, so they could set tally for a Connect show. Accepted because
+  only the owner holds keys today; platform spec 9.5 (machine tokens scoped to the show's org) closes it.
 - **CVP must publish tally under the platform show's slug.** Until platform phase 3, the CVP operator
   sets Settings > Tally show name to the slug by hand.
 - Platform person tokens (phase 3) unblock signed-in joins; Connect's `/api/join` and `ConnectAdmin`
@@ -213,7 +219,14 @@ pub enum ServerMsg { /* phase 0, with */
 
 **ConnectAdmin RPC** (`services/connect/src/adminApi.ts`, copied verbatim into
 `cvp-platform-core/services/platform/src/connect/adminApi.ts` with a header naming the source commit;
-re-copy, never edit):
+re-copy, never edit). The file is **self-contained: it imports nothing**. It declares inline TS mirrors of
+`Channel`, `Assign`, `Feed`, `Ifb`, `FeedAssign` and `MemberConfig` (same field names and types as the
+proto v2 bindings; a Connect test asserts they stay assignable both ways) and `ServersView`, typed from
+`services/connect/src/alloc/servers.ts` `listNodes`: `{ settings: {max_nodes, capacity, spare_per_region};
+nodes_counted: number; nodes: NodeView[]; alerts: {region, kind, at, detail}[] }`, with `NodeView` carrying
+every field `listNodes` returns (id, region, name, instance_id, state, state_since, keep_on, flag,
+public_ip, shows, unplaced_sessions, slots {used, place_limit, cap}, health {last_report_age_s,
+overruns_per_min, cpu}, hours_month, cost_month_usd).
 
 ```ts
 export type CrewRole = "td" | "a1" | "a2" | "gfx" | "producer";
@@ -221,7 +234,7 @@ export type Caller = { person_id: string; org_id: string; org_role: "owner" | "a
                        platform_roles: string[]; acting: boolean };
 export type PlatformShow = { id: string; org_id: string; name: string; slug: string; archived: boolean };
 export type CrewMember = { person_id: string; name: string; crew_role: CrewRole | null };
-export type RoleId = "producer" | "td" | "camera" | "talent" | "a1" | "stage";
+export type RoleId = "producer" | "director" | "td" | "camera" | "talent" | "a1" | "stage";
 export type RoleTemplate = { id: RoleId; assigns: Assign[]; feeds: "all" | FeedAssign[];
                              ifbs: "all" | number[]; controller: boolean; all_talk: boolean };
 export type MemberSettings = { member: string; role: RoleId | null; overrides: { assigns: Assign[];
@@ -352,7 +365,10 @@ Rules the tests pin (spec 6-7):
   voice talker alone assert `heard == reference_hears(..)` where `reference_hears` now includes the IFB
   rule; then for each publishing session alone (feed input `[0.25; FRAME]`, no voice) assert
   `heard == reference_hears_feed(..)`. Both references are written plainly from the rules above. 10,000
-  cases.
+  cases. `reference_hears_feed` returns the expected gain (assign level, times the settled duck gain
+  when an IFB to that listener is keyed), and the mixer runs **two** ticks before the comparison so the
+  one-tick duck ramp has settled; heard pairs compare the output peak to `0.25 * gain` (±1e-4), others
+  must stay below 1e-6.
 - [ ] **Step 3: Failing behaviour tests:** `feeds.rs`: `feed_only_assigned_listeners_hear`;
   `publisher_never_hears_own_feed_even_when_assigned`; `second_publisher_gets_busy`;
   `non_publisher_member_not_permitted`; `feed_level_and_pan_per_listener` (L1 -6 dB full left, L2 0 dB
@@ -411,7 +427,7 @@ Rules (spec 7):
 - [ ] **Step 1: Failing tests** (`prokeys.rs`): `all_talk_talks_on_every_talk_channel_only`;
   `all_talk_not_permitted_without_flag`; `mic_kill_drops_latched_and_silences`;
   `mic_kill_by_non_controller_not_permitted`; `mic_kill_self_not_permitted`;
-  `killed_session_resumes_on_next_key_down`; `killed_session_still_hears_and_publishes_feed`;
+  `killed_session_resumes_on_next_key_down`; `killed_session_not_in_talking`; `killed_session_still_hears_and_publishes_feed`;
   `mic_kill_ends_call_key_not_call`; `call_signal_recipients_have_listen_permission_even_if_off`;
   `call_signal_without_talk_not_permitted`; `reply_target_is_last_talkable_channel`;
   `reply_target_ignores_listen_only_channel`; `reply_target_call_cleared_when_call_ends`;
@@ -452,7 +468,8 @@ Rules (spec 7):
   `feed_publish_by_non_publisher_not_permitted`; `call_signal_reaches_listen_permitted_only`;
   `call_signal_rate_limited_3s`; `mic_kill_broadcast_and_target_keys_released`;
   `reply_target_sent_on_change`; `feed_state_on_publish_and_stop`;
-  `feed_stall_3s_turns_feed_off_session_stays` (Review Focus 2); `ws_close_releases_ifb_key_and_duck`
+  `feed_stall_3s_turns_feed_off_session_stays` (Review Focus 2);
+  `killed_session_is_not_transmitting_so_liveness_never_removes_it` (killed, no RTP for 5 s, still connected); `ws_close_releases_ifb_key_and_duck`
   (Review Focus 1: talent's `Talking.ifbs` empties within 500 ms).
 - [ ] **Step 2: Failing e2e gates** (`e2e.rs`, same zero-tolerance rules as phase 0):
   `feed_isolation_through_codec` (P publishes chirp; B assigned hears ≥ 90%; C unassigned and P
@@ -494,10 +511,11 @@ Rules (spec 7):
   returns the resolved v2 `ShowConfig`.
 
 D1 (`0004_manage.sql`): deletes all phase 0 show data (`guest_rejoins`, `guest_links`, `assigns`,
-`members`, `channels`, ended `placements`, `shows`; the migration fails if a live placement exists).
+`members`, `channels`, ended `placements`, `shows`). D1 migrations cannot branch, so the migration does
+not check for live placements; Task 10's hard gate guarantees there are none when it runs.
 `shows` adds `slug TEXT NOT NULL`, `archived INTEGER NOT NULL DEFAULT 0`, `ifb_duck_db REAL NOT NULL
 DEFAULT -12 CHECK (ifb_duck_db BETWEEN -40 AND 0)`. `members` adds `role TEXT`, `tally_pin INTEGER`,
-`controller INTEGER` (NULL = role's), `all_talk INTEGER`. New: `roles(show_id, id, controller, all_talk,
+`controller INTEGER` (NULL = role's), `all_talk INTEGER`, `gone_at INTEGER` (crew reconcile, below). New: `roles(show_id, id, controller, all_talk,
 feeds_all, ifbs_all)`, `role_assigns`, `role_feeds`, `role_ifbs`, `feeds(show_id, id, name, color,
 publisher)`, `member_feeds` (overrides), `member_ifbs(show_id, member_id, ifb_id, allow)`,
 `ifbs(show_id, id, name, talent)`. Existing `assigns` become per-member overrides: an override row for
@@ -505,9 +523,21 @@ a channel replaces the role's assign on it; `talk = 0, listen = 0` removes it.
 
 Seeds on `enableShow`: channels 1 Production `#e8606f`, 2 Cameras `#d9a326`, 3 Audio `#5bbd6a`,
 4 Stage `#1fbf9f`. Roles (TL = talk+listen, L = listen; levels 0 dB, pan 0; `feeds: "all"` unless
-noted): Producer ch1 TL, 2 L, 3 L, 4 TL, `ifbs: "all"`, controller, all_talk; TD ch1 TL, 2 TL, 3 L,
+noted; seven roles): Producer ch1 TL, 2 L, 3 L, 4 TL, `ifbs: "all"`, controller, all_talk; Director
+ch1 TL, 2 TL, 3 L, 4 L, `ifbs: "all"`, controller, all_talk (pick-only: no crew role maps to it); TD ch1 TL, 2 TL, 3 L,
 controller; Camera ch2 TL, 1 L, `feeds: []`; Talent no channels; A1 ch1 TL, 3 TL, 2 L; Stage ch1 TL,
 4 TL, 2 L.
+
+**Crew reconcile never cuts audio (never on air).** A person missing from `crew` is marked gone
+(`gone_at = now`): signed-in joins refuse them (403) and Manage hides them, but while the show has a live
+placement they stay in `ShowConfig`, so a connected session is never dropped. They are purged (member,
+overrides, assigns) when the show's placement ends, or at once when no placement is live. A person who
+returns before the purge has `gone_at` cleared and keeps their settings.
+
+**Tests and local dev without the tally Worker.** `services/connect/vitest.config.ts` defines an
+auxiliary worker named `corevideo-tally` exporting a `TallyInternal` stub entrypoint (serves the fixture
+messages), so the `TALLY` binding resolves in vitest. Under `wrangler dev` the `TALLY` binding is
+expected to stay unresolved; local dev and Playwright use `TALLY_DEV_URL` (the dev harness).
 
 - [ ] **Step 1: Failing tests:**
   - `roles.test.ts`: `default_role_maps_crew_roles` (producer→producer, td→td, a1→a1, a2→a1,
@@ -517,9 +547,15 @@ controller; Camera ch2 TL, 1 L, `feeds: []`; Talent no channels; A1 ch1 TL, 3 TL
   - `rpc.test.ts`: `rpc_refuses_member_role_403`; `rpc_refuses_other_org_caller_403`;
     `rpc_refuses_org_change_of_stored_show_403`; `acting_platform_admin_as_admin_allowed`;
     `servers_rpc_requires_platform_admin`; `get_show_disabled_until_enabled`;
-    `enable_seeds_channels_and_six_roles`; `crew_reconcile_adds_with_default_role_and_removes_gone`
-    (Review Focus 5: a person missing from `crew` is deleted with its overrides; a person who returns
-    gets the default role again); `show_meta_follows_platform_name_slug_archived`;
+    `enable_seeds_channels_and_seven_roles`; `crew_reconcile_adds_with_default_role_and_removes_gone`
+    (Review Focus 5: with no live placement a person missing from `crew` is deleted with its overrides;
+    a person who returns later gets the default role again); `crew_removal_never_drops_live_session`
+    (live placement: the gone member stays in the node config and its session keeps hearing, a signed-in
+    join for it gets 403, `getShow` omits it; after the placement ends it is purged);
+    `rpc_entrypoint_has_no_fetch` (`ConnectAdmin` defines no `fetch`: no HTTP surface);
+    `rpc_other_org_error_body_has_no_show_data` (the 403 is exactly `{ok:false,status:403,error:"forbidden"}`);
+    `admin_api_imports_nothing` (the source of `adminApi.ts` has no `import`);
+    `admin_api_mirrors_proto_types` (type-level: each mirror assignable to and from the generated binding); `show_meta_follows_platform_name_slug_archived`;
     `archived_show_refuses_guest_join_404`; `put_member_bumps_version_and_config_poll_sees_it`
     (Review Focus 4); `create_link_url_in_fragment_code_hash_only_stored`; `start_show_places`.
   - `harness.test.ts`: `admin_routes_are_gone` (every phase 0 `/api/admin/*` path → 404);
@@ -527,6 +563,8 @@ controller; Camera ch2 TL, 1 L, `feeds: []`; Talent no channels; A1 ch1 TL, 3 TL
     `tally_dev_url_empty_in_wrangler_jsonc`; `harness_config_never_deployable` (harness
     `wrangler.jsonc`: no `routes`, `workers_dev: false`, name ends `-dev-harness`).
   - `join.test.ts`: `signed_in_join_requires_connect_product` (fixture token without `connect` → 403).
+    Only the negative case here; the positive case and the finished product check land with the Task 8
+    Step 6 re-copy, when the vendored `PERSON_PRODUCTS` knows `connect`.
 - [ ] **Step 2: Run** `npm test -w services/connect` — fails.
 - [ ] **Step 3: Implement.** `rpc.ts` exports `class ConnectAdmin extends WorkerEntrypoint<Env>` from
   `src/index.ts`; each method validates its arguments with the `validate.ts` parsers (RPC arguments are
@@ -543,9 +581,14 @@ controller; Camera ch2 TL, 1 L, `feeds: []`; Talent no channels; A1 ch1 TL, 3 TL
 
 Branch from fresh `origin/main` in cvp-platform-core; follow its `CLAUDE.md` and `AGENTS.md`.
 
+- [ ] **Step 0 (before any cvp-platform-core PR; its AGENTS.md §1 and §4):** open the GitHub issue
+  "Connect phase 1: Manage Intercom page, Servers page, tally internal stream" (label `backlog`) and add
+  its row to `docs/BACKLOG.md` (in the P1 PR; the owner ranks it). PRs P1, P2 and P3 each cite the issue.
+
 **Files:**
 - Create: `services/tally/lib/internal.mjs`, `services/tally/test-fixtures/tally-watch-all.json`
 - Modify: `services/tally/worker.mjs` (export `TallyInternal`; `TallyShow` gains internal sockets),
+  `docs/BACKLOG.md` (Step 0 row),
   `services/tally/worker.test.mjs`, `services/tally/README.md`, `docs/reference/panelist-tally.md`
 - Test: `services/tally/worker.test.mjs`
 
@@ -603,7 +646,10 @@ Branch from fresh `origin/main` in cvp-platform-core; follow its `CLAUDE.md` and
   → Preview, live+neither → Clear, unknown pin → NoSignal, stale/off/no-core/no-meeting/no-show →
   NoSignal, message 6 s old → NoSignal); `unbound_member_gets_none_once`;
   `tally_sent_only_on_change`; `source_silent_6s_goes_no_signal` (Review Focus 3);
-  `reconnect_after_relay_drop_resumes_states`; `pin_change_in_config_applies_within_poll`.
+  `reconnect_after_relay_drop_resumes_states`; `pin_change_in_config_applies_within_poll`;
+  `node_subscribes_to_tally_only_with_a_bound_pin` (no relay connection until a member has a PIN; closed
+  when the last PIN is removed); `slug_change_moves_tally_subscription` (Worker: the relay for a re-slugged
+  show opens the new slug; node: the config version bump reconnects).
 - [ ] **Step 2: Run** `npm test -w services/connect` and `cargo test -p connect-server --test tally` — fail.
 - [ ] **Step 3: Implement** (`main.rs` builds `HttpTallySource` from `CONNECT_WORKER_URL` and the node secret).
 - [ ] **Step 4: Run** — passes; `cargo clippy` clean.
@@ -619,7 +665,8 @@ Branch from fresh `origin/main` in cvp-platform-core; follow its `CLAUDE.md` and
   `web/src/ui/{Tile.tsx,styles.css,keys.ts}`, `web/src/testhooks.ts` (feed generator: chirp or tone),
   `tests/e2e-browser/seed.ts` (feeds, IFB, roles, tally PIN through the harness),
   `docs/design/web-panel.md`, `docs/design/mockups/direction-a.html`
-- Test: `web/src/state/panel.test.ts`, `web/src/net/sdp.test.ts`
+- Test: `web/src/state/panel.test.ts` (existing `Talking` cases updated for the new `ifbs` field),
+  `web/src/net/sdp.test.ts`
 
 **Interfaces:**
 - Consumes: proto v2 TS bindings; Task 3 node behaviour; Task 6 `Tally`; harness fake tally.
@@ -634,7 +681,9 @@ Branch from fresh `origin/main` in cvp-platform-core; follow its `CLAUDE.md` and
 - [ ] **Step 1: Design pass.** Load the `impeccable` skill. Add to `direction-a.html` (desktop, phone,
   light, dark): the feeds row (feed tile: name, live dot, listen toggle, level, pan; a publisher's
   Publish control with input select), the IFB row (one key per IFB this member may key, talent name),
-  the tally edge (program red / preview green, 6 px inset frame around the viewport plus a top-bar
+  the tally edge (red = program, green = preview, the broadcast standard; the tally page's own scheme
+  of red / yellow preview / green off air, cvp-platform-core `services/tally/worker.mjs:28-30`, is
+  deliberately not copied; 6 px inset frame around the viewport plus a top-bar
   chip "On air" / "Preview"; "No signal" chip in the alert colour; nothing for clear), call signal
   (strip flash 3 s + a "Call" key on each talk-permitted strip), reply key (shows the bound target),
   all-talk key, and the controller's "Mic off" on crew pills plus the target's alert bar. Hotkeys: Reply
@@ -675,9 +724,11 @@ platform spec 12.1 (security-critical: subagent-driven, attack-briefed review).
 - Create: `services/platform/src/connect/{adminApi.ts,crew.ts,routes.ts,sync.ts}`,
   `services/platform/test/connect.test.ts`, `services/platform/test/fakeConnect.ts` (auxiliary
   Worker exporting a fake `ConnectAdmin` that records calls)
-- Modify: `services/platform/src/orgs/orgs.ts` (`ALL_PRODUCTS` adds `connect`),
+- Modify: `services/platform/src/orgs/orgs.ts` (`ALL_PRODUCTS` adds `connect`; intended: new org
+  creators and invite defaults get it, decision 14), `services/platform/test/isolation.test.ts` (one
+  Attempt per R52-R66),
   `src/verify/accessToken.ts` (`PERSON_PRODUCTS` adds `connect`), `src/auth/bootstrap.ts`
-  (`FOUNDING_PRODUCTS`), `public/org-model.js` (Connect toggle in a person's products),
+  (`FOUNDING_PRODUCTS`), `public/org-model.js` (Connect toggle in a person's products; `PRODUCT_NAME` gains `connect: "Connect"`),
   `src/orgs/memberships.ts` and `src/shows/shows.ts` (call `syncConnect` after the write commits),
   `src/index.ts` (register routes), `wrangler.jsonc` (`CONNECT` service binding), `vitest.config.ts`
   (auxiliary fake), `docs/reference/platform-api.md` (R52-R66, contract C8 "Connect binding")
@@ -724,6 +775,8 @@ platform spec 12.1 (security-critical: subagent-driven, attack-briefed review).
   `membership_change_syncs_connect_best_effort` (Review Focus 5: fake Connect throws → R16 still 200,
   error logged; next R52 passes the reconciled crew); `show_rename_and_archive_sync`;
   `servers_routes_platform_admin_only`; `person_products_accept_connect`; `founding_products_include_connect`.
+  `isolation.test.ts`: one Attempt per new route R52-R66 from a second org's admin and member: org routes
+  answer 404, platform routes 403, and `mustNotLeak` the first org's show name and slug.
 - [ ] **Step 2: Run** `npm test` in `services/platform` — fails.
 - [ ] **Step 3: Implement.** If a SQL CHECK constraint lists membership products, add migration
   `0011_connect_product.sql`; grants, machines and leases keep their product lists (seats are phase 6).
@@ -732,7 +785,9 @@ platform spec 12.1 (security-critical: subagent-driven, attack-briefed review).
   PR P2 with a per-task adversarial review on the most capable model (briefed to reach another org's
   Connect show, escalate a member to admin effect, or leak a guest link), whole-branch review, merge.
 - [ ] **Step 6: Re-copy** `src/verify/` into Connect's `services/connect/src/platform-verify/` (header
-  names the new commit) in a small Connect PR, merged before Task 10.
+  names the new commit) in a small Connect PR, merged before Task 10. The same PR finishes `join.ts`'s
+  product check against the re-copied `PERSON_PRODUCTS` and adds `signed_in_join_with_connect_product_200`
+  to `services/connect/test/join.test.ts`.
 
 ### Task 9: Manage UI: show Intercom page and Servers page (cvp-platform-core)
 
@@ -752,7 +807,7 @@ Intercom page sections (org admin; non-admins get the same 404 page as an unknow
 (enable, region, schedule, guest slots, IFB duck dB, Start show with live state), Channels (number,
 name, colour; add, reorder, remove), Crew (each person: role select, per-channel overrides, feeds,
 IFB permissions, controller / all-talk overrides, tally PIN), Guests (name, role, links: create with
-expiry and max uses, URL shown once with Copy, revoke), Roles (six templates: channel grid T/L, feeds,
+expiry and max uses, URL shown once with Copy, revoke), Roles (seven templates incl. Director: channel grid T/L, feeds,
 IFBs, controller, all-talk), Feeds (name, colour, publisher member), IFB (name, talent member).
 Servers page (platform admin; others 404): per node region, state, shows, slots used / place limit /
 cap, health (report age, overruns, CPU), hours and cost this month, flag; actions Start, Stop (refusal
@@ -762,7 +817,8 @@ alerts.
 - [ ] **Step 1: Design pass.** Load `impeccable`. Mock both pages in Manage's visual system (desktop and
   phone), dense enough for a 12-channel × 20-person override grid; no explanatory copy.
 - [ ] **Step 2: Failing tests:** `pages.test.ts`: `connect_page_404_for_member_and_unknown_show`;
-  `servers_page_404_without_platform_admin`; `pages_escape_names`. Model tests:
+  `servers_page_404_without_platform_admin`; `pages_escape_names`; `intercom_action_hidden_for_members`
+  (the shows list renders no Intercom action for a non-admin member). Model tests:
   `override_grid_derives_effective_from_role_and_overrides` (same answers as Connect's
   `resolveMember` fixtures); `servers_model_formats_slots_and_cost`; `stop_refused_shows_sessions`;
   `link_url_shown_once_then_cleared`.
@@ -778,19 +834,22 @@ alerts.
 
 ### Task 10: Deploy and live proof (native only; owner yes for each deploy and AWS change)
 
-- [ ] **Step 1: Pre-flight.** Confirm `corevideo-platform`, `corevideo-connect` and `corevideo-tally`
-  are on one Cloudflare account (`wrangler deployments list` per Worker under the same `wrangler whoami`);
-  if not, stop and ask the owner. Confirm Connect has no live placement (`servers list` through Manage
-  is not deployed yet: use a read-only `wrangler d1 execute corevideo-connect --remote --command
-  "SELECT count(*) FROM placements WHERE ended_at IS NULL"`). List for the owner what still does not
-  work (signed-in joins, iPhone/Mac/Windows apps, box, ATEM/vMix/OBS tally, seats) and send the Task 7
-  and 9 screenshots. **Wait for the owner's review and yes.**
-- [ ] **Step 2: Deploy in dependency order, each with its own yes:** tally Worker (Task 5); node image
-  (`infra/node/build-ami.sh --yes`, new launch template version, terminate stopped nodes so new ones
-  launch from it; never touch a node with sessions); Connect Worker (`wrangler d1 migrations apply
-  corevideo-connect --remote`, `wrangler deploy`, `wrangler secret delete ADMIN_KEY`); Manage Worker.
-  Check each: tally `/x/api/state?pin=1` unchanged; Connect `/api/admin/nodes` → 404; Manage
-  `/platform/servers` loads for the owner.
+- [ ] **Step 1: Pre-flight (hard gate).** Platform, tally and Connect are in one account
+  (`2ada3c6114b6e32dc14f32affd7afafc`, verified). **Connect must have no live placement:**
+  `wrangler d1 execute corevideo-connect --remote --command "SELECT count(*) FROM placements WHERE ended_at IS NULL"`
+  returns 0, else wait for the show to end (never end it). The protocol v2 rollout happens only inside
+  this window. List for the owner what still does not work (signed-in joins, iPhone/Mac/Windows apps,
+  box, ATEM/vMix/OBS tally, seats) and send the Task 7 and 9 screenshots. **Wait for the owner's review
+  and yes.**
+- [ ] **Step 2: Deploy in this order, each with its own yes, inside the no-live-placement window:**
+  1. Tally Worker (Task 5); check `https://tally.iamfatness.us/x/api/state?pin=1` is unchanged.
+  2. Connect Worker with its web build (`npm run build -w web`; `wrangler d1 migrations apply
+     corevideo-connect --remote`; `wrangler deploy`; `wrangler secret delete ADMIN_KEY`); check
+     `/api/admin/nodes` → 404; re-run the Step 1 query: still 0.
+  3. Node image: `infra/node/build-ami.sh --yes`, a new launch template version, then terminate **all**
+     existing nodes (by the gate none has sessions), so every node from here on boots protocol v2.
+  4. Manage Worker; check `/platform/servers` loads for the owner, and R52 against a real founding-org
+     show returns `enabled: false` before the rehearsal.
 - [ ] **Step 3: Rehearse myself end to end** on a test show in the founding org before the owner: enable
   Connect in Manage, guest links for a Producer and a Talent member, IFB to Talent, Talent's tally PIN,
   a feed published from a third browser, Start show from a cold node, and the fake publish replaced by a
