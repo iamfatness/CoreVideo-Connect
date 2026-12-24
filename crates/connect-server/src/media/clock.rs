@@ -8,7 +8,9 @@
 //!   time-critical priority, encode workers one step below. macOS: the media and `udp-rx` threads
 //!   run the Mach time-constraint policy (what Core Audio's I/O threads use; no privilege needed),
 //!   encode workers the user-interactive QoS class; without it an ordinary macOS thread's sleeps are
-//!   coalesced and a 10 ms sleep wakes 10 to 70 ms late. When the OS refuses, the thread keeps
+//!   coalesced and a 10 ms sleep wakes 10 to 70 ms late. A media tick that runs past its 10 ms
+//!   constraint can get the thread demoted to ordinary scheduling: watch `Stats.overruns`.
+//!   When the OS refuses, the thread keeps
 //!   its default scheduling and one warning is logged; [`rt_state`] reports which applies.
 //! - [`Sleeper`]: sleeps to an absolute deadline and spins only the margin the OS has recently
 //!   been late by (bounded), instead of a fixed 300 µs every tick.
@@ -162,7 +164,8 @@ pub fn set_thread_role(role: Role) {
 }
 
 /// macOS time-constraint policy: a 10 ms period (the tick), at most 3 ms of CPU per period,
-/// finished within the period.
+/// finished within the period. `udp-rx` gets the same policy; it is not periodic (it wakes per
+/// datagram), so its 10 ms period is nominal.
 #[cfg(target_os = "macos")]
 const TC_PERIOD_NS: u64 = 10_000_000;
 #[cfg(target_os = "macos")]

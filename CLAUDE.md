@@ -231,7 +231,9 @@ in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConne
 (Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` (set, not inherited) sized
 one per core (a media thread blocks while its encodes run); Windows time-critical, encode pool one step below; macOS Mach
 time-constraint policy for media and `udp-rx` (no privilege needed; without it a 10 ms sleep wakes 10-70 ms late and the
-e2e gates fail), encode pool user-interactive QoS; the test client's talker matches; refused -> one warning, `rt` in
+e2e gates fail), encode pool user-interactive QoS; the test client's talker matches. Open item, phase 5: measure the encode
+pool's `install()` wake latency on real Apple Silicon, release build (the macos-15-intel CI VM woke workers up to 100-170 ms
+late); move macOS encodes to the media thread only if it shows there. Refused -> one warning, `rt` in
 `/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,
 20-300 µs). Capacity: `connect-load` (`crates/connect-testclient/src/bin/connect-load.rs`, `load.rs`)
 and the local node `cargo run -p connect-server --example load-node` (trusts the test key; examples

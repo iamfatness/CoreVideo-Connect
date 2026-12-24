@@ -809,7 +809,10 @@ fn realtime_thread() {
     let mut tb = mach2::mach_time::mach_timebase_info { numer: 0, denom: 0 };
     // SAFETY: writes the timebase into `tb`, which outlives the call.
     let r = unsafe { mach2::mach_time::mach_timebase_info(&mut tb) };
-    assert!(r == 0 && tb.numer != 0, "mach_timebase_info: {r}");
+    if r != 0 || tb.numer == 0 {
+        eprintln!("talker thread: mach_timebase_info failed ({r}); default scheduling");
+        return;
+    }
     // Nanoseconds to Mach absolute time units: 10 ms period, at most 3 ms of CPU in it.
     let abs = |ns: u64| (ns * u64::from(tb.denom) / u64::from(tb.numer)) as u32;
     let mut policy = thread_time_constraint_policy {
@@ -828,7 +831,12 @@ fn realtime_thread() {
             THREAD_TIME_CONSTRAINT_POLICY_COUNT,
         )
     };
-    assert_eq!(r, 0, "time-constraint policy for the talker thread");
+    if r != 0 {
+        // As on Windows and in the node: keep going at default scheduling, say so.
+        eprintln!(
+            "talker thread: time-constraint policy refused (kern_return {r}); default scheduling"
+        );
+    }
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 fn realtime_thread() {}
