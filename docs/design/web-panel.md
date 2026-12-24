@@ -26,7 +26,8 @@ Desktop (wider than 1100 px). The phase 1 rows (Keys, Feeds), the tally edge and
 under "Phase 1 additions" at the end.
 
 Calls (since Task 7 fix round 2) lie in a **call bar** fixed over the foot of the page (shadow above,
-at most 40% of the screen; the grid's bottom padding keeps the last strips reachable above it), so a
+at most 40% of the screen; its measured height, which grows with a second call, is the grid's
+bottom padding, so the last strip always scrolls clear of it), so a
 call starting or ending moves no strip and no key (owner rule; `comms.spec.ts` checks every strip's
 and key's box before, while ringing, in the call and after, desktop and phone).
 

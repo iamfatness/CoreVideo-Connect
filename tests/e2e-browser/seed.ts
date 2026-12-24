@@ -63,7 +63,7 @@ export const TALLY_PIN = 1685;
 const SHOW = "s_e2eshow000000000";
 const ORG = "o_e2eorg0000000000";
 /** One-use links per member: one per fresh browser context the specs open. */
-const LINKS_PER_MEMBER = 24;
+const LINKS_PER_MEMBER = 32;
 const NODE_SECRET = "e2e-node-secret-not-a-secret-0123456789";
 
 /** Direction A's show: 12 channels. */

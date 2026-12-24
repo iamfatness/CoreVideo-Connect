@@ -114,6 +114,34 @@ for (const [label, viewport] of [
   });
 }
 
+// The call bar grows with a second call (an active call and another ringing); scrolled to the end,
+// the last strip is still wholly above it (desktop, phone portrait and landscape).
+for (const [label, viewport] of [
+  ["desktop", { width: 1440, height: 900 }],
+  ["phone", { width: 390, height: 844 }],
+  ["phone-landscape", { width: 844, height: 390 }],
+] as const) {
+  test(`two calls: the last strip scrolls clear of the call bar (${label})`, async ({ browser }) => {
+    const b = await join(browser, "b", "chirp", { viewport });
+    const a = await join(browser, "a");
+    const c = await join(browser, "c");
+    await a.getByRole("button", { name: "Call Sam Ortiz" }).click();
+    await b.getByRole("button", { name: "Answer" }).click();
+    await expect(b.getByRole("button", { name: "Talk to Kim Hale" })).toBeVisible();
+    await c.getByRole("button", { name: "Call Sam Ortiz" }).click();
+    await expect(b.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(b.locator(".callbar .row")).toHaveCount(2);
+    await b.waitForTimeout(300);
+    await b.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await b.waitForTimeout(200);
+    const tile = (await b.locator(".tile").last().boundingBox())!;
+    const bar = (await b.locator(".callbar").boundingBox())!;
+    expect(bar.height).toBeLessThanOrEqual(viewport.height * 0.4 + 1);
+    expect(tile.y + tile.height).toBeLessThanOrEqual(bar.y);
+    for (const p of [a, b, c]) await p.context().close();
+  });
+}
+
 test("a ring the browser will not play falls back to a pulsing call row and flipping title", async ({ browser }) => {
   // Every media play() is refused in B's page (as before any gesture): the ring cannot be heard.
   const b = await join(browser, "b");

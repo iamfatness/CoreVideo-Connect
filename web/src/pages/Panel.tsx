@@ -161,6 +161,26 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
     };
   }, [store]);
 
+  // The call bar lies over the foot of the page: its measured height (it grows with a second call, up
+  // to 40% of the screen) is the grid's bottom padding (`--callbar`), so the last strip can always be
+  // scrolled clear of it. Padding below the grid moves nothing above it.
+  const callbarRef = useRef<HTMLDivElement>(null);
+  const hasCalls = s.calls.length > 0;
+  useEffect(() => {
+    const app = appRef.current;
+    const bar = callbarRef.current;
+    if (!app) return;
+    if (!bar) {
+      app.style.setProperty("--callbar", "0px");
+      return;
+    }
+    const set = () => app.style.setProperty("--callbar", `${Math.ceil(bar.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, [hasCalls]);
+
   // The personal mix.
   useEffect(() => {
     const a = audioRef.current;
@@ -475,7 +495,7 @@ export function Panel({ store, session, myName, mic, link, sinkId, onLeave, onRe
       {/* Calls lie over the foot of the page (fixed, never scrolled away): starting or ending a call
           moves no strip and no key. */}
       {s.calls.length > 0 && (
-        <div className="callbar">
+        <div className="callbar" ref={callbarRef}>
           <CallRows calls={s.calls} roster={s.roster} me={s.session} canCall={up} micOk={canKey} dispatch={store.dispatch} />
         </div>
       )}
