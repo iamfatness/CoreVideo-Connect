@@ -194,14 +194,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     WORKER_DIR,
     env,
   );
-  const harnessPort = await freePort();
-  const harness = start(
-    "harness",
-    "npx",
-    ["wrangler", "dev", "-c", join(ROOT, "tests", "dev-harness", "wrangler.jsonc"), "--ip", "127.0.0.1", "--port", String(harnessPort), "--show-interactive-dev-session=false", "--log-level", "warn"],
-    ROOT,
-    env,
-  );
+  let harness: ChildProcess | undefined;
+  let harnessPort = 0;
   let node: ChildProcess | undefined;
   const teardown = async () => {
     stop(node);
@@ -240,9 +234,28 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       if (!body.ok) throw new Error(`${method}: ${body.status} ${body.error}`);
       return body.value;
     };
-    // The harness is up once it answers at all, and bound once Connect has registered: retry the
-    // first call until it reaches ConnectAdmin.
-    await waitFor(`http://127.0.0.1:${harnessPort}/`, "dev harness", 120_000, harness, true);
+    // The harness starts once Connect is up, on its own inspector port (two wrangler sessions
+    // booting at once both claimed the default inspector port on CI); a start that still exits
+    // early is retried on fresh ports. It is up once it answers at all,
+    // and bound once Connect has registered: retry the first call until it reaches ConnectAdmin.
+    for (let attempt = 1; ; attempt++) {
+      harnessPort = await freePort();
+      harness = start(
+        "harness",
+        "npx",
+        ["wrangler", "dev", "-c", join(ROOT, "tests", "dev-harness", "wrangler.jsonc"), "--ip", "127.0.0.1", "--port", String(harnessPort), "--inspector-port", String(await freePort()), "--show-interactive-dev-session=false", "--log-level", "warn"],
+        ROOT,
+        env,
+      );
+      try {
+        await waitFor(`http://127.0.0.1:${harnessPort}/`, "dev harness", 120_000, harness, true);
+        break;
+      } catch (e) {
+        stop(harness);
+        if (attempt >= 3) throw e;
+        writeFileSync(join(SCRATCH, `harness-attempt-${attempt}.log`), readFileSync(join(SCRATCH, "harness.log")));
+      }
+    }
     const end = Date.now() + 60_000;
     for (;;) {
       try {
