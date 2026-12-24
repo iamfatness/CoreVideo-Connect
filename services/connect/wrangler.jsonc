@@ -11,12 +11,12 @@
   "preview_urls": false,
 
   // The web client (web/, built with `npm run build -w web`). Paths that are not files get
-  // index.html (the SPA routes itself, e.g. /j#<code>); the API, node and key routes always run the
-  // Worker first, so a missing asset can never answer for them.
+  // index.html (the SPA routes itself, e.g. /j#<code>); the API, sign-in (/auth/*), node and key
+  // routes always run the Worker first, so a missing asset can never answer for them.
   "assets": {
     "directory": "../../web/dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/internal/*", "/.well-known/*"]
+    "run_worker_first": ["/api/*", "/auth/*", "/internal/*", "/.well-known/*"]
   },
 
   // Shows, channels, members, assigns, guest links. The id is a placeholder until the owner creates
@@ -63,7 +63,13 @@
 
   // The CVP tally service's internal, binding-only stream of a show's program/preview PINs
   // (cvp-platform-core services/tally, entrypoint TallyInternal). Same Cloudflare account.
-  "services": [{ "binding": "TALLY", "service": "corevideo-tally", "entrypoint": "TallyInternal" }],
+  // Manage's SSO for web surfaces (cvp-platform-core services/platform, entrypoint PlatformSso,
+  // contract C9): redeem the one-time sign-in code, refresh person tokens, revoke on sign-out. Binding
+  // only: there is no HTTP token endpoint. Same Cloudflare account.
+  "services": [
+    { "binding": "TALLY", "service": "corevideo-tally", "entrypoint": "TallyInternal" },
+    { "binding": "PLATFORM_SSO", "service": "corevideo-platform", "entrypoint": "PlatformSso" }
+  ],
 
   // Values never live in this file: `wrangler secret put <NAME>` in production, .dev.vars locally.
   // CONNECT_SIGNING_JWK: private P-256 JWK with a kid. NODE_SECRET: the static node's bearer secret
@@ -91,10 +97,15 @@
 
   // Per-IP limits on the unauthenticated join endpoints and node bootstrap (key: endpoint + client
   // IP). 1200 a minute leaves room for a full show (100 members) behind one venue NAT retrying a
-  // cold start every 15 s (about 400 a minute) with margin.
-  "ratelimits": [{ "name": "JOIN_LIMIT", "namespace_id": "1001", "simple": { "limit": 1200, "period": 60 } }],
+  // cold start every 15 s (about 400 a minute) with margin. Sign-in (/auth/*, key auth:<ip>) and
+  // /api/me (me:<ip>) have their own AUTH_LIMIT, 300 a minute per IP (owner 2026-12-24: the per-IP flood guard of the SSO path).
+  "ratelimits": [
+    { "name": "JOIN_LIMIT", "namespace_id": "1001", "simple": { "limit": 1200, "period": 60 } },
+    { "name": "AUTH_LIMIT", "namespace_id": "1002", "simple": { "limit": 300, "period": 60 } }
+  ],
 
-  // Join tokens and guest codes never travel in query strings, but strip them from logs anyway.
+  // Join tokens and guest codes never travel in query strings, but strip them from logs anyway. The
+  // one URL-borne secret is the 60 s single-use sign-in code on /auth/callback: redacted here too.
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1,

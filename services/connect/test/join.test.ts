@@ -24,6 +24,9 @@ import {
   type TestDeps,
 } from "./helpers";
 import { verifyJoinToken } from "./joinVerifier";
+import type { SsoOrgToken } from "../src/ssoApi";
+import { SESSION_COOKIE } from "../src/web/session";
+import { addShow, call, orgToken, placeLive, webSession } from "./helpers";
 
 const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
 
@@ -263,3 +266,300 @@ describe("platform JWKS fetch", () => {
     expect((await post(deps, "/api/join", { show: s.show }, bearer(token))).status).toBe(503);
   });
 });
+
+// ---- signed-in join from a Connect web session (plan Task 4) ----
+
+const URL_JWKS = "https://manage.test/.well-known/jwks.json";
+const joinWith = (deps: TestDeps, show: string, cookie: string | null, origin: string | null = env.PUBLIC_ORIGIN) => {
+  const headers: Record<string, string> = {};
+  if (cookie !== null) headers.cookie = cookie;
+  if (origin !== null) headers.origin = origin;
+  return post(deps, "/api/join", { show }, headers);
+};
+
+async function liveSetup(o: { tokenAt?: number } = {}) {
+  const k = await platformKey();
+  const placer = new ScriptedPlacer([{ state: "ready", node: "wss://node.test" }]);
+  const deps = testDeps({ platform: k.jwks, placer });
+  const s = await seedShow(deps);
+  await placeLive(s.show);
+  const tok = await orgToken(k, { person: s.person, org: s.org, now: o.tokenAt ?? T0 });
+  return { k, deps, s, tok, placer };
+}
+
+describe("session join", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("session_join_ok", async () => {
+    const { deps, s, tok } = await liveSetup();
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { node: string; token: string; ice: unknown[] };
+    expect(Object.keys(body).sort()).toEqual(["ice", "node", "token"]);
+    expect(body.node).toBe("wss://node.test");
+    const r = await verifyJoinToken(body.token, (await connectJwks(deps)) as never, CONNECT_ISS, T0);
+    expect(r).toMatchObject({ ok: true, claims: { sub: s.crew, show: s.show, org: s.org } });
+    // Cached tokens with plenty of life: Manage is not asked.
+    expect(deps.sso.calls).toEqual([]);
+  });
+
+  it("session_join_cross_origin_403", async () => {
+    const { deps, s, tok, placer } = await liveSetup();
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    for (const origin of ["https://evil.test", "null", null, "http://connect.corevideo.io"]) {
+      const res = await joinWith(deps, s.show, cookie, origin);
+      expect(res.status, String(origin)).toBe(403);
+    }
+    expect(placer.calls).toEqual([]);
+  });
+
+  it("session_join_no_session_401", async () => {
+    const { deps, s, placer } = await liveSetup();
+    for (const cookie of [null, `${SESSION_COOKIE}=${"A".repeat(43)}`]) {
+      const res = await joinWith(deps, s.show, cookie);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: "signed_out" });
+    }
+    expect(placer.calls).toEqual([]);
+  });
+
+  it("session_join_uses_cached_token_when_platform_down", async () => {
+    // 100 s left: under the 120 s the cache is trusted for, so Manage is asked; it is down; 100 >= 60.
+    const { deps, s, tok } = await liveSetup({ tokenAt: T0 - 3500 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    deps.sso.answers.access = new Error("platform down");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(200);
+    expect(deps.sso.calls.map((c) => c.method)).toEqual(["access"]);
+  });
+
+  it("session_join_503_when_cache_expired_and_platform_down", async () => {
+    const { deps, s, tok, placer } = await liveSetup({ tokenAt: T0 - 3570 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    deps.sso.answers.access = new Error("platform down");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "platform_unavailable" });
+    expect(placer.calls).toEqual([]);
+  });
+
+  it("session_join_refreshes_when_no_token_for_show_org", async () => {
+    const { k, deps, s } = await liveSetup();
+    const elsewhere = await orgToken(k, { person: s.person, org: orgId(), now: T0 });
+    const { cookie } = await webSession(deps, s.person, [elsewhere]);
+    const mine = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    deps.sso.answers.access = { ok: true, value: { person: { id: s.person, name: "Ada" }, orgs: [elsewhere, mine] } };
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(200);
+    expect(deps.sso.calls.map((c) => c.method)).toEqual(["access"]);
+  });
+
+  it("session_join_removed_member_403", async () => {
+    const { deps, s, tok, placer } = await liveSetup();
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    await value(ops(deps).syncCrew(s.admin, s.ps, []));
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(403);
+    expect(placer.calls).toEqual([]);
+  });
+
+  it("session_join_after_grant_revoked_401", async () => {
+    const { k, deps, s, placer } = await liveSetup();
+    // No token for the show's org: Manage is asked, and the grant is gone.
+    const elsewhere = await orgToken(k, { person: s.person, org: orgId(), now: T0 });
+    const { cookie } = await webSession(deps, s.person, [elsewhere]);
+    deps.sso.answers.access = { ok: false, error: "invalid_grant" };
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "signed_out" });
+    expect(placer.calls).toEqual([]);
+    expect((await joinWith(deps, s.show, cookie)).status).toBe(401);
+  });
+
+  it("session_join_forged_show_of_other_org_403", async () => {
+    const { deps, s, tok, placer } = await liveSetup();
+    const other = await seedShow(deps);
+    await placeLive(other.show);
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    accessOkFor(deps, s.person, [tok]);
+    const res = await joinWith(deps, other.show, cookie);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden" });
+    expect(deps.sso.calls.map((c) => c.method)).toEqual(["access"]);
+    expect(placer.calls).toEqual([]);
+    // An unknown show answers the same.
+    expect((await joinWith(deps, showId(), cookie)).status).toBe(403);
+  });
+
+  it("session_join_not_open_409", async () => {
+    const k = await platformKey();
+    const placer = new ScriptedPlacer([{ state: "ready", node: "wss://node.test" }]);
+    const deps = testDeps({ platform: k.jwks, placer });
+    const s = await seedShow(deps);
+    const later = await addShow(deps, s, { starts_at: T0 + 3 * 3600, ends_at: T0 + 5 * 3600 });
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const res = await joinWith(deps, later, cookie);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "not_open" });
+    // Unscheduled, never started: not open either. Not a member: 403 (no oracle), not 409.
+    expect((await joinWith(deps, s.show, cookie)).status).toBe(409);
+    const notMine = await addShow(deps, s, { starts_at: T0 + 3 * 3600, ends_at: T0 + 5 * 3600, crew: [] });
+    expect((await joinWith(deps, notMine, cookie)).status).toBe(403);
+    expect(placer.calls).toEqual([]);
+    // The bearer path is unchanged: a member's own token joins a show that is not open.
+    const bearerRes = await post(deps, "/api/join", { show: later }, bearer(tok.token));
+    expect(bearerRes.status).toBe(200);
+  });
+
+  it("session_join_open_ended_show_window", async () => {
+    const k = await platformKey();
+    const placer = new ScriptedPlacer([{ state: "ready", node: "wss://node.test" }]);
+    const deps = testDeps({ platform: k.jwks, placer });
+    const s = await seedShow(deps);
+    const closed = await addShow(deps, s, { starts_at: T0 - 12 * 3600 });
+    const open = await addShow(deps, s, { starts_at: T0 - 12 * 3600 + 1 });
+    const placed = await addShow(deps, s, { starts_at: T0 - 12 * 3600 });
+    await placeLive(placed);
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const closedRes = await joinWith(deps, closed, cookie);
+    expect(closedRes.status).toBe(409);
+    expect(await closedRes.json()).toEqual({ error: "not_open" });
+    expect(placer.calls).toEqual([]);
+    expect((await joinWith(deps, open, cookie)).status).toBe(200);
+    expect((await joinWith(deps, placed, cookie)).status).toBe(200);
+  });
+
+  it("session_join_uses_and_verifies_a_token_in_the_60_to_119_s_window", async () => {
+    const { deps, s, tok } = await liveSetup({ tokenAt: T0 - 3540 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    deps.sso.answers.access = new Error("platform down");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await joinWith(deps, s.show, cookie)).status).toBe(200);
+    // The same token with its signature broken is refused, not trusted from the cache.
+    const forged = { ...tok, token: tok.token.slice(0, -4) + (tok.token.endsWith("AAAA") ? "BBBB" : "AAAA") };
+    const second = await webSession(deps, s.person, [forged]);
+    expect((await joinWith(deps, s.show, second.cookie)).status).toBe(403);
+  });
+
+  it("session_join_jwks_unavailable_is_platform_unavailable", async () => {
+    const k = await platformKey();
+    const deps = testDeps({
+      platformJwks: async () => {
+        throw new Error("down");
+      },
+    });
+    const s = await seedShow(deps);
+    await placeLive(s.show);
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "platform_unavailable" });
+  });
+
+  it("key_rotation_refuses_tokens_of_a_removed_kid", async () => {
+    const oldKey = await platformKey("plat-old");
+    const newKey = await platformKey("plat-new");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(oldKey.jwks)));
+    let cache = new PlatformJwksCache(URL_JWKS);
+    const deps = testDeps({ platformJwks: () => cache.get(env.DB) });
+    const s = await seedShow(deps);
+    await placeLive(s.show);
+    const oldTok = await orgToken(oldKey, { person: s.person, org: s.org, now: T0 });
+    const newTok = await orgToken(newKey, { person: s.person, org: s.org, now: T0 });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await joinWith(deps, s.show, (await webSession(deps, s.person, [oldTok])).cookie)).status).toBe(200);
+    // Manage rotates: the new set has only the new kid. Once it is fetched, the old kid's token is refused.
+    fetchSpy.mockImplementation(async () => new Response(JSON.stringify(newKey.jwks)));
+    cache = new PlatformJwksCache(URL_JWKS);
+    expect((await joinWith(deps, s.show, (await webSession(deps, s.person, [oldTok])).cookie)).status).toBe(403);
+    expect((await joinWith(deps, s.show, (await webSession(deps, s.person, [newTok])).cookie)).status).toBe(200);
+    expect(JSON.parse((await env.DB.prepare("SELECT jwks FROM platform_jwks WHERE id = 1").first<string>("jwks"))!)).toEqual(newKey.jwks);
+  });
+
+  it("stored_jwks_older_than_7_days_refused", async () => {
+    const k = await platformKey();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(k.jwks)));
+    await new PlatformJwksCache(URL_JWKS).get(env.DB);
+    fetchSpy.mockImplementation(async () => {
+      throw new Error("manage down");
+    });
+    const logs: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+    const nowS = Math.floor(Date.now() / 1000);
+    await env.DB.prepare("UPDATE platform_jwks SET fetched_at = ? WHERE id = 1").bind(nowS - 7 * 24 * 3600 + 30).run();
+    expect(await new PlatformJwksCache(URL_JWKS).get(env.DB)).toEqual(k.jwks);
+    expect(logs.join(" ")).toMatch(/"age_s":60\d{4}/);
+    await env.DB.prepare("UPDATE platform_jwks SET fetched_at = ? WHERE id = 1").bind(nowS - 7 * 24 * 3600 - 1).run();
+    await expect(new PlatformJwksCache(URL_JWKS).get(env.DB)).rejects.toThrow();
+  });
+
+  it("fresh_isolate_joins_on_cached_token_with_manage_down", async () => {
+    const k = await platformKey();
+    // A successful fetch on some earlier isolate stored the set in D1.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(k.jwks)));
+    await new PlatformJwksCache(URL_JWKS).get(env.DB);
+    // Now Manage is down: JWKS fetch and access both fail, on a fresh isolate (new cache).
+    fetchSpy.mockImplementation(async () => {
+      throw new Error("manage down");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const fresh = new PlatformJwksCache(URL_JWKS);
+    const deps = testDeps({ platformJwks: () => fresh.get(env.DB) });
+    const s = await seedShow(deps);
+    await placeLive(s.show);
+    const tok = await orgToken(k, { person: s.person, org: s.org, now: T0 - 3500 });
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    deps.sso.answers.access = new Error("platform down");
+    const res = await joinWith(deps, s.show, cookie);
+    expect(res.status).toBe(200);
+  });
+
+  it("jwks_persisted_only_when_valid", async () => {
+    const k = await platformKey();
+    const stored = () => env.DB.prepare("SELECT jwks FROM platform_jwks WHERE id = 1").first<string>("jwks");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(k.jwks)));
+    await new PlatformJwksCache(URL_JWKS).get(env.DB);
+    expect(JSON.parse((await stored())!)).toEqual(k.jwks);
+    for (const body of [JSON.stringify({ keys: [{ ...k.jwks.keys[0], d: "x" }] }), JSON.stringify({ keys: [] }), "[]", "{"]) {
+      fetchSpy.mockImplementation(async () => new Response(body));
+      // The bad set is refused; the stored good one is served instead.
+      expect(await new PlatformJwksCache(URL_JWKS).get(env.DB)).toEqual(k.jwks);
+      expect(JSON.parse((await stored())!)).toEqual(k.jwks);
+    }
+    // A corrupted row is never served.
+    await env.DB.prepare("UPDATE platform_jwks SET jwks = ? WHERE id = 1").bind(JSON.stringify({ keys: [{ ...k.jwks.keys[0], d: "x" }] })).run();
+    fetchSpy.mockImplementation(async () => new Response("nope", { status: 500 }));
+    await expect(new PlatformJwksCache(URL_JWKS).get(env.DB)).rejects.toThrow();
+  });
+
+  it("session_end_changes_no_show_config", async () => {
+    const { deps, s, tok } = await liveSetup();
+    const snapshot = async () =>
+      JSON.stringify([
+        await env.DB.prepare("SELECT version FROM shows WHERE id = ?").bind(s.show).first(),
+        (await env.DB.prepare("SELECT * FROM members WHERE show_id = ? ORDER BY id").bind(s.show).all()).results,
+        (await env.DB.prepare("SELECT * FROM placements WHERE show_id = ?").bind(s.show).all()).results,
+      ]);
+    const { cookie } = await webSession(deps, s.person, [tok]);
+    expect((await joinWith(deps, s.show, cookie)).status).toBe(200);
+    const before = await snapshot();
+    deps.sso.answers.revoke = { ok: true, value: null };
+    const out = await call(deps, "/auth/signout", { method: "POST", headers: { cookie, origin: env.PUBLIC_ORIGIN } });
+    expect(out.status).toBe(204);
+    expect(await snapshot()).toBe(before);
+    const second = await webSession(deps, s.person, [tok]);
+    deps.sso.answers.access = { ok: false, error: "invalid_grant" };
+    expect((await call(deps, "/api/me", { headers: { cookie: second.cookie } })).status).toBe(401);
+    expect(await snapshot()).toBe(before);
+  });
+});
+
+function accessOkFor(deps: TestDeps, person: string, orgs: SsoOrgToken[]) {
+  deps.sso.answers.access = { ok: true, value: { person: { id: person, name: "Ada" }, orgs } };
+}

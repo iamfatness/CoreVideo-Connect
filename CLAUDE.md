@@ -286,7 +286,53 @@ re-mints a token without consuming a use, even on a used-up link, while the link
 and its member is still that guest_link member; anything else is 404 like a bad code. Join code sees only `Placer` (`src/placer.ts`):
   `StaticPlacer` while `STATIC_NODE_URL` is set (local dev, e2e; the static `NODE_SECRET` then reads every
   show), otherwise the capacity placer (`src/alloc/`, Task 12). `/api/guest`, `/api/join` and node bootstrap
-  are rate limited per IP (`JOIN_LIMIT`, 1200 a minute) Config writes validate the whole new `ShowConfig`
+  are rate limited per IP (`JOIN_LIMIT`, 1200 a minute); `/auth/*` and `/api/me` have their own `AUTH_LIMIT` (300 a minute per
+  IP, keys `auth:<ip>` and `me:<ip>`, owner 2026-12-24). Web sign-in (signed-in joins plan Task 3,
+  `src/web/`): `GET /auth/signin[?provider=google|microsoft]` stores a pending login
+  (`web_logins`, `migrations/0006_web_sessions.sql`: SHA-256 of a 256-bit `state`, the PKCE verifier
+  sealed under that state, 10 min) and 302s to `${PLATFORM_ISSUER}/sso/authorize` (client `connect`,
+  `redirect_uri` always `${PUBLIC_ORIGIN}/auth/callback`, S256), setting `__Host-cc_login` = state;
+  `GET /auth/callback` goes on only when query `state` equals that cookie (constant time) and one
+  `DELETE ... RETURNING` spends its login row, then redeems the code over the `PLATFORM_SSO` binding
+  (`corevideo-platform`, entrypoint `PlatformSso`; `src/web/platform.ts`, 5 s timeout, a throw =
+  platform unavailable; `src/ssoApi.ts` is a verbatim copy of the platform contract, re-copy never
+  edit), ends any session already on the request (its grant revoked best effort under `waitUntil`, never
+  holding the redirect; if storing the new session then fails, the new grant is revoked too), and sets `__Host-cc_session` (fresh
+  256-bit id; HttpOnly, Secure, SameSite=Lax, Path=/) then 303 `/`; any failure 303 `/signin/failed`,
+  or `/` when a live session is already there (replay). `web_sessions` keeps SHA-256(id) and the grant
+  plus per-org person tokens AES-GCM-sealed under HKDF(id) with AAD = row id hash, person and expiry
+  (`src/web/seal.ts`; a relabelled row does not open and is deleted), 12 h idle (`last_seen_at` is
+  touched at most every 5 min, so a session idle by the clock can end up to 5 min before 12 h of
+  true inactivity), absolute min(7 days, grant expiry); expired or unsealable rows are deleted on
+  load and by the minute cron. `POST /auth/signout` needs Origin = `PUBLIC_ORIGIN` (else 403), ends
+  the session and revokes the grant best effort (204 either way). Every `/auth/*` answer is
+  `no-store`, `no-referrer`; no code, state, verifier, grant, token or session id in a body or log, and an error this
+  Worker did not raise is logged by class name only (`src/web/errors.ts`: a known own message, else the class name when it matches
+  `^[A-Za-z]{1,40}$`, else `Error`). Every
+  failed callback clears `__Host-cc_login`; duplicate or lowercase look-alike cookies are ignored.
+  In vitest the binding is `test/stubs/platform.js` (answers set with `testSet`); unit tests use
+  `FakePlatform` (`test/helpers.ts`). Your shows and session joins (plan Task 4, `src/web/me.ts`):
+  `GET /api/me` (`AUTH_LIMIT` per IP, key `me:<ip>`) asks Manage (`access`) and saves the tokens,
+  except within 60 s of the last refresh (`web_sessions.refreshed_at`) while every cached token has
+  >= 120 s left (Manage down: cached tokens with >= 60 s left, else 503 `platform_unavailable`;
+  `invalid_grant`: session ended, 401 `signed_out`), verifies each token with the platform JWKS
+  (dropped and logged unless it names this person and the org it is filed under) and lists
+  `myShowRows` (`src/db.ts`: present person member, not archived, org with a token) filtered by each
+  token's `connect` product and `shows`, ordered live (live placement, or started and not ended) by
+  name, scheduled by `starts_at`, the rest by name; `joinable` is owner ruling 1 (live placement, or
+  from `starts_at - 7200` until `ends_at`, or until 12 h after `starts_at` when there is no end, which
+  is also when such a show stops being reported live; unscheduled only when placed; under `STATIC_NODE_URL`
+  nothing is placed, so only scheduled shows open). `POST /api/join` with no `Authorization` header
+  is the session path: no session 401 `signed_out`, Origin = `PUBLIC_ORIGIN` else 403, the show's
+  org token from the cache when every cached token has >= 120 s left (else refreshed as above), one
+  refresh when the session holds no token for that org, then verify (`sub` = session person; no JWKS: 503 `platform_unavailable`, the one 503 code here), the
+  personJoin member checks (403), 409 `not_open` when not joinable (no placement asked), then
+  `personJoin` unchanged; the bearer path is unchanged. `PlatformJwksCache.get(db)` upserts every
+  good fetch into `platform_jwks` and, when the isolate has no usable set and the fetch fails, verifies
+  on the stored set (re-checked, at most 7 days old, its age logged). A grant revoked at Manage (or a
+  suspended person) can still join on a cached token for up to its hour (plan decision 6): only the
+  next refresh learns of it. Session end (sign-out, `invalid_grant`) never touches a
+  show, member or placement Config writes validate the whole new `ShowConfig`
   (connect-proto `validate` rules plus Worker-only rules in `src/validate.ts`) and land as one
   version-guarded D1 batch that bumps `shows.version`. Capacity manager (`src/alloc/`, spec 5): one
   `Allocator` Durable Object per region (`alloc:<region>`) serializes every placement and node change; state

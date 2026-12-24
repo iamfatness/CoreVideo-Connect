@@ -415,3 +415,29 @@ export async function reservation(db: D1Database, show: string): Promise<number 
   const r = await db.prepare(`SELECT s.guest_slots + ${CREW_COUNT} AS n FROM shows s WHERE s.id = ?1`).bind(show).first<{ n: number }>();
   return r ? r.n : null;
 }
+
+/**
+ * A show for "Your shows" (src/web/me.ts, where it is exported as `ShowRow`; this file's ShowRow is
+ * the full show model row). `live`: the show has a live placement. Times Unix seconds.
+ */
+export type MyShowRow = { id: string; org: string; name: string; starts_at: number | null; ends_at: number | null; live: 0 | 1 };
+
+/**
+ * The shows where `person` is a present person member (not gone), not archived, of an org in `orgs`
+ * (the orgs the session holds a verified token for). The caller still applies each token's `shows`
+ * allow-list and product, as personJoin does.
+ */
+export async function myShowRows(db: D1Database, person: string, orgs: string[]): Promise<MyShowRow[]> {
+  if (orgs.length === 0) return [];
+  const r = await db
+    .prepare(
+      `SELECT s.id, s.org, s.name, s.starts_at, s.ends_at,
+              EXISTS (SELECT 1 FROM placements p WHERE p.show_id = s.id AND p.ended_at IS NULL) AS live
+       FROM shows s
+       JOIN members m ON m.show_id = s.id AND m.kind = 'person' AND m.person = ?1 AND m.gone_at IS NULL
+       WHERE s.archived = 0 AND s.org IN (SELECT value FROM json_each(?2))`,
+    )
+    .bind(person, JSON.stringify(orgs))
+    .all<MyShowRow>();
+  return r.results;
+}
