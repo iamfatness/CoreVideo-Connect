@@ -37,11 +37,14 @@ test("isolation: B on channel 1 hears A, C on channel 2 hears nothing", async ({
 
   const hb = await heard(b, "isolation-b");
   const hc = await heard(c, "isolation-c");
-  const got = match(emits, hb.onsetsWall).filter((x) => x !== null).length;
+  const delays = match(emits, hb.onsetsWall);
+  const got = delays.filter((x) => x !== null).length;
   console.log(
     `isolation: ${emits.length} bursts; B detected ${got} (${hb.onsetsWall.length} onsets, max ${hb.maxRmsDbfs.toFixed(1)} dBFS); ` +
       `C detected ${hc.onsetsWall.length} onsets, max ${hc.maxRmsDbfs.toFixed(1)} dBFS (${hc.seconds.toFixed(1)} s recorded)`,
   );
+  // Per burst, so a miss says which burst it was (ms from emit to B's detection, "-" when missed).
+  console.log(`isolation: B per burst (ms): ${delays.map((d) => (d === null ? "-" : d.toFixed(0))).join(" ")}`);
   expect(emits.length).toBeGreaterThanOrEqual(SECONDS / 2 - 2);
   expect(hc.seconds).toBeGreaterThan(SECONDS - 2);
   expect(got / emits.length).toBeGreaterThanOrEqual(MIN_COVERAGE);

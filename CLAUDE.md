@@ -79,7 +79,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   STUN check from it (MESSAGE-INTEGRITY verified), at most 8 per session, and never moved away from a
   connected session that accepted a datagram from it within the last 10 s (`ADDR_HOLD`). One media thread per show owns its str0m `Rtc`s (ICE-lite, Opus only, answer
   carries `a=ptime:10`), jitter buffers (`media/jitter.rs`: 0-extra floor, +1 frame per underrun, -1
-  after 0.5 s, cap 3), Opus decoders/encoders and the `Mixer`, and ticks every 10 ms on absolute
+  after 0.5 s, cap 3; a stream that stops and goes idle gives back the frame its final underrun added), Opus decoders/encoders and the `Mixer`, and ticks every 10 ms on absolute
   deadlines (Windows: `timeBeginPeriod(1)`, time-critical threads; macOS: Mach time-constraint
   threads, see Real-time scheduling below); encodes (one per shared mix, one
   per session that mixes alone; libopus via `opusic-sys`, state copied on stream moves so a

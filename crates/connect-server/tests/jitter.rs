@@ -375,3 +375,94 @@ fn drain_drops_a_frame_when_next_is_padding() {
         k += 1;
     }
 }
+
+/// A stream that stops (key up, a feed stopped) is not a late packet: once the buffer has concealed
+/// it out and gone idle, the extra delay is what it was before the stream ended. Otherwise the next
+/// stream starts a frame late and, 0.5 s after the end, the drain cuts a frame of real audio out of
+/// it (the e2e feed gate lost the onset of the first burst after a restarted feed that way, 4 of 8
+/// runs under CPU load).
+#[test]
+fn stream_end_is_not_an_underrun_for_the_next_stream() {
+    let mut j = JitterBuffer::new();
+    for seq in 0..20u16 {
+        j.push(seq, t(seq), p(seq));
+        assert_eq!(packet(&j.tick()), Some(seq));
+    }
+    // The stream stops: concealed, then idle.
+    let mut ticks = 0u32;
+    while j.tick() != Play::Silence {
+        ticks += 1;
+        assert!(ticks <= 20, "goes idle");
+    }
+    assert_eq!(j.extra(), 0, "the end of a stream adds no delay");
+    // A new stream 30 ticks after the end (well inside the 0.5 s drain): every frame plays at the
+    // first tick after it arrives, and none is dropped when the drain would have run.
+    for seq in 1_000..1_000 + 2 * DRAIN_TICKS as u16 {
+        j.push(seq, t(seq), p(seq));
+        assert_eq!(packet(&j.tick()), Some(seq), "seq {seq}");
+    }
+    assert_eq!(j.dropped(), 0);
+}
+
+/// A real underrun before the end still holds its extra delay through the stream's end.
+#[test]
+fn stream_end_keeps_the_delay_a_real_underrun_added() {
+    let mut j = JitterBuffer::new();
+    for seq in 0..10u16 {
+        j.push(seq, t(seq), p(seq));
+        assert_eq!(packet(&j.tick()), Some(seq));
+    }
+    // One frame late: a real underrun, one frame of extra delay.
+    assert_eq!(j.tick(), Play::Plc);
+    assert_eq!(j.extra(), 1);
+    for seq in 10..20u16 {
+        j.push(seq, t(seq), p(seq));
+        j.tick();
+    }
+    while j.tick() != Play::Silence {}
+    assert_eq!(j.extra(), 1);
+}
+
+/// The stream's end also gives back the drain clock: the 0.5 s drain of a frame a real underrun
+/// added counts from that underrun, not from the end of the stream.
+#[test]
+fn stream_end_keeps_the_drain_clock_of_the_real_underrun() {
+    let mut j = JitterBuffer::new();
+    let mut seq = 0u16;
+    for _ in 0..10 {
+        j.push(seq, t(seq), p(seq));
+        assert_eq!(packet(&j.tick()), Some(seq));
+        seq += 1;
+    }
+    // A real underrun: one frame of extra delay. Ticks are counted from it.
+    assert_eq!(j.tick(), Play::Plc);
+    assert_eq!(j.extra(), 1);
+    let mut since = 0u32;
+    // The stream runs on for 20 ticks, then stops and goes idle.
+    for _ in 0..20 {
+        j.push(seq, t(seq), p(seq));
+        seq += 1;
+        j.tick();
+        since += 1;
+    }
+    loop {
+        since += 1;
+        if j.tick() == Play::Silence {
+            break;
+        }
+    }
+    assert_eq!(j.extra(), 1, "the real underrun's frame stays");
+    // A new stream: the drain comes DRAIN_TICKS after the real underrun.
+    let mut seq = 5_000u16;
+    while j.extra() == 1 {
+        assert!(since < DRAIN_TICKS, "not drained by tick {since}");
+        j.push(seq, t(seq), p(seq));
+        seq += 1;
+        j.tick();
+        since += 1;
+    }
+    assert_eq!(
+        since, DRAIN_TICKS,
+        "drained {DRAIN_TICKS} ticks after the real underrun"
+    );
+}
