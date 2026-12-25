@@ -13,6 +13,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - Phase 0 plan (server + web): `docs/superpowers/plans/2026-12-19-connect-phase0-server-web.md`
 - Phase 1 plan (feeds, IFB, tally, pro keys, management in Manage): `docs/superpowers/plans/2026-12-24-connect-phase1-manage-features.md`
 - Signed-in joins plan (Manage SSO, Your shows): `docs/superpowers/plans/2026-12-24-connect-signed-in-joins.md`
+- Phase 2 plan (connect-core + iPhone): `docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md`
 
 ## Layout
 
@@ -150,6 +151,49 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `loopback_downlink_loses_no_frame` (four clients, 20 s, no gap in the node's RTP time at any of
   them) guards the test client's socket reader. A must-hear line prints which bursts were missed (the
   first ones: warm-up; a run: a stall; scattered: loss). Talkers run one at a time: `detect_onsets` merges overlapping probes
+- `crates/connect-rt/` real-time thread policy for the client threads (the test client's and
+  connect-core's): `realtime_thread() -> bool` (Windows time-critical; Apple, macOS and iOS
+  (`target_vendor = "apple"`), the Mach time-constraint policy, 10 ms period, 3 ms computation;
+  Linux: default scheduling, false; refused: one stderr line, false), `hires_process()` (Windows
+  `timeBeginPeriod(1)`), `sleep_until(deadline, spin_us)` (absolute deadline, spins the last
+  `spin_us`). Moved unchanged from the test client (PRs #19, #30); the node keeps its own
+  (`media/clock.rs`, adaptive spin, Linux `SCHED_FIFO`)
+- `crates/connect-core/` the shared native client core (spec 8; lib + staticlib; phase 2 plan). Task 1:
+  `src/audio/` the client audio path (`RATE = 48_000`, `FRAME = 480`). `AudioPipe::new(JitterConfig)`
+  returns the pipe and its two device ends: `CaptureEnd::push(mono, first_sample_host_ns)` stages
+  480-sample `CapturedFrame { pcm, host_ns }`s into a 20-frame (200 ms) rtrb ring and unparks the
+  registered uplink thread (`register_uplink`) per frame; on a headset route with sidetone on it
+  also writes `mono * gain` into a 20 ms sidetone ring. `RenderEnd::pull(lr, host_ns)` copies
+  interleaved stereo from a 200 ms render ring, writes silence for what is missing (an underrun,
+  counted once playback began), adds sidetone (headset route only, in the Comms ear, at most one
+  callback queued) and unparks the playout thread (`register_playout`). The IO side is atomics and
+  rtrb only: `tests/audio.rs` `render_callback_never_allocates` (counting allocator, 10 s at 240
+  frames) pins zero allocations. The four-function C ABI (`audio/ffi.rs`, `CcAudio::new(capture,
+  render)`): `cc_audio_capture`, `cc_audio_render`, `cc_audio_set_latency`, `cc_audio_set_route`
+  (`CC_ROUTE_HEADSET = 0`, `SPEAKER = 1`, `BLUETOOTH = 2`, unknown = speaker); 1..=4096 frames,
+  never unwinds (refused or faulted calls write silence and count `faults`). The pipe side:
+  `take_frame`, `push_packet(seq, ts, payload)` into the `Jitter`, `fill()` (the `Playout`: pop,
+  decode (`DownDecoder`: FEC from the next packet for a lost frame, PLC otherwise and on an
+  underrun), drop a quiet frame when the jitter drains, mix `Tones`, `EarFold`, keep at least one
+  device period (largest render callback, at least 5 ms) in the render ring), `set_jitter`,
+  `reset` (between sessions: rings, jitter, decoder, tones), `set_ear`, `set_sidetone_db`, `ring`,
+  `signal`, `stats`, `latency`. `Jitter` (`audio/jitter.rs`, plan decision 6): frames placed by
+  RTP time (seq and timestamp extended across wrap; a sequence number taken by padding is never a
+  gap), primes to `target_ms` at a stream start, an underrun once playing grows the target 10 ms (to
+  `max_ms`; the playout conceals, so the depth really grows), after 200 frames without one the first
+  frame under -50 dBFS is dropped and the target falls 10 ms (never below `min_ms`), a burst more
+  than 40 ms over the target is trimmed to it, `Pop::Lost { next }` carries the next payload for
+  FEC; `JitterConfig::WIRED = {10, 60}` (wired network and wired route), `DEFAULT = {20, 60}`.
+  Downlink buffering is `target_ms` + one device period (5 ms at the iPhone's IO buffer).
+  `UpEncoder` (mono VOIP 32 kbit/s, FEC on at 5% loss, DTX off), `EarFold` (Both bit-exact; Left/Right
+  fold (L + R) / 2 into one ear; 480-sample linear ramp), `Tones` (ring and call signal as
+  `web/src/ui/ring.ts` and `signal.ts`: ring 10 ms ramps, signal 8 ms), `SoftDevice` (a real-time
+  thread on absolute deadlines feeding the capture end from a source and recording what it
+  rendered with host times; for tests and tools). `host_ns(Instant)` is the core's host clock
+  (process epoch). `tests/audio.rs` also covers encoder settings, every jitter rule, odd device
+  frame counts (256, 1024, 441: exact uplink frames, continuous render, 0 underruns after warm-up)
+  and a probe through `SoftDevice` + playout (every burst detected). Its tests build libopus
+  (CMake). `uniffi` (pinned exactly in the workspace) scaffolding is set up for the later tasks
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
@@ -459,7 +503,7 @@ in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConne
 (Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` (set, not inherited) sized
 one per core (a media thread blocks while its encodes run); Windows time-critical, encode pool one step below; macOS Mach
 time-constraint policy for media and `udp-rx` (no privilege needed; without it a 10 ms sleep wakes 10-70 ms late and the
-e2e gates fail), encode pool user-interactive QoS; the test client's talker, network and socket-reader threads match. Open item, phase 5: measure the encode
+e2e gates fail), encode pool user-interactive QoS; the test client's talker, network and socket-reader threads match (through `connect-rt`). Open item, phase 5: measure the encode
 pool's `install()` wake latency on real Apple Silicon, release build (the macos-15-intel CI VM woke workers up to 100-170 ms
 late); move macOS encodes to the media thread only if it shows there. Refused -> one warning, `rt` in
 `/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,

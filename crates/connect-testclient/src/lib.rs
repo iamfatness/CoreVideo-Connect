@@ -13,7 +13,7 @@
 //!   that frame holds the samples "captured" over `[d_k - 10 ms, d_k)`, so a burst's emit time is
 //!   the capture time of its onset sample. The network thread is woken by a 1-byte datagram, so a
 //!   send never waits for a socket timeout. The talker, network and socket-reader threads all run
-//!   at real-time priority ([`realtime_thread`]), as a browser's audio and WebRTC threads do: at
+//!   at real-time priority ([`connect_rt::realtime_thread`]), as a browser's audio and WebRTC threads do: at
 //!   default priority on a loaded 4-core CI runner the network thread put frames on the wire up
 //!   to 10 ms late, the node's jitter buffer (0 ms extra delay at a talk's start, by design)
 //!   concealed them, and bursts went undetected; a gate then failed for the harness, not the node.
@@ -48,6 +48,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chirp::{DEFAULT_SEED, NoiseBed, SignalParams, burst_len, make_burst};
 use connect_auth::{CONNECT_ISS, JOIN_AUD, JOIN_TYP, JoinClaims};
 use connect_proto::{ClientMsg, MemberId, PROTOCOL_VERSION, ServerMsg, SessionId, ShowView};
+use connect_rt::{hires_process, realtime_thread, sleep_until};
 use futures_util::SinkExt;
 use futures_util::stream::{SplitSink, StreamExt};
 use p256::ecdsa::signature::Signer as _;
@@ -761,7 +762,7 @@ struct Datagram {
 /// to the network thread. Ends at `stop` (the waker's datagram wakes it) or when the network
 /// thread is gone.
 fn socket_reader(socket: UdpSocket, shared: Arc<Shared>, out: mpsc::Sender<Datagram>) {
-    realtime_thread();
+    let _ = realtime_thread();
     let _ = socket.set_read_timeout(None);
     let mut buf = vec![0u8; 2048];
     while !shared.stop.load(Ordering::SeqCst) {
@@ -814,7 +815,7 @@ fn talker_loop(job: TalkJob) {
         frames,
         waker,
     } = job;
-    realtime_thread();
+    let _ = realtime_thread();
     let (app, bitrate) = if feed {
         (opus::Application::Audio, FEED_BITRATE)
     } else {
@@ -912,7 +913,7 @@ fn net_loop(
     frames: mpsc::Receiver<OutFrame>,
     waker_addr: SocketAddr,
 ) {
-    realtime_thread();
+    let _ = realtime_thread();
     let local = socket.local_addr().expect("local addr");
     let (dgram_tx, dgrams) = mpsc::channel();
     {
@@ -1070,88 +1071,6 @@ fn push_frame(rx: &mut Rx, stereo: &[f32], arrival: Instant) {
     rx.samples
         .extend(stereo.as_chunks::<2>().0.iter().map(|lr| lr[0]));
     rx.frames.push((start, arrival));
-}
-
-/// Windows: 1 ms timer resolution for the process.
-#[cfg(windows)]
-fn hires_process() {
-    // SAFETY: plain Win32 call with a constant argument.
-    unsafe {
-        windows_sys::Win32::Media::timeBeginPeriod(1);
-    }
-}
-#[cfg(not(windows))]
-fn hires_process() {}
-
-/// Real-time scheduling for the calling (talker, network or socket-reader) thread, as the node's media thread gets it
-/// (`connect-server` `media::clock`): Windows time-critical priority; macOS the Mach
-/// time-constraint policy (an ordinary macOS thread's 10 ms sleep wakes tens of ms late, so the
-/// talker would send its frames in bursts); elsewhere the default scheduler.
-#[cfg(windows)]
-fn realtime_thread() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-    };
-    // SAFETY: the pseudo-handle of the calling thread is always valid.
-    unsafe {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-    }
-}
-#[cfg(target_os = "macos")]
-fn realtime_thread() {
-    use mach2::thread_policy::{
-        THREAD_TIME_CONSTRAINT_POLICY, THREAD_TIME_CONSTRAINT_POLICY_COUNT,
-        thread_time_constraint_policy,
-    };
-    let mut tb = mach2::mach_time::mach_timebase_info { numer: 0, denom: 0 };
-    // SAFETY: writes the timebase into `tb`, which outlives the call.
-    let r = unsafe { mach2::mach_time::mach_timebase_info(&mut tb) };
-    if r != 0 || tb.numer == 0 {
-        eprintln!("talker thread: mach_timebase_info failed ({r}); default scheduling");
-        return;
-    }
-    // Nanoseconds to Mach absolute time units: 10 ms period, at most 3 ms of CPU in it.
-    let abs = |ns: u64| (ns * u64::from(tb.denom) / u64::from(tb.numer)) as u32;
-    let mut policy = thread_time_constraint_policy {
-        period: abs(10_000_000),
-        computation: abs(3_000_000),
-        constraint: abs(10_000_000),
-        preemptible: 1,
-    };
-    // SAFETY: the calling thread's own port (`pthread_mach_thread_np` adds no reference) and a
-    // policy struct of the size the flavor's count names, alive for the call.
-    let r = unsafe {
-        mach2::thread_policy::thread_policy_set(
-            libc::pthread_mach_thread_np(libc::pthread_self()),
-            THREAD_TIME_CONSTRAINT_POLICY,
-            (&raw mut policy).cast(),
-            THREAD_TIME_CONSTRAINT_POLICY_COUNT,
-        )
-    };
-    if r != 0 {
-        // As on Windows and in the node: keep going at default scheduling, say so.
-        eprintln!(
-            "talker thread: time-constraint policy refused (kern_return {r}); default scheduling"
-        );
-    }
-}
-#[cfg(not(any(windows, target_os = "macos")))]
-fn realtime_thread() {}
-
-/// Sleeps until an absolute deadline, spinning the last `spin_us`.
-fn sleep_until(deadline: Instant, spin_us: u64) {
-    let now = Instant::now();
-    if deadline <= now {
-        return;
-    }
-    let left = deadline - now;
-    let spin = Duration::from_micros(spin_us);
-    if left > spin {
-        std::thread::sleep(left - spin);
-    }
-    while Instant::now() < deadline {
-        std::hint::spin_loop();
-    }
 }
 
 #[cfg(test)]

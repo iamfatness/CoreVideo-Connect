@@ -1,0 +1,23 @@
+[package]
+name = "connect-core"
+version = "0.1.0"
+description = "CoreVideo Connect shared native client core: audio path, session, panel model (iPhone, Mac, Windows)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+# rlib for the workspace's tests and tools; staticlib for the Apple XCFramework (Task 7) and the
+# Windows app (phase 4).
+crate-type = ["lib", "staticlib"]
+
+[dependencies]
+connect-rt.workspace = true
+# Bundled libopus (CMake), as chirp's tests and the test client build it.
+opus.workspace = true
+rtrb.workspace = true
+uniffi = { workspace = true, features = ["macro-scaffolding"] }
+
+[dev-dependencies]
+chirp = { path = "../chirp" }

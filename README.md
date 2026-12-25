@@ -7,6 +7,7 @@ Zoom meeting, see [ZComms](https://github.com/iamfatness/ZComms).
 
 - [Approved design](docs/superpowers/specs/2026-12-19-corevideo-connect-design.md)
 - [Server and web implementation plan](docs/superpowers/plans/2026-12-19-connect-phase0-server-web.md)
+- [Phase 2 plan: connect-core and iPhone](docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md)
 
 ## Build
 
@@ -51,6 +52,11 @@ manage.corevideo.io, which reaches Connect over a service binding; Connect has n
 `npm test -w web` runs its unit tests; the browser end-to-end tests (Playwright Chromium: isolation, program
 feeds, IFB, tally, pro keys, comms, rejoin, listen-only, latency, accessibility) run with `npx playwright test` in `tests/e2e-browser` and start their own Worker and
 node. The panel design is in [docs/design/web-panel.md](docs/design/web-panel.md).
+
+The shared native client core (`crates/connect-core`, for the iPhone, Mac and Windows apps) is a
+Rust library and static library; so far it holds the client audio path (capture and render device
+ends behind a four-function C ABI, Opus, the adaptive jitter buffer, playout, Comms ear, key tones,
+sidetone). `cargo test -p connect-core` runs its tests (libopus builds with CMake).
 
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.
