@@ -40,6 +40,10 @@ describe("migrations", () => {
     const count = async (t: string) => (await db.prepare(`SELECT count(*) AS n FROM ${t}`).first<{ n: number }>())!.n;
     const counts = async () => Object.fromEntries(await Promise.all(TABLES.map(async (t) => [t, await count(t)])));
     const rows = async () => (await db.prepare(`SELECT ${MEMBER_COLS} FROM members ORDER BY id`).all()).results;
+    const indexSql = async () =>
+      (await db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('members_person', 'members_gone') ORDER BY name").all()).results;
+    const indexesBefore = await indexSql();
+    expect(indexesBefore).toHaveLength(2);
     const before = await counts();
     const membersBefore = await rows();
     expect(before).toEqual({ shows: 1, channels: 2, members: 3, assigns: 3, member_feeds: 1, member_ifbs: 1, feeds: 1, ifbs: 1, guest_links: 1 });
@@ -57,5 +61,7 @@ describe("migrations", () => {
     expect(tables).toContain("parked_invited");
     expect(await count("parked_invited")).toBe(0);
     expect(await names("index")).toEqual(expect.arrayContaining(["members_person", "members_invite", "members_gone"]));
+    // The 0005 indexes come back exactly as 0005 wrote them.
+    expect(await indexSql()).toEqual(indexesBefore);
   });
 });

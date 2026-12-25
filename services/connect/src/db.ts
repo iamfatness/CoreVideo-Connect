@@ -9,6 +9,7 @@
 import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
 import type { Assign, Channel, Feed, FeedAssign, Ifb, RoleId, RoleTemplate } from "./adminApi";
 import { resolveMember, ROLE_IDS, type MemberRow, type Overrides } from "./roles";
+import { parseMemberSettings } from "./validate";
 
 export type ShowRow = {
   id: string;
@@ -142,19 +143,31 @@ export async function loadShow(db: D1Database, show: string): Promise<Snapshot |
     members,
     feeds: fe!.results.map((x) => ({ id: x.id as number, name: x.name as string, color: x.color as string, publisher: x.publisher as string })),
     ifbs: ib!.results.map((x) => ({ id: x.id as number, name: x.name as string, talent: x.talent as string })),
-    parked: pk!.results.map((x) => {
-      const o = JSON.parse(x.overrides as string) as Pick<Overrides, "assigns" | "feeds" | "ifbs">;
-      return {
-        email: x.email as string,
-        role: x.role as RoleId | null,
-        tally_pin: x.tally_pin as number | null,
-        overrides: { assigns: o.assigns, feeds: o.feeds, ifbs: o.ifbs, controller: nb(x.controller), all_talk: nb(x.all_talk) },
-        parked_at: x.parked_at as number,
-      };
+    parked: pk!.results.flatMap((x) => {
+      const p = readParked(x);
+      // An unreadable entry is left out (the next write of the show deletes it). Never log the email.
+      if (!p) console.error(JSON.stringify({ msg: "parked settings unreadable", show }));
+      return p ? [p] : [];
     }),
   };
   const l = lv!.results[0];
   return { model, live: l ? { node_id: l.node_id as string, node_state: l.node_state as string, sessions_json: l.sessions_json as string } : null };
+}
+
+/** A parked_invited row, its overrides checked as putMember checks them; null when unreadable. */
+function readParked(x: Raw): ParkedRec | null {
+  try {
+    const o = JSON.parse(x.overrides as string) as Record<string, unknown>;
+    const s = parseMemberSettings({
+      member: "mb_aaaaaaaaaaaaaaaa",
+      role: x.role,
+      tally_pin: x.tally_pin,
+      overrides: { assigns: o.assigns, feeds: o.feeds, ifbs: o.ifbs, controller: nb(x.controller), all_talk: nb(x.all_talk) },
+    });
+    return { email: x.email as string, role: s.role, tally_pin: s.tally_pin, overrides: s.overrides, parked_at: x.parked_at as number };
+  } catch {
+    return null;
+  }
 }
 
 /**

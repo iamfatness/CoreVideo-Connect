@@ -4,7 +4,7 @@
 // with them; a link or member of another show is never reachable.
 
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Assign, Feed, Ifb, MemberSettings } from "../src/adminApi";
 import { loadShow, prospectiveConfig, purgeParked, resolveConfig, writeModel } from "../src/db";
 import { SEED_ROLES } from "../src/roles";
@@ -397,5 +397,44 @@ describe("invited members", () => {
     // (show_id, invite) is unique across kinds.
     await expect(ins({ kind: "invited", invite: INV })).rejects.toThrow();
     await expect(ins({ kind: "person", person: personId(), invite: "i_" + "B".repeat(16) })).rejects.toThrow();
+  });
+});
+
+describe("parked settings storage", () => {
+  const park = (show: string, over: Record<string, unknown> = {}) => {
+    const r = { email: "cy@example.com", role: "talent", tally_pin: 7, controller: null, all_talk: null, overrides: '{"assigns":[],"feeds":[],"ifbs":[]}', parked_at: T0, ...over };
+    return env.DB.prepare("INSERT INTO parked_invited (show_id, email, role, tally_pin, controller, all_talk, overrides, parked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(show, r.email, r.role, r.tally_pin, r.controller, r.all_talk, r.overrides, r.parked_at)
+      .run();
+  };
+
+  it("parked_table_refuses_bad_rows", async () => {
+    const s = await seedShow(testDeps());
+    for (const over of [
+      { role: "boss" },
+      { tally_pin: -1 },
+      { tally_pin: 100_000_000 },
+      { controller: 2 },
+      { all_talk: 2 },
+      { overrides: "not json" },
+      { overrides: "[]" },
+    ]) await expect(park(s.show, over), JSON.stringify(over)).rejects.toThrow();
+    await park(s.show);
+  });
+
+  it("bad_parked_overrides_are_skipped_on_load_with_a_log_without_email", async () => {
+    const s = await seedShow(testDeps());
+    await park(s.show, { email: "bad@example.com", overrides: '{"assigns":5,"feeds":[],"ifbs":[]}' });
+    await park(s.show, { email: "ok@example.com" });
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((m: unknown) => void logged.push(String(m)));
+    try {
+      const snap = (await loadShow(env.DB, s.show))!;
+      expect(snap.model.parked.map((p) => p.email)).toEqual(["ok@example.com"]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(logged.some((l) => l.includes("parked settings unreadable") && l.includes(s.show))).toBe(true);
+    expect(logged.join("\n")).not.toContain("bad@example.com");
   });
 });

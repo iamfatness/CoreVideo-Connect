@@ -60,11 +60,11 @@ CREATE UNIQUE INDEX members_invite ON members (show_id, invite) WHERE invite IS 
 CREATE TABLE parked_invited (
   show_id    TEXT    NOT NULL REFERENCES shows (id),
   email      TEXT    NOT NULL,
-  role       TEXT,
-  tally_pin  INTEGER,
-  controller INTEGER,
-  all_talk   INTEGER,
-  overrides  TEXT    NOT NULL,
+  role       TEXT    CHECK (role IS NULL OR role IN ('producer', 'director', 'td', 'camera', 'talent', 'a1', 'stage')),
+  tally_pin  INTEGER CHECK (tally_pin IS NULL OR tally_pin BETWEEN 0 AND 99999999),
+  controller INTEGER CHECK (controller IS NULL OR controller IN (0, 1)),
+  all_talk   INTEGER CHECK (all_talk IS NULL OR all_talk IN (0, 1)),
+  overrides  TEXT    NOT NULL CHECK (json_valid(overrides) AND json_type(overrides) = 'object'),
   parked_at  INTEGER NOT NULL,
   PRIMARY KEY (show_id, email)
 ) STRICT;
