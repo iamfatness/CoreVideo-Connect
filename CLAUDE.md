@@ -163,7 +163,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   returns the pipe and its two device ends: `CaptureEnd::push(mono, first_sample_host_ns)` stages
   480-sample `CapturedFrame { pcm, host_ns }`s into a 20-frame (200 ms) rtrb ring and unparks the
   registered uplink thread (`register_uplink`) per frame; on a headset route with sidetone on it
-  also writes `mono * gain` into a 20 ms sidetone ring. `RenderEnd::pull(lr, host_ns)` copies
+  also writes `mono * gain` into a sidetone ring (4096 + 480 samples; render keeps at most one callback queued). `RenderEnd::pull(lr, host_ns)` copies
   interleaved stereo from a 200 ms render ring, writes silence for what is missing (an underrun,
   counted once playback began), adds sidetone (headset route only, in the Comms ear, at most one
   callback queued) and unparks the playout thread (`register_playout`). The IO side is atomics and
@@ -175,7 +175,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `take_frame`, `push_packet(seq, ts, payload)` into the `Jitter`, `fill()` (the `Playout`: pop,
   decode (`DownDecoder`: FEC from the next packet for a lost frame, PLC otherwise and on an
   underrun), drop a quiet frame when the jitter drains, mix `Tones`, `EarFold`, keep at least one
-  device period (largest render callback, at least 5 ms) in the render ring), `set_jitter`,
+  device period (largest render callback of the last ~1 s, at least 5 ms, so one large callback deepens the ring for 1-2 s, not the session) in the render ring), `set_jitter`,
   `reset` (between sessions: rings, jitter, decoder, tones), `set_ear`, `set_sidetone_db`, `ring`,
   `signal`, `stats`, `latency`. `Jitter` (`audio/jitter.rs`, plan decision 6): frames placed by
   RTP time (seq and timestamp extended across wrap; a sequence number taken by padding is never a
@@ -189,7 +189,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   fold (L + R) / 2 into one ear; 480-sample linear ramp), `Tones` (ring and call signal as
   `web/src/ui/ring.ts` and `signal.ts`: ring 10 ms ramps, signal 8 ms), `SoftDevice` (a real-time
   thread on absolute deadlines feeding the capture end from a source and recording what it
-  rendered with host times; for tests and tools). `host_ns(Instant)` is the core's host clock
+  rendered with host times; `SoftDevice::lockstep` + `step()` runs one cycle on the caller's
+  thread on the device clock only, which the probe test uses so it never depends on CI wall time;
+  for tests and tools). Tones sound only once the downlink has primed. `host_ns(Instant)` is the core's host clock
   (process epoch). `tests/audio.rs` also covers encoder settings, every jitter rule, odd device
   frame counts (256, 1024, 441: exact uplink frames, continuous render, 0 underruns after warm-up)
   and a probe through `SoftDevice` + playout (every burst detected). Its tests build libopus

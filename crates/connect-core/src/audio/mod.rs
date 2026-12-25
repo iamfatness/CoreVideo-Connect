@@ -57,8 +57,11 @@ pub const FRAME: usize = 480;
 const CAPTURE_FRAMES: usize = 20;
 /// Render ring: 200 ms of stereo PCM.
 const RENDER_SAMPLES: usize = 2 * 20 * FRAME;
-/// Sidetone ring: 20 ms of mono PCM.
-const SIDETONE_SAMPLES: usize = 2 * FRAME;
+/// Sidetone ring: one largest callback plus 10 ms of mono PCM (render keeps at most one callback
+/// queued, so this never adds delay; it only lets a 4096-frame capture through whole).
+const SIDETONE_SAMPLES: usize = ffi::CC_MAX_FRAMES as usize + FRAME;
+/// Window over which the render end tracks its largest callback (about 1 s).
+const PERIOD_WINDOW_FRAMES: u32 = RATE;
 
 /// Nanoseconds since the core's host-clock epoch (the first audio object made in this process).
 /// The software device and tests stamp callbacks with it; a real device passes its own host time
@@ -291,6 +294,12 @@ pub struct RenderEnd {
     sidetone: Consumer<f32>,
     /// Playback has begun since the last reset (underruns count only after it).
     playing: bool,
+    /// Largest callback in the current and the previous ~1 s window: the published period is
+    /// their max, so one large callback (a route change, a stall) deepens the ring for 1-2 s,
+    /// not for the session.
+    period_cur: u32,
+    period_prev: u32,
+    window_frames: u32,
 }
 
 impl RenderEnd {
@@ -306,8 +315,17 @@ impl RenderEnd {
         let (lr, odd) = lr.split_at_mut(lr_len);
         odd.fill(0.0);
         let frames = lr_len / 2;
-        ctl.period_frames
-            .fetch_max(frames as u32, Ordering::Relaxed);
+        self.period_cur = self.period_cur.max(frames as u32);
+        self.window_frames = self.window_frames.saturating_add(frames as u32);
+        if self.window_frames >= PERIOD_WINDOW_FRAMES {
+            self.period_prev = self.period_cur;
+            self.period_cur = 0;
+            self.window_frames = 0;
+        }
+        ctl.period_frames.store(
+            self.period_prev.max(self.period_cur).max(frames as u32),
+            Ordering::Relaxed,
+        );
 
         if ctl.flush_render.swap(false, Ordering::AcqRel) {
             let n = self.ring.slots();
@@ -392,6 +410,9 @@ impl AudioPipe {
             ring: render_rx,
             sidetone: side_rx,
             playing: false,
+            period_cur: 0,
+            period_prev: 0,
+            window_frames: 0,
         };
         (pipe, capture, render)
     }
@@ -423,7 +444,6 @@ impl AudioPipe {
     pub fn reset(&mut self) {
         while self.frames.pop().is_ok() {}
         self.ctl.flush_render.store(true, Ordering::Release);
-        self.ctl.period_frames.store(0, Ordering::Relaxed);
         self.playout.reset();
     }
 
@@ -443,11 +463,13 @@ impl AudioPipe {
     }
 
     /// Incoming-call ring on or off (an on ring finishes its current burst when turned off).
+    /// Tones are mixed into decoded downlink frames, so they sound only once the downlink has
+    /// primed (the node streams continuously while a session is live).
     pub fn ring(&mut self, on: bool) {
         self.playout.tones_mut().ring(on);
     }
 
-    /// One call-signal tone.
+    /// One call-signal tone (needs a primed downlink, as [`AudioPipe::ring`]).
     pub fn signal(&mut self) {
         self.playout.tones_mut().signal();
     }
@@ -480,6 +502,11 @@ impl AudioPipe {
             output_ns: self.ctl.output_ns.load(Ordering::Relaxed),
             io_buffer_ns: self.ctl.io_buffer_ns.load(Ordering::Relaxed),
         }
+    }
+
+    /// Stereo frames waiting in the render ring.
+    pub fn queued_frames(&self) -> usize {
+        (self.render.buffer().capacity() - self.render.slots()) / 2
     }
 
     /// The current route (`CC_ROUTE_*`).

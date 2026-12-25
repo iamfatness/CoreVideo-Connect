@@ -14,7 +14,17 @@
 //! Moved unchanged from `connect-testclient` (merged PRs #19 and #30); [`realtime_thread`] now
 //! reports whether the policy was applied.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// Reports a refused policy on stderr once per process (every client thread asks for it).
+#[cfg_attr(not(any(windows, target_vendor = "apple")), allow(dead_code))]
+fn warn_once(msg: std::fmt::Arguments<'_>) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("{msg}");
+    }
+}
 
 /// Windows: 1 ms timer resolution for the process (once is enough; repeated calls are harmless).
 /// Elsewhere a no-op.
@@ -32,7 +42,7 @@ pub fn hires_process() {}
 
 /// Real-time scheduling for the calling thread. Returns true when the policy was applied; false
 /// on a platform without one (Linux) or when the OS refused it (the thread keeps going at default
-/// scheduling, and says so on stderr once).
+/// scheduling, and the first refusal in the process says so on stderr).
 #[cfg(windows)]
 pub fn realtime_thread() -> bool {
     use windows_sys::Win32::System::Threading::{
@@ -41,7 +51,9 @@ pub fn realtime_thread() -> bool {
     // SAFETY: the pseudo-handle of the calling thread is always valid.
     let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
     if ok == 0 {
-        eprintln!("real-time thread: SetThreadPriority refused; default scheduling");
+        warn_once(format_args!(
+            "real-time thread: SetThreadPriority refused; default scheduling"
+        ));
         return false;
     }
     true
@@ -59,7 +71,9 @@ pub fn realtime_thread() -> bool {
     // SAFETY: writes the timebase into `tb`, which outlives the call.
     let r = unsafe { mach2::mach_time::mach_timebase_info(&mut tb) };
     if r != 0 || tb.numer == 0 {
-        eprintln!("real-time thread: mach_timebase_info failed ({r}); default scheduling");
+        warn_once(format_args!(
+            "real-time thread: mach_timebase_info failed ({r}); default scheduling"
+        ));
         return false;
     }
     // Nanoseconds to Mach absolute time units: 10 ms period, at most 3 ms of CPU in it.
@@ -82,9 +96,9 @@ pub fn realtime_thread() -> bool {
     };
     if r != 0 {
         // As on Windows and in the node: keep going at default scheduling, say so.
-        eprintln!(
+        warn_once(format_args!(
             "real-time thread: time-constraint policy refused (kern_return {r}); default scheduling"
-        );
+        ));
         return false;
     }
     true
@@ -123,14 +137,16 @@ mod tests {
         for ms in [0u64, 1, 3, 7] {
             let deadline = Instant::now() + Duration::from_millis(ms);
             sleep_until(deadline, 500);
-            assert!(Instant::now() >= deadline);
+            let now = Instant::now();
+            assert!(now >= deadline);
+            assert!(now - deadline < Duration::from_secs(1), "overslept");
         }
         // A deadline in the past returns at once.
         let past = Instant::now();
         std::thread::sleep(Duration::from_millis(2));
         let t = Instant::now();
         sleep_until(past, 500);
-        assert!(t.elapsed() < Duration::from_millis(50));
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

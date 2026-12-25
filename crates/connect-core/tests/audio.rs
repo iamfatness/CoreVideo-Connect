@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chirp::{DetectorConfig, SignalParams, make_probe};
 use connect_core::audio::{
@@ -701,6 +701,53 @@ fn odd_frame_counts_capture_and_render() {
 }
 
 #[test]
+fn one_large_callback_does_not_deepen_the_ring_for_good() {
+    let (mut pipe, cap, ren) = AudioPipe::new(JitterConfig::DEFAULT);
+    let mut cc = CcAudio::new(cap, ren);
+    let a: *mut CcAudio = &mut *cc;
+    let mut enc = down_encoder();
+    let tone: Vec<f32> = (0..FRAME)
+        .map(|i| (0.2 * (TAU * 440.0 * i as f64 / f64::from(RATE)).sin()) as f32)
+        .collect();
+    let packet = encode_stereo(&mut enc, &tone);
+    let mut out = vec![0.0f32; 2 * 4096];
+    let (mut t, mut next_pkt, mut k) = (0usize, 0usize, 0u32);
+    // Device time advances by each callback; the node's packets arrive on their 10 ms grid.
+    let mut cycle =
+        |n: usize, t: &mut usize, next_pkt: &mut usize, k: &mut u32, pipe: &mut AudioPipe| {
+            while *next_pkt <= *t {
+                pipe.push_packet(*k as u16, *k * 480, &packet);
+                *k += 1;
+                *next_pkt += FRAME;
+                pipe.fill();
+            }
+            // SAFETY: `a` points at the live CcAudio; `out` holds 2 * 4096 samples.
+            unsafe { cc_audio_render(a, out.as_mut_ptr(), n as u32, 0) };
+            pipe.fill();
+            *t += n;
+        };
+    for _ in 0..200 {
+        cycle(240, &mut t, &mut next_pkt, &mut k, &mut pipe);
+    }
+    let before = pipe.queued_frames();
+    // One 85 ms callback (a route change or a stall)...
+    cycle(4096, &mut t, &mut next_pkt, &mut k, &mut pipe);
+    assert!(
+        pipe.queued_frames() >= 4096,
+        "covers the large callback while it lasts"
+    );
+    // ...then 3 s of 5 ms callbacks: the ring settles back to one period.
+    for _ in 0..600 {
+        cycle(240, &mut t, &mut next_pkt, &mut k, &mut pipe);
+    }
+    let after = pipe.queued_frames();
+    println!(
+        "queued after fill: {before} frames before, {after} frames 3 s after one 4096-frame callback"
+    );
+    assert!(after < 240 + FRAME, "ring still {after} frames deep");
+}
+
+#[test]
 fn render_callback_never_allocates() {
     let uplink = Parked::new();
     let playout = Parked::new();
@@ -745,7 +792,6 @@ fn render_callback_never_allocates() {
 
 #[test]
 fn softdevice_plays_through_playout() {
-    connect_rt::hires_process();
     let p = SignalParams {
         period_ms: 400.0,
         ..SignalParams::default()
@@ -760,45 +806,24 @@ fn softdevice_plays_through_playout() {
         .collect();
     assert_eq!(packets.len(), 200);
 
+    // Lockstep: the device runs one cycle at a time on this thread; packet k is released when
+    // the device clock reaches k x 10 ms, and the playout fills after every cycle, as the
+    // render callback's wake would make it. No wall clock: the same on any CI host.
     let (mut pipe, cap, ren) = AudioPipe::new(JitterConfig::DEFAULT);
-    // The network + playout thread: the node's packets on their 10 ms grid, the ring kept full
-    // each time the render callback wakes it.
-    let feeder = std::thread::Builder::new()
-        .name("test-playout".into())
-        .spawn(move || {
-            let _ = connect_rt::realtime_thread();
-            pipe.register_playout(Some(std::thread::current()));
-            let t0 = Instant::now();
-            let mut k = 0usize;
-            let end = t0 + Duration::from_millis(10 * packets.len() as u64 + 500);
-            while Instant::now() < end {
-                let due = t0 + Duration::from_millis(10 * k as u64);
-                if k < packets.len() && Instant::now() >= due {
-                    pipe.push_packet(k as u16, (k * FRAME) as u32, &packets[k]);
-                    k += 1;
-                }
-                pipe.fill();
-                let wake = if k < packets.len() {
-                    t0 + Duration::from_millis(10 * k as u64)
-                } else {
-                    end
-                };
-                std::thread::park_timeout(wake.saturating_duration_since(Instant::now()));
-            }
-            pipe.register_playout(None);
-            pipe
-        })
-        .unwrap();
-    let dev = SoftDevice::start(cap, ren, 240, Box::new(|mic: &mut [f32]| mic.fill(0.0)));
-    let pipe = feeder.join().unwrap();
+    let mut dev = SoftDevice::lockstep(cap, ren, 240, Box::new(|mic: &mut [f32]| mic.fill(0.0)));
+    let mut k = 0usize;
+    while dev.clock_frames() < 5 * u64::from(RATE) / 2 {
+        while k < packets.len() && (k * FRAME) as u64 <= dev.clock_frames() {
+            pipe.push_packet(k as u16, (k * FRAME) as u32, &packets[k]);
+            k += 1;
+            pipe.fill();
+        }
+        dev.step();
+        pipe.fill();
+    }
     let rec = dev.stop();
     assert_eq!(rec.period_frames, 240);
-    assert!(
-        rec.callbacks.len() > 400,
-        "{} callbacks",
-        rec.callbacks.len()
-    );
-    // Every callback is 5 ms after the one before on the device clock.
+    assert_eq!(rec.callbacks.len(), 500);
     for w in rec.callbacks.windows(2) {
         assert_eq!(w[1] - w[0], 5_000_000);
     }
@@ -814,9 +839,34 @@ fn softdevice_plays_through_playout() {
         stats.render_underruns
     );
     assert_eq!(found.len(), onsets.len(), "every burst heard");
-    // Bursts come out on the source's 400 ms cadence (the jitter may add a frame of depth).
+    // Bursts come out on the source's 400 ms cadence, exactly: no gap, no repeat.
     for w in found.windows(2) {
         let gap = w[1] - w[0];
-        assert!((0.389..=0.421).contains(&gap), "burst spacing {gap:.4} s");
+        assert!((gap - 0.4).abs() < 0.001, "burst spacing {gap:.4} s");
     }
+    assert_eq!(stats.faults, 0);
+}
+
+/// Loose real-time smoke for the threaded device: it runs its cycles on its own deadlines and
+/// faults nothing. Timing is not asserted (CI hosts are loaded).
+#[test]
+fn softdevice_runs_in_real_time() {
+    let (pipe, cap, ren) = AudioPipe::new(JitterConfig::DEFAULT);
+    let dev = SoftDevice::start(cap, ren, 240, Box::new(|mic: &mut [f32]| mic.fill(0.0)));
+    std::thread::sleep(Duration::from_millis(500));
+    let rec = dev.stop();
+    assert!(
+        rec.callbacks.len() > 20,
+        "{} callbacks",
+        rec.callbacks.len()
+    );
+    assert_eq!(rec.rendered.len(), 2 * 240 * rec.callbacks.len());
+    for w in rec.callbacks.windows(2) {
+        assert_eq!(
+            w[1] - w[0],
+            5_000_000,
+            "device clock steps one period per cycle"
+        );
+    }
+    assert_eq!(pipe.stats().faults, 0);
 }
