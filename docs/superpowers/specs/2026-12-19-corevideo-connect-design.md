@@ -1,6 +1,6 @@
 # CoreVideo Connect: production intercom for web, iPhone, Mac and Windows
 
-Status: **approved by the owner 2026-12-19; cloud capacity amended at the owner's request 2026-12-22; LAN latency target amended 2026-12-23 after the latency spike**.
+Status: **approved by the owner 2026-12-19; cloud capacity amended at the owner's request 2026-12-22; LAN latency target amended 2026-12-23 after the latency spike; iPhone, TURN and client jitter amended 2026-12-25 (owner, phase 2 plan)**.
 Decisions marked **(owner)** were made by the owner in conversation; decisions marked **(call)** were
 made by the designer and can be overruled.
 
@@ -54,6 +54,9 @@ Goals:
    (no in-band FEC), minimum client buffers, and render scheduling aligned to packet arrival. Measured and published separately; not a release gate.
    **The gate applies to wired native clients (call).** Browser and iPhone-on-Wi-Fi are measured and
    published per client type, with their own numbers, and are not release gates.
+   **iPhone (owner 2026-12-25):** pass/fail is 75 ms p95 end to end (device-reported I/O included) on
+   wired only (wired Ethernet and a wired headset through a USB-C hub); Wi-Fi and Bluetooth are best
+   effort, measured and published.
 5. Encryption always on, every tier **(call)**.
 6. All of a user's channels visible at once, no group paging **(call)**.
 7. **Per seat, every feature included (owner)**: subscription per concurrent user plus a weekly event
@@ -240,7 +243,8 @@ capacity manager.
 - **Jitter buffers:** adaptive. Server side 0-30 ms extra per input: the floor is "play at the first
   tick after arrival", growing one frame on underrun and draining back after 0.5 s without one (the
   spike showed a fixed 10 ms floor costs 10 ms and doesn't remove underruns). Client side 20-60 ms;
-  low-latency mode pins both to the minimum.
+  native clients on a wired network with a wired audio route start at 10 ms (owner 2026-12-25), 20 ms on
+  Wi-Fi, cellular or Bluetooth; low-latency mode pins both to the minimum.
 - **Browser packet size:** the server's SDP answer carries `a=ptime:10`; Chrome sends 20 ms packets
   without it. Empty (padding-only) RTP packets are dropped before decode; the sequence numbers they
   take are skipped by the jitter buffer (the RTP time runs on without a gap), never concealed.
@@ -312,17 +316,19 @@ Model (stored per show in the Connect Worker):
 ## 8. Clients
 
 - **Shared native core, `connect-core` (call: Rust).** Network (str0m, WebSocket), Opus, jitter buffer,
-  local sidetone and mix of key tones, state machine, reconnect. Bound to Swift with UniFFI and to C#
+  local sidetone and mix of key tones, state machine, reconnect. **TURN in the core (owner 2026-12-25):**
+  every server in the join answer's `ice` (UDP relay, TCP, and TLS on 5349) is tried with the direct
+  path; media that connects by none of them within 10 s stops as "Media blocked" (no retry loop). Bound to Swift with UniFFI and to C#
   through a C ABI. Platform code owns audio devices, AEC, UI, hotkeys and OS integration.
 - **Web (call: TypeScript + React + Vite, served by the Connect Worker).** Join from a link; guests need
   no account. Browser WebRTC.
-- **iPhone (SwiftUI, iOS 17+, call).** Background audio mode keeps a live session running with the
+- **iPhone (SwiftUI, iOS 17.4+, owner 2026-12-25; 17.4 for the associated-domain sign-in callback).** Background audio mode keeps a live session running with the
   screen off; AirPods and wired headsets; page notifications (APNs) when the app is not running; tally
   edge and torch.
 - **Distribution (call):** iPhone through the App Store; Mac app and Mac box as a notarized direct
   download (the App Store sandbox blocks global hotkeys and the background box); Windows app and box as
   a signed installer, like CVP.
-- **Mac (SwiftUI, macOS 14+, call; mostly shared with iPhone).** Menu-bar presence, global PTT hotkeys,
+- **Mac (SwiftUI, macOS 14+, Apple Silicon only (owner 2026-12-25); mostly shared with iPhone).** Menu-bar presence, global PTT hotkeys,
   separate input/output device choice, float-on-top mini panel, tally bridge.
 - **Windows (WinUI 3, Windows 10 22H2+, call; matches CVP).** Global PTT hotkeys that work while CVP or
   OBS has focus, WASAPI device choice, tray presence, mini panel, tally bridge.
