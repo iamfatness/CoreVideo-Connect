@@ -43,6 +43,7 @@ async function hearsA(a: Page, crew: Page, label: string, seconds = 10): Promise
   const emits = (await a.evaluate(() => window.__connectTest!.emits())).filter((t) => t >= from + 100 && t <= Date.now() - 1000);
   const h = await heard(crew, label);
   const got = match(emits, h.onsetsWall).filter((x) => x !== null).length;
+  console.log(`${label}: from=${from} emits=${JSON.stringify(emits.map((e) => e - from))} onsets=${JSON.stringify(h.onsetsWall.map((e) => e - from))}`);
   console.log(`${label}: detected ${got}/${emits.length}`);
   expect(emits.length).toBeGreaterThan(3);
   expect(got / emits.length).toBeGreaterThanOrEqual(MIN_COVERAGE);
