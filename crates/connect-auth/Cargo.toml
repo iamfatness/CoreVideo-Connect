@@ -11,6 +11,9 @@ repository.workspace = true
 # Trust the committed fixture key (tests/fixtures/connect-test-key.jwk.json). Test builds only:
 # its private half is in the repo. Never enable it in a node build.
 insecure-test-key = []
+# Allow plain http to a loopback JWKS URL (local dev node, in-process tests). Off by default, so a
+# node build fetches https only. Never enable it in a node build.
+insecure-loopback-http = []
 
 [dependencies]
 connect-proto = { path = "../connect-proto" }
@@ -28,7 +31,7 @@ p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }
 
 # The fixture vectors are signed by the test key, so these tests need it trusted:
-#   cargo test -p connect-auth --features insecure-test-key
+#   cargo test -p connect-auth --features insecure-test-key,insecure-loopback-http
 # Without the feature, tests/test_key_refused.rs checks the key is refused.
 [[test]]
 name = "verify"
@@ -40,4 +43,4 @@ required-features = ["insecure-test-key"]
 
 [[test]]
 name = "fetch"
-required-features = ["insecure-test-key"]
+required-features = ["insecure-test-key", "insecure-loopback-http"]

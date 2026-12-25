@@ -142,23 +142,32 @@ impl Jwks {
     }
 }
 
-/// Whether `url` may be fetched: `https`, or plain `http` only to a loopback address (local dev),
-/// and never with credentials in the URL.
+/// Whether `url` may be fetched: `https` only, and never with credentials in the URL. With the
+/// `insecure-loopback-http` feature (local dev and tests, never a node build) plain `http` to a
+/// loopback address is also allowed.
 fn allowed_url(url: &str) -> Option<reqwest::Url> {
     let u = reqwest::Url::parse(url).ok()?;
     if !u.username().is_empty() || u.password().is_some() {
         return None;
     }
-    let loopback = match u.host()? {
-        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
-        url::Host::Ipv4(a) => a.is_loopback(),
-        url::Host::Ipv6(a) => a.is_loopback(),
-    };
-    match u.scheme() {
-        "https" => Some(u),
-        "http" if loopback => Some(u),
-        _ => None,
+    #[cfg(feature = "insecure-loopback-http")]
+    {
+        let loopback = match u.host()? {
+            url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+            url::Host::Ipv4(a) => a.is_loopback(),
+            url::Host::Ipv6(a) => a.is_loopback(),
+        };
+        if u.scheme() == "http" && loopback {
+            return Some(u);
+        }
     }
+    (u.scheme() == "https").then_some(u)
+}
+
+/// Without the feature the client refuses any non-https request outright; with it, the URL policy
+/// in [`allowed_url`] has already decided.
+fn https_only(url: &reqwest::Url) -> bool {
+    cfg!(not(feature = "insecure-loopback-http")) || url.scheme() == "https"
 }
 
 /// Fetches and parses a JWKS. `JwksUnavailable` for a refused URL, a transport error, a non-200
@@ -169,7 +178,7 @@ pub async fn fetch_jwks(url: &str) -> Result<Jwks, AuthError> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(FETCH_TIMEOUT)
-        .https_only(url.scheme() == "https")
+        .https_only(https_only(&url))
         // Straight to the issuer: no HTTP(S)_PROXY from the environment in the trust path.
         .no_proxy()
         .build()
@@ -310,9 +319,18 @@ mod tests {
     #[test]
     fn url_policy() {
         assert!(allowed_url("https://connect.corevideo.io/.well-known/jwks.json").is_some());
-        assert!(allowed_url("http://localhost:8787/.well-known/jwks.json").is_some());
-        assert!(allowed_url("http://127.0.0.1:8787/jwks.json").is_some());
-        assert!(allowed_url("http://[::1]:8787/jwks.json").is_some());
+        // Loopback http is allowed only with the dev feature; a node build refuses it.
+        for url in [
+            "http://localhost:8787/.well-known/jwks.json",
+            "http://127.0.0.1:8787/jwks.json",
+            "http://[::1]:8787/jwks.json",
+        ] {
+            assert_eq!(
+                allowed_url(url).is_some(),
+                cfg!(feature = "insecure-loopback-http"),
+                "{url}"
+            );
+        }
         assert!(allowed_url("http://connect.corevideo.io/jwks.json").is_none());
         assert!(allowed_url("http://localhost.attacker.example/jwks.json").is_none());
         assert!(allowed_url("http://10.0.0.1/jwks.json").is_none());
