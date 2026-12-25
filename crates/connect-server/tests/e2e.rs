@@ -186,6 +186,18 @@ impl Heard {
 
 fn listen(l: &TestClient, from: Instant, to: Instant, emits: &[Instant]) -> Heard {
     let p = probe();
+    {
+        let now = Instant::now();
+        let t = connect_server::media::diag_t();
+        let at = |i: Instant| t - now.saturating_duration_since(i).as_secs_f64();
+        let e: Vec<String> = emits.iter().map(|&e| format!("{:.3}", at(e))).collect();
+        eprintln!(
+            "DIAG listen {} from={:.3} to={:.3} emits={e:?}",
+            l.member(),
+            at(from),
+            at(to)
+        );
+    }
     let (samples, _) = l.received();
     let lo = l.index_at(from).min(samples.len());
     let hi = l.index_at(to).min(samples.len());
@@ -232,6 +244,10 @@ fn listen(l: &TestClient, from: Instant, to: Instant, emits: &[Instant]) -> Hear
 
 /// Checks every listener for one talk: `hear` must detect at least 90%, everyone else nothing.
 fn check(what: &str, listeners: &[&TestClient], hear: &[&str], heard: &[Heard], bursts: usize) {
+    eprintln!(
+        "DIAG check {what} t={:.3}s",
+        connect_server::media::diag_t()
+    );
     for (l, h) in listeners.iter().zip(heard) {
         let m = l.member();
         // Which bursts a listener who must hear missed tells warm-up (the first ones) from a

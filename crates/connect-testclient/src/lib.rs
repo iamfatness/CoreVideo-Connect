@@ -251,6 +251,17 @@ struct OutFrame {
     /// Send a padding-only packet (same SSRC, next sequence number, the previous packet's RTP
     /// time) just before this frame.
     pad_before: bool,
+    /// DIAG: when the talker queued it.
+    queued: Instant,
+}
+
+/// DIAG: seconds since the Unix epoch (mod 1000).
+fn diag_t() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        % 1000.0
 }
 
 /// What a talker thread sends.
@@ -837,6 +848,14 @@ fn talker_loop(job: TalkJob) {
     for k in 0..(total / FRAME) as u64 {
         let deadline = d0 + Duration::from_millis(10 * k);
         sleep_until(deadline, SPIN_US);
+        let late = Instant::now().saturating_duration_since(deadline);
+        if late > Duration::from_millis(3) {
+            eprintln!(
+                "DIAG talker late t={:.3}s {}us feed={feed}",
+                diag_t(),
+                late.as_micros()
+            );
+        }
         if stop.load(Ordering::SeqCst) {
             return;
         }
@@ -863,6 +882,7 @@ fn talker_loop(job: TalkJob) {
                 rtp: rtp0 + k * FRAME as u64,
                 feed,
                 pad_before,
+                queued: Instant::now(),
             })
             .is_err()
         {
@@ -954,6 +974,14 @@ fn net_loop(
                 continue;
             };
             let now = Instant::now();
+            let held = now.saturating_duration_since(f.queued);
+            if held > Duration::from_millis(3) {
+                eprintln!(
+                    "DIAG net held uplink t={:.3}s {}us",
+                    diag_t(),
+                    held.as_micros()
+                );
+            }
             let time = f.rtp as u32;
             if f.pad_before {
                 // Padding only: the next sequence number and, as Chrome does, the RTP time of the
@@ -998,6 +1026,17 @@ fn net_loop(
                         }
                         let rtp = d.time.numer();
                         let mut rx = shared.rx.lock().unwrap();
+                        if let (Some(&(_, prev_at)), Some(last)) = (rx.frames.last(), rx.last_rtp) {
+                            let dt = d.network_time.saturating_duration_since(prev_at);
+                            if dt > Duration::from_millis(40) {
+                                eprintln!(
+                                    "DIAG downlink gap t={:.3}s {}ms rtp_step={}",
+                                    diag_t(),
+                                    dt.as_millis(),
+                                    rtp.saturating_sub(last) / FRAME as u64
+                                );
+                            }
+                        }
                         let gap = match rx.last_rtp {
                             None => 0,
                             Some(last) if rtp <= last => continue, // duplicate or reordered

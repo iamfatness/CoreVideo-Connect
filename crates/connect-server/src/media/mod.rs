@@ -281,6 +281,16 @@ pub mod test_hooks {
     }
 }
 
+thread_local! { static DIAG_PAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// DIAG: seconds since the Unix epoch, for correlating with the test client.
+pub fn diag_t() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        % 1000.0
+}
+
 /// The pool every show's parallel encodes run on: one worker per core
 /// ([`clock::encode_threads`]), scheduled below the media threads ([`clock::Role::Encode`]).
 fn encode_pool() -> &'static rayon::ThreadPool {
@@ -597,9 +607,41 @@ impl Show {
                 self.packet(p);
             }
             let start = self.env.stats.add_phase(Phase::Input, input);
+            let diag_ph: Vec<u64> = self
+                .env
+                .stats
+                .phase_ns
+                .iter()
+                .map(|a| a.load(Ordering::Relaxed))
+                .collect();
+            let diag_late = input.saturating_duration_since(next_tick);
             self.tick(start);
             self.reap();
             let end = Instant::now();
+            if end > next_tick + TICK {
+                let ph: Vec<u64> = self
+                    .env
+                    .stats
+                    .phase_ns
+                    .iter()
+                    .zip(&diag_ph)
+                    .map(|(a, b)| (a.load(Ordering::Relaxed) - b) / 1000)
+                    .collect();
+                eprintln!(
+                    "DIAG node overrun t={:.3}s wake_late={}us tick={}us decode={} mix={} encode={} send={} rest={} input={} par={} sessions={}",
+                    diag_t(),
+                    diag_late.as_micros(),
+                    (end - start).as_micros(),
+                    ph[0],
+                    ph[1],
+                    ph[2],
+                    ph[3],
+                    ph[4],
+                    ph[5],
+                    DIAG_PAR.with(|c| c.get()),
+                    self.sessions.len()
+                );
+            }
             self.env.stats.ticks.fetch_add(1, Ordering::Relaxed);
             next_tick += TICK;
             if end > next_tick {
@@ -1454,6 +1496,7 @@ impl Show {
                 .iter()
                 .filter(|s| s.stream == Stream::Own)
                 .count();
+        DIAG_PAR.with(|c| c.set(jobs >= PAR_MIN));
         if jobs >= PAR_MIN {
             let (sessions, groups) = (&mut self.sessions, &mut self.shared);
             encode_pool().install(|| {
