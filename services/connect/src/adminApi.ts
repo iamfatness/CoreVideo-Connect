@@ -97,7 +97,7 @@ export type AdminShow = {
   /**
    * invite: the i_ invite id (invited rows; a person row carried over from an invite keeps it as
    * provenance; null otherwise). restored_at: Unix s, invited rows restored from parked settings.
-   * For an invited row, `effective` is the config they would get as a person, with person: null.
+   * For an invited row, `effective` is the config they would get as a person: kind "person", person: null.
    */
   members: (MemberSettings & {
     kind: "person" | "guest_link" | "invited";

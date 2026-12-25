@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlatformJwksCache } from "../src/jwks";
 import { env } from "cloudflare:test";
 import { personJoin } from "../src/join";
+import { findJoinTarget, myShowRows, prospectivePerson, reservation } from "../src/db";
+import type { CrewEntry } from "../src/adminApi";
 import type { AccessClaims } from "../src/platform-verify";
 import {
   CONNECT_ISS,
@@ -563,3 +565,20 @@ describe("session join", () => {
 function accessOkFor(deps: TestDeps, person: string, orgs: SsoOrgToken[]) {
   deps.sso.answers.access = { ok: true, value: { person: { id: person, name: "Ada" }, orgs } };
 }
+
+describe("invited crew joins", () => {
+  it("invited_row_is_never_joinable", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const cl: CrewEntry[] = [...s.crewList, { invite_id: "i_" + "A".repeat(16), name: "cy@example.com", email: "cy@example.com", crew_role: "a1" }];
+    const v = await value(ops(deps).getShow(s.admin, s.ps, cl));
+    const id = v.members.find((x) => x.kind === "invited")!.member;
+    expect(await ops(deps).createLink(s.admin, s.ps, cl, { member: id, expires_at: deps.clock.now + 60, max_uses: 1 })).toEqual({ ok: false, status: 404, error: "not_found" });
+    for (const p of [prospectivePerson(id), personId()]) {
+      expect((await findJoinTarget(env.DB, s.show, p))!.member).toBeNull();
+      expect(await myShowRows(env.DB, p, [s.org])).toEqual([]);
+    }
+    // Reservation: the one person plus guest slots; the invited row reserves nothing.
+    expect(await reservation(env.DB, s.show)).toBe(1 + 5);
+  });
+});

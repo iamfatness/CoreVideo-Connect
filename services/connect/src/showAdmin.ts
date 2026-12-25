@@ -13,12 +13,14 @@
 //      are the platform's random ids and only Manage names them. A show never changes org: every
 //      write is also guarded on the stored org (src/db.ts GUARD);
 //   4. reconciles the stored show with the platform: name, slug, archived, and the crew (people
-//      added with their crew role's default template, renamed, or removed; see below), as one
+//      added with their crew role's default template, renamed, or removed; open invites as
+//      Invited rows that carry over to the person who accepts; see reconcile), as one
 //      version-guarded write when anything changed. A crew that would take the show past 100
 //      members is refused (409 crew_too_large, nothing written); getShow and removeGuest still run
 //      on the stored show then, so an admin can see the show and make room;
 //   5. runs the operation as one version-guarded write of the whole new model, after validating
-//      the resolved ShowConfig.
+//      the resolved ShowConfig (the node's, without Invited rows) and the prospective one (every
+//      Invited row as the person it would become, so a carry-over can never be invalid).
 //
 // Crew reconcile never cuts audio: a person missing from the crew while the show has a live
 // placement is marked gone (gone_at): signed-in joins refuse them and Manage no longer sees them,
@@ -43,7 +45,7 @@ import type {
 } from "./adminApi";
 import { sessionsOf } from "./alloc/allocator";
 import { listNodes, nodeAction, putFleetSettings } from "./alloc/servers";
-import { createModel, insertLink, listLinks, loadShow, prospectiveConfig, reservation, resolveConfig, revokeLink, showsWithDuePurge, writeModel, type MemberRec, type Model, type Snapshot } from "./db";
+import { createModel, insertLink, listLinks, loadShow, PARK_TTL_S, prospectiveConfig, reservation, resolveConfig, revokeLink, showsWithDuePurge, writeModel, type MemberRec, type Model, type Snapshot } from "./db";
 import { HttpError } from "./http";
 import { codeHash, newGuestCode, newLinkId, newMemberId } from "./ids";
 import { placeChecked } from "./join";
@@ -146,36 +148,125 @@ const NO_OVERRIDES = (): MemberRec["overrides"] => ({ assigns: [], feeds: [], if
 
 /**
  * The model reconciled with the platform show and crew at `now`; `live`: the show has a live
- * placement. 409 crew_too_large when the crew would take the show past MAX_MEMBERS.
+ * placement. 409 crew_too_large when the crew would take the show past MAX_MEMBERS (every row
+ * counts: people, gone people, guests and invited rows).
+ *
+ * Invite entries (open Manage invites) are Invited rows. Only `from_invite` (the invite a person
+ * accepted, recorded by Manage) turns an Invited row into that person's row; names and emails are
+ * never matched. In order:
+ *   0. a person row whose `invite` (provenance) is still listed as an invite entry is kept as it
+ *      is (a stale or overlapping call that predates the acceptance);
+ *   1. a person entry with no row whose `from_invite` names an Invited row takes that row over
+ *      (id, role, overrides, tally PIN kept; the accepter's name);
+ *   2. a person entry that already has a row (present or gone) wins: the Invited row its
+ *      `from_invite` names is parked (when it has an email) and dropped;
+ *   3. person rows: renamed, marked gone while live, or dropped;
+ *   4. Invited rows whose invite left the crew are parked (when they have an email, replacing an
+ *      older park for that email) and dropped at once (they are never in a node config);
+ *   5. new invite entries get an Invited row, restored from a park for the same show and email
+ *      younger than PARK_TTL_S (references the show no longer has are stripped);
+ *   6. new person entries get a row with their crew role's default template.
+ * An archived show keeps no parked settings.
  */
 export function reconcile(model: Model, show: PlatformShow, entries: CrewEntry[], live: boolean, now: number): Model | Fail {
-  const crew = entries.filter((c): c is CrewMember => !isInvite(c));
+  const people = entries.filter((c): c is CrewMember => !isInvite(c));
+  const invites = entries.filter(isInvite);
   const m = clone(model);
   m.row.name = show.name;
   m.row.slug = show.slug;
   m.row.archived = show.archived;
-  const byPerson = new Map(crew.map((c) => [c.person_id, c]));
+  const listedInvites = new Map(invites.map((c) => [c.invite_id, c]));
+  const byPerson = new Map(people.map((c) => [c.person_id, c]));
+  const personRows = new Map(m.members.filter((x) => x.kind === "person").map((x) => [x.person!, x]));
+  const invitedRows = new Map(m.members.filter((x) => x.kind === "invited").map((x) => [x.invite!, x]));
   const drop = new Set<string>();
-  for (const x of m.members) {
-    if (x.kind !== "person") continue;
+  const park = (x: MemberRec) => {
+    if (x.email === null) return;
+    m.parked = m.parked.filter((p) => p.email !== x.email);
+    m.parked.push({ email: x.email, role: x.role, tally_pin: x.tally_pin, overrides: clone(x.overrides), parked_at: now });
+  };
+
+  // 0.
+  const accepted = new Set([...personRows.values()].filter((x) => x.invite !== null && listedInvites.has(x.invite)).map((x) => x.id));
+  // 1 and 2.
+  for (const c of people) {
+    const x = c.from_invite ? invitedRows.get(c.from_invite) : undefined;
+    if (!x) continue;
+    invitedRows.delete(x.invite!);
+    if (personRows.has(c.person_id)) {
+      park(x);
+      drop.add(x.id);
+    } else {
+      x.kind = "person";
+      x.person = c.person_id;
+      x.email = null;
+      x.restored_at = null;
+      x.name = c.name;
+      personRows.set(c.person_id, x);
+    }
+  }
+  // 3.
+  for (const x of personRows.values()) {
     const c = byPerson.get(x.person!);
     if (c) {
       x.name = c.name;
       x.gone_at = null;
+    } else if (accepted.has(x.id)) {
+      // kept as it is
     } else if (live) {
       x.gone_at ??= now;
     } else {
       drop.add(x.id);
     }
   }
+  // 4.
+  for (const x of invitedRows.values()) {
+    const c = listedInvites.get(x.invite!);
+    if (c) {
+      x.name = c.name;
+      x.email = c.email;
+    } else {
+      park(x);
+      drop.add(x.id);
+    }
+  }
   dropMembers(m, drop);
+  // 5.
+  const haveInvite = new Set(m.members.map((x) => x.invite).filter((v) => v !== null));
+  for (const c of invites) {
+    if (haveInvite.has(c.invite_id)) continue;
+    const p = c.email === null ? undefined : m.parked.find((y) => y.email === c.email && y.parked_at > now - PARK_TTL_S);
+    const base = { id: newMemberId(), kind: "invited" as const, person: null, invite: c.invite_id, email: c.email, name: c.name, gone_at: null };
+    if (p) {
+      m.parked = m.parked.filter((y) => y !== p);
+      m.members.push({ ...base, restored_at: now, role: p.role, tally_pin: p.tally_pin, overrides: clone(p.overrides) });
+      stripRefs(m);
+    } else {
+      m.members.push({ ...base, restored_at: null, role: defaultRole(c.crew_role), tally_pin: null, overrides: NO_OVERRIDES() });
+    }
+  }
+  if (show.archived) m.parked = [];
+  // 6.
   const present = new Set(m.members.map((x) => x.person));
-  const added = crew.filter((c) => !present.has(c.person_id));
+  const added = people.filter((c) => !present.has(c.person_id));
   if (m.members.length + added.length > MAX_MEMBERS) return CREW_TOO_LARGE;
   for (const c of added) {
     m.members.push({ id: newMemberId(), kind: "person", person: c.person_id, invite: null, email: null, restored_at: null, name: c.name, role: defaultRole(c.crew_role), tally_pin: null, overrides: NO_OVERRIDES(), gone_at: null });
   }
   return m;
+}
+
+/** The node's config, then the prospective one (every Invited row as the person it would become). */
+function configProblem(m: Model): string | null {
+  return validateShowConfig(resolveConfig(m)) ?? validateShowConfig(prospectiveConfig(m));
+}
+
+/** Logs each Invited row `next` restored from parked settings (never the email). */
+function logRestores(prev: Model, next: Model): void {
+  const had = new Set(prev.members.map((x) => x.id));
+  for (const x of next.members) {
+    if (x.kind === "invited" && x.restored_at !== null && !had.has(x.id)) console.log(JSON.stringify({ msg: "invited settings restored", show: next.row.id, member: x.id }));
+  }
 }
 
 // ---- writes ----
@@ -193,9 +284,12 @@ async function configWrite(db: D1Database, show: string, first: Snapshot, change
     const next = change(snap);
     if ("ok" in next) return next;
     if (same(next, snap.model)) return snap;
-    const problem = validateShowConfig(resolveConfig(next));
+    const problem = configProblem(next);
     if (problem) return fail(400, problem);
-    if (await writeModel(db, snap.model.row.version, next)) return (await loadShow(db, show)) ?? fail(404, "not_enabled");
+    if (await writeModel(db, snap.model.row.version, next)) {
+      logRestores(snap.model, next);
+      return (await loadShow(db, show)) ?? fail(404, "not_enabled");
+    }
   }
   return fail(409, "conflict");
 }
@@ -247,7 +341,7 @@ async function view(db: D1Database, snap: Snapshot, live?: AdminShow["live"]): P
         kind: x.kind,
         person: x.person,
         invite: x.invite,
-        restored_at: x.restored_at,
+        restored_at: x.kind === "invited" ? x.restored_at : null,
         name: x.name,
         effective: x.kind === "invited" ? { ...e, person: null } : e,
       };
@@ -347,7 +441,7 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
           };
           const model = reconcile(empty, a.show, a.crew, false, now());
           if ("ok" in model) return model;
-          const problem = validateShowConfig(resolveConfig(model));
+          const problem = configProblem(model);
           if (problem) return fail(400, problem);
           // False when the id is taken, by this org (a race) or by another one: 409 either way.
           if (!(await createModel(db, model))) return fail(409, "conflict");
