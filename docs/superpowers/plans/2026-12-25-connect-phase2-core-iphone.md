@@ -352,7 +352,7 @@ pub enum CloseReason { WsClosed, MediaLost }
   - `tcp_relay_when_udp_turn_blocked`: UDP to the TURN port dropped → `RelayTcp`.
   - `tls_only_when_udp_blocked` (`TestNet::BlockUdp`: every UDP send dropped) → `RelayTls`, ≥ 90% detection, `core_path` p95 printed (not gated).
   - `media_connect_timeout_stops_fast` (`TestNet::BlockAll`) → `Err(MediaTimeout)` between 10 and 11 s after `Welcome`, and the client (Task 6) maps it to `Stopped{MediaBlocked}` with no further placement (asserted there).
-  - `relay_allocation_survives_refresh`: TURN lifetime set to 120 s in the template; a 150 s relay-only session keeps hearing across the refresh.
+  - `relay_allocation_survives_refresh`: TURN lifetime set to 600 s in the template; a 660 s relay-only session keeps hearing across the refresh (amended in Task 3: `turn-client-proto` ignores a Refresh answer under its 600 s minimum lifetime, so 120 s / 150 s cannot cross a refresh).
 - [ ] **Step 2: Run** `CONNECT_TURN_TEST=1 cargo test -p connect-core --features test-roots --test turn_e2e` — FAIL.
 - [ ] **Step 3: Implement.** First check the pinned `turn-client-proto` against decision 3's three requirements and record the outcome in the PR; then `turn.rs`, relayed candidates in `peer.rs`, and the 10 s connect window in `session.rs`. The `test-roots` feature is never enabled by `build-core.sh` or the node. Task 2 offers IPv4 host candidates only, so an IPv6-only cellular network (NAT64) reaches the node through TURN alone; the relayed candidates here are what make it work.
 - [ ] **Step 4: CI.** New gating job `core turn` (ubuntu-latest): toolchain, `docker pull` the pinned coturn image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features test-roots --test turn_e2e -- --show-output`. Run — PASS.

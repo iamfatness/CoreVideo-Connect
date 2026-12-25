@@ -356,6 +356,11 @@ impl Relay {
     }
 }
 
+/// A DTLS record (RFC 7983: first byte 20..=63).
+fn is_dtls(d: &[u8]) -> bool {
+    d.first().is_some_and(|b| (20..=63).contains(b))
+}
+
 /// RTP or RTCP (first byte 0b10xxxxxx), not STUN or DTLS.
 fn is_media(d: &[u8]) -> bool {
     d.len() >= 12 && (128..=191).contains(&d[0])
@@ -434,6 +439,8 @@ pub(crate) fn net(job: NetJob) {
     let mut pt: Option<Pt> = None;
     let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut last_media: Option<Instant> = None;
+    // Path of the last DTLS record sent (the handshake runs on the nominated pair).
+    let mut dtls_path = PATH_NONE;
     // TURN: UDP allocations start now from the media socket; stream ones when connected.
     let block_all = shared.block_all.load(Ordering::Relaxed);
     let mut relays: Vec<Relay> = turn
@@ -520,6 +527,7 @@ pub(crate) fn net(job: NetJob) {
                         shared.sent.fetch_add(1, Ordering::Relaxed);
                     }
                     let media = is_media(&t.contents) && shared.connected.load(Ordering::Relaxed);
+                    let dtls = is_dtls(&t.contents);
                     let relay = relays
                         .iter_mut()
                         .find(|r| r.alloc.as_ref().and_then(TurnAlloc::relayed) == Some(t.source));
@@ -527,6 +535,9 @@ pub(crate) fn net(job: NetJob) {
                         Some(r) => {
                             if media {
                                 shared.path.store(r.path(), Ordering::Relaxed);
+                            }
+                            if dtls {
+                                dtls_path = r.path();
                             }
                             if let Some(a) = &mut r.alloc {
                                 a.wrap(t.destination, &t.contents, Instant::now());
@@ -537,6 +548,9 @@ pub(crate) fn net(job: NetJob) {
                             if media {
                                 shared.path.store(PATH_DIRECT, Ordering::Relaxed);
                             }
+                            if dtls {
+                                dtls_path = PATH_DIRECT;
+                            }
                             if !shared.block_udp.load(Ordering::Relaxed) {
                                 let _ = socket.send_to(&t.contents, t.destination);
                             }
@@ -545,6 +559,11 @@ pub(crate) fn net(job: NetJob) {
                 }
                 Ok(Output::Event(e)) => match e {
                     Event::Connected => {
+                        // DTLS ran over the nominated pair: that is the path until media says
+                        // otherwise (a session that never talks sends little else).
+                        if shared.path.load(Ordering::Relaxed) == PATH_NONE {
+                            shared.path.store(dtls_path, Ordering::Relaxed);
+                        }
                         last_media = Some(Instant::now());
                         shared.connected.store(true, Ordering::Release);
                     }

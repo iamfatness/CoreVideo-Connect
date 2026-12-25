@@ -233,7 +233,41 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   one 5 ms IO period, rounded up), 5% uplink loss (>= 90%), node clock within 2 ms on loopback,
   no socket read timeout, no `Closed` before `join` returns (node gone during the join),
   a listen-only never-keyed session stays up 62 s (ICE consent), and close reasons (node shutdown -> `WsClosed`; downlink dropped 3 s
-  -> `MediaLost`; bad token -> `Refused(BadToken)` with the pipe, which joins again)
+  -> `MediaLost`; bad token -> `Refused(BadToken)` with the pipe, which joins again).
+  Task 3, TURN (`src/net/turn.rs`, spec 8 "TURN in the core"): every URL in `ice`
+  (`TurnUrl::parse`: `turn:host[:port][?transport=udp|tcp]` -> Udp/Tcp 3478, `turns:host[:port]` ->
+  Tls 5349) is resolved before `Hello` and gets one allocation, all in parallel with the direct
+  path; media that connects by none of them within the 10 s connect window is
+  `JoinError::MediaTimeout` (the client maps it to `MediaBlocked`, no retry). `TurnAlloc` is sans-IO
+  over `turn-client-proto =0.8.0` (checked against decision 3: RFC 8656 long-term credentials,
+  ChannelBind with 4-byte stream padding and its own stream framing, and TLS by the core's own
+  `rustls::ClientConnection` from the session's platform-verifier config, so no in-house client);
+  its schedule: Refresh at lifetime - 60 s, CreatePermission at 240 s, ChannelBind at 540 s.
+  `cc-net` owns every allocation: TURN over UDP shares the media socket and `cc-sock-rx` (datagrams
+  from a TURN server's address are unwrapped), TCP and TLS servers get a detached `cc-turn-tcp` /
+  `cc-turn-tls` thread each that connects (5 s) and reads the stream blocking, no timeout, handing
+  raw bytes to `cc-net`, which owns TLS, framing and every write. A relayed address becomes a str0m
+  relayed candidate as the allocation comes up; a transmit from it is wrapped (first send to a peer
+  asks for its permission and channel), and the relay's peer data is fed to str0m as received on the
+  relayed address. `Session::media_path()` (`MediaPath { Direct, RelayUdp, RelayTcp, RelayTls }`,
+  from the source of the media actually sent) feeds `ClientState::Live { path }` (Task 6). An
+  IPv6-only network (cellular NAT64) has no IPv4 host candidate and works through TURN alone.
+  Credentials never print: `IceServer` and `TurnAlloc` have redacted `Debug`, nothing logs (the
+  crate's `tracing` events stay silent unless an app installs a subscriber). `TestNet`
+  (`#[doc(hidden)]`): `RelayOnly` (no host candidate), `BlockUdp` (every UDP send dropped),
+  `BlockAll` (nothing sent, no stream opened). Feature `test-roots` (`net::add_test_root`) trusts
+  extra roots for TLS; only `tests/turn_e2e.rs` enables it, never `build-core.sh` or a product build.
+  `tests/turn_e2e.rs` (only with `CONNECT_TURN_TEST=1`; Docker on Linux): coturn from
+  `infra/node/images.env` `COTURN_IMAGE`, `--network host`, `tests/turn/coturn.conf.tmpl` (the node's
+  config on loopback, `allow-loopback-peers`, `allowed-peer-ip=127.0.0.1`, lifetime 600 s), a CA +
+  leaf from rcgen, credentials minted as `turn.ts` does: relay-only UDP hears and is heard (>= 90%),
+  UDP blocked -> `RelayTcp`, UDP blocked with only TLS -> `RelayTls` (core path p95 printed, not
+  gated), everything blocked -> `MediaTimeout` 10-11 s after the join started, and a 660 s
+  relay-only session across the 540 s refresh and the first lifetime's end keeps hearing.
+  `turn-client-proto` ignores a Refresh answer granting under 600 s (its minimum lifetime), so a
+  server capping allocations below 10 min would lose the relay at expiry (then `MediaLost`); the
+  node's coturn grants the 1800 s the client asks (default max 3600). The path is the nominated
+  pair's: set from the DTLS handshake's pair at connect, then from the media sent
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
@@ -614,7 +648,9 @@ unit tests and build, then the Playwright browser e2e; latency printed and uploa
 screenshots as the `e2e-browser` artifact), and the `node image` job (ubuntu: builds `infra/node/Dockerfile`, never
 pushed, and runs `infra/node/test/boot-test.sh`), and the `node capacity smoke` job (ubuntu: release
 `load-node` pinned to 2 CPUs, `connect-load --step 100 --max 100 --limit-pct 1 --require 100`; the code
-before shared encoders failed it; then 60 clients with `--distinct-mixes --require 60`). ubuntu, windows, worker and web gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
+before shared encoders failed it; then 60 clients with `--distinct-mixes --require 60`), and the `core turn` job
+(ubuntu, gating: pulls the pinned coturn image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features
+test-roots --test turn_e2e -- --show-output`). ubuntu, windows, worker, web and core turn gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 

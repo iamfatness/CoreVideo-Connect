@@ -134,7 +134,11 @@ fn start_coturn() -> Coturn {
             .unwrap()
             .as_millis()
     );
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("turn-e2e-{tag}"));
+    // The coturn container mounts this directory, so it must be a path the Docker daemon sees
+    // (CONNECT_TURN_TMP overrides it when the test itself runs in a container).
+    let base = std::env::var_os("CONNECT_TURN_TMP")
+        .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
+    let dir = base.join(format!("turn-e2e-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
     certificates(&dir);
     let secret = format!("turn-e2e-secret-{tag}");
@@ -495,7 +499,9 @@ async fn relay_allocation_survives_refresh() {
     let _serial = SERIAL.lock().await;
     let turn = start_coturn();
     let node = node().await;
-    // Lifetime 120 s (the template): the client refreshes at 60 s; 150 s crosses it.
+    // Lifetime 600 s (the template; turn-client-proto ignores a Refresh answer under 600 s, its
+    // minimum, so a shorter test lifetime would expire): the client refreshes at 540 s and the
+    // allocation would have ended at 600 s; 660 s crosses both.
     let core = core(
         node.ws,
         ice(&turn, C1, &[UDP]),
@@ -511,18 +517,19 @@ async fn relay_allocation_survives_refresh() {
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let from = Instant::now();
-    const BURSTS: usize = 300;
-    let emits = talk(&tt, BURSTS).await;
+    const BURSTS: usize = 1320; // 660 s at 500 ms, in two probes (one runs at most 600 s)
+    let mut emits = talk(&tt, 1000).await;
+    emits.extend(talk(&tt, BURSTS - 1000).await);
     let to = Instant::now();
     let path = core.session.media_path();
     let rec = core.stop().await;
     let (heard, _) = core_heard(&rec, from, to, &emits);
-    // The last minute, after the refresh, on its own.
-    let late = from + Duration::from_secs(90);
+    // The last minute, past the first allocation's end, on its own.
+    let late = from + Duration::from_secs(600);
     let late_emits: Vec<Instant> = emits.iter().copied().filter(|&e| e >= late).collect();
     let (late_heard, _) = core_heard(&rec, late, to, &late_emits);
     println!(
-        "150 s over a 120 s allocation: path {path:?}, heard {heard}/{BURSTS}, after 90 s {late_heard}/{}",
+        "660 s over a 600 s allocation: path {path:?}, heard {heard}/{BURSTS}, after 600 s {late_heard}/{}",
         late_emits.len()
     );
     assert_eq!(path, Some(MediaPath::RelayUdp));
