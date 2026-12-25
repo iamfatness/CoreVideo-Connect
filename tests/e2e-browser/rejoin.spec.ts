@@ -2,9 +2,9 @@
 // drops, and the panel reconnects through the Worker with the rejoin credential (no use spent), then
 // hears A again. The same link opened fresh in another tab is used up.
 import { expect, test } from "@playwright/test";
-import { heard, join, latch, match, MIN_COVERAGE, peekCode, seed } from "./helpers";
+import { COVERAGE_SECONDS, expectCoverage, heard, join, latch, peekCode, seed } from "./helpers";
 
-const SECONDS = 12;
+const SECONDS = COVERAGE_SECONDS;
 
 test("rejoin: a dropped connection reconnects on a one-use link and hears again", async ({ browser }) => {
   const a = await join(browser, "a");
@@ -29,9 +29,7 @@ test("rejoin: a dropped connection reconnects on a one-use link and hears again"
   await b.waitForTimeout(SECONDS * 1000);
   const emits = (await a.evaluate(() => window.__connectTest!.emits())).filter((t) => t >= from + 100 && t <= Date.now() - 1000);
   const hb = await heard(b, "rejoin-b");
-  const got = match(emits, hb.onsetsWall).filter((x) => x !== null).length;
-  console.log(`rejoin: after reconnect B detected ${got}/${emits.length}`);
-  expect(got / emits.length).toBeGreaterThanOrEqual(MIN_COVERAGE);
+  expectCoverage("rejoin: after reconnect B", emits, hb.onsetsWall, from);
 
   // The link itself is used up: a fresh tab (no rejoin credential) cannot join with it.
   const ctx = await browser.newContext();

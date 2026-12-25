@@ -3,7 +3,7 @@
 // another org's show is never listed; signing out never takes a connected panel off the air, and its
 // next reconnect stops as "Signed out"; a second person on the same browser sees their own shows.
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
-import { heard, join, latch, match, MIN_COVERAGE, seed } from "./helpers";
+import { COVERAGE_SECONDS, expectCoverage, heard, join, latch, seed } from "./helpers";
 import type { Person } from "./seed";
 
 /** Who the fake Manage signs in as next. */
@@ -35,18 +35,14 @@ export async function signIn(page: Page, p: Person): Promise<void> {
 
 const rowNames = (page: Page) => page.locator("[data-show] [data-show-name]").allInnerTexts();
 
-/** Crew 1 hears A's latched talk on channel 1 on at least 90% of bursts over `seconds`. */
-async function hearsA(a: Page, crew: Page, label: string, seconds = 10): Promise<void> {
+/** Crew 1 hears A's latched talk on channel 1 on at least 90% of >= 15 bursts over `seconds`. */
+async function hearsA(a: Page, crew: Page, label: string, seconds = COVERAGE_SECONDS): Promise<void> {
   await crew.evaluate(() => window.__connectTest!.reset());
   const from = Date.now();
   await crew.waitForTimeout(seconds * 1000);
   const emits = (await a.evaluate(() => window.__connectTest!.emits())).filter((t) => t >= from + 100 && t <= Date.now() - 1000);
   const h = await heard(crew, label);
-  const got = match(emits, h.onsetsWall).filter((x) => x !== null).length;
-  console.log(`${label}: from=${from} emits=${JSON.stringify(emits.map((e) => e - from))} onsets=${JSON.stringify(h.onsetsWall.map((e) => e - from))}`);
-  console.log(`${label}: detected ${got}/${emits.length}`);
-  expect(emits.length).toBeGreaterThan(3);
-  expect(got / emits.length).toBeGreaterThanOrEqual(MIN_COVERAGE);
+  expectCoverage(label, emits, h.onsetsWall, from);
 }
 
 /** Joins the show on its row (one tap) and waits for the panel to be up. */
@@ -122,9 +118,13 @@ test("sign_out_returns_to_card_and_panel_audio_stays", async ({ browser }) => {
   await expect(other.getByRole("link", { name: "Google" })).toBeVisible();
   await expect(other.getByRole("link", { name: "Microsoft" })).toBeVisible();
 
-  // Never on air: the panel stays connected and keeps hearing A.
-  await hearsA(a, panel, "signout-crew1", 10);
+  // Never on air: sign-out leaves the panel connected (same session, link up) straight away, keeps it
+  // so while it hears A for the whole window, and does not cost it a reconnect.
   await expect(panel.locator(".app")).toHaveAttribute("data-link", "up");
+  expect(await panel.evaluate(() => window.__connectTest!.sessions())).toBe(1);
+  await hearsA(a, panel, "signout-crew1");
+  await expect(panel.locator(".app")).toHaveAttribute("data-link", "up");
+  await expect(panel.getByRole("alert")).toHaveCount(0);
   expect(await panel.evaluate(() => window.__connectTest!.sessions())).toBe(1);
   await a.context().close();
   await ctx.close();
