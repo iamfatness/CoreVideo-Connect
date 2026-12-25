@@ -96,8 +96,16 @@ export function post(deps: Deps, path: string, body: unknown, headers: Record<st
 const B32 = "abcdefghijklmnopqrstuvwxyz234567";
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 function rand(alphabet: string, n: number): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(n));
-  return [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
+  // Rejection sampling: discard bytes past the last whole multiple of the alphabet length, so
+  // every character is equally likely (a plain `b % length` favours the low ones).
+  const limit = Math.floor(256 / alphabet.length) * alphabet.length;
+  let out = "";
+  while (out.length < n) {
+    for (const b of crypto.getRandomValues(new Uint8Array(n * 2))) {
+      if (b < limit && out.length < n) out += alphabet[b % alphabet.length];
+    }
+  }
+  return out;
 }
 export const showId = () => "s_" + rand(B64, 16);
 export const orgId = () => "o_" + rand(B64, 16);

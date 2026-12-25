@@ -748,16 +748,17 @@ async fn undrain_accepts_hello_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn drain_requires_node_secret() {
     let (s, _rx) = agent_server().await;
-    for secret in [None, Some("wrong"), Some("")] {
+    // Cases are labelled by index, never by the secret value.
+    for (case, secret) in [None, Some("wrong"), Some("")].into_iter().enumerate() {
         assert_eq!(
             post_internal(&s, "/internal/drain", secret).await.0,
             401,
-            "{secret:?}"
+            "drain case {case}"
         );
         assert_eq!(
             post_internal(&s, "/internal/undrain", secret).await.0,
             401,
-            "{secret:?}"
+            "undrain case {case}"
         );
     }
     // Still not draining.
@@ -814,8 +815,9 @@ async fn get_stats(s: &Server, secret: Option<&str>) -> (u16, serde_json::Value)
 async fn stats_need_the_node_secret_and_count_ticks() {
     // Served with a node secret even without a node id (the local load-test node).
     let s = server().await;
-    for secret in [None, Some("wrong"), Some("")] {
-        assert_eq!(get_stats(&s, secret).await.0, 401, "{secret:?}");
+    // Cases are labelled by index, never by the secret value.
+    for (case, secret) in [None, Some("wrong"), Some("")].into_iter().enumerate() {
+        assert_eq!(get_stats(&s, secret).await.0, 401, "stats case {case}");
     }
     let _a = join(s.ws(), ALICE).await;
     let (status, first) = get_stats(&s, Some(NODE_SECRET)).await;

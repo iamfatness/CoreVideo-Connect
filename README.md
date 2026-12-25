@@ -24,7 +24,7 @@ about 2 minutes): channel and private-call isolation through Opus, server-path l
 latency p50/p95; run them alone with `cargo test -p connect-server --test e2e -- --nocapture`.
 
 Run a mixer node locally (plain WebSocket on loopback only; the JWKS and Worker URLs must be https or
-loopback). A local `wrangler dev` signs join tokens with the committed test key, which the
+loopback; plain-http JWKS fetches need the `insecure-loopback-http` feature, which only tests and the `devnode` example enable). A local `wrangler dev` signs join tokens with the committed test key, which the
 `connect-server` binary refuses, so local development uses the `devnode` example (same node, test key
 trusted, loopback Worker only):
 

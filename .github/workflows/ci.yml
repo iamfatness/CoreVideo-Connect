@@ -48,11 +48,19 @@ jobs:
       # connect-auth's vector tests need the committed test key trusted (feature
       # insecure-test-key); without it (above, and every node build) that key is refused.
       - name: cargo clippy (connect-auth test key)
-        run: cargo clippy -p connect-auth --all-targets --features insecure-test-key -- -D warnings
+        run: cargo clippy -p connect-auth --all-targets --features insecure-test-key,insecure-loopback-http -- -D warnings
       - name: cargo test (connect-auth test key refused)
         run: cargo test -p connect-auth
       - name: cargo test (connect-auth vectors, test key trusted)
-        run: cargo test -p connect-auth --features insecure-test-key
+        run: cargo test -p connect-auth --features insecure-test-key,insecure-loopback-http
+      # The node's release build: connect-auth has neither insecure feature (cargo tree -f shows
+      # the enabled features); the unit/integration tests above pin the refusal.
+      - name: node build has no insecure connect-auth features
+        shell: bash
+        run: |
+          out=$(cargo tree -p connect-server -e normal,build -f '{p} {f}' | grep '^.*connect-auth ' || true)
+          echo "$out"
+          if echo "$out" | grep -q 'insecure'; then echo "insecure feature enabled in node build"; exit 1; fi
 
   # Connect Worker (services/connect): Cloudflare Worker + D1, tested in the Workers runtime
   # (@cloudflare/vitest-plugin) against the shared join-token fixtures in tests/fixtures/.

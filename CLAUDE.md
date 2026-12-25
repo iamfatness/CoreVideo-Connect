@@ -131,7 +131,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (`FeedState` to every listener); the session stays. A media-thread panic closes every session of the show (Error `Internal`) and the next
   join starts a new thread. Join tokens must name the show's org. Config: `CONNECT_*` env vars (`ServerConfig::from_env`); plain HTTP is
   loopback-only (TLS terminates in front). `run_for_test` starts an in-process node for e2e tests and returns a `TestNode` (addresses, `Stats`) that shuts it down on drop.
-  Its tests enable connect-auth's `insecure-test-key` in `[dev-dependencies]` only; the binary refuses
+  Its tests enable connect-auth's `insecure-test-key` and `insecure-loopback-http` (plain http to a loopback JWKS) in `[dev-dependencies]` only; the binary refuses
   to start if the test key is trusted. `tests/e2e.rs` holds the release gates, run by
   `cargo test --workspace` (about 3 minutes, one test at a time behind a lock): party-line and
   private-call isolation through the real codec (zero tolerance: any chirp detection, or a signal above
@@ -170,7 +170,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   Regenerate the vectors with `cargo test -p connect-auth --features insecure-test-key --test fixtures -- --ignored regenerate_fixtures`;
   `fixtures_are_current` fails when the file is stale. That key is refused (whatever its kid) unless the
   `insecure-test-key` feature is on; only tests enable it (`cargo test -p connect-auth --features insecure-test-key`,
-  a separate CI step), never a node build
+  a separate CI step), never a node build. Likewise `insecure-loopback-http` (off by default): without it `fetch_jwks` is https-only
+  (`tests/loopback_refused.rs` pins that); `tests/fetch.rs` needs both features, and CI fails if `cargo tree -p connect-server` shows either on connect-auth
 - `web/src/protocol/` generated TypeScript bindings, committed; never edit by hand
 - `web/` the React + Vite web client (npm workspace), built to `web/dist`, which the Worker serves
   (`assets` in `wrangler.jsonc`: SPA fallback, `/api/*`, `/internal/*`, `/.well-known/*` always run the
@@ -303,7 +304,7 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   non-loopback host (all pinned by `services/connect/test/harness.test.ts`). vitest bundles it with
   esbuild as an auxiliary worker (`TEST_HARNESS` binding) for the relay and fake platform tests
 - `crates/connect-server/examples/devnode.rs` local development node: the server binary's `main`, but it
-  trusts the committed test key (examples build with dev-dependencies) and refuses a non-loopback Worker
+  trusts the committed test key and fetches a loopback http JWKS (examples build with dev-dependencies, which enable `insecure-test-key` and `insecure-loopback-http`) and refuses a non-loopback Worker
   or a `CONNECT_NODE_ID`. Never a node build; the `connect-server` binary still refuses the test key
 - `services/connect/` the Connect Worker (Cloudflare Workers + D1, wrangler 4.176.0; npm workspace of the
   root `package.json`). Show config, guest links (128-bit codes, only SHA-256 stored, uses counted by one

@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 connect-proto.workspace = true
 connect-mixer.workspace = true
-# Never `insecure-test-key` here: a node build must refuse the committed test key. Only
+# Never `insecure-test-key` or `insecure-loopback-http` here: a node build must refuse the committed test key. Only
 # [dev-dependencies] below enable it, for the in-process tests.
 connect-auth.workspace = true
 anyhow = "1.0.100"
@@ -58,7 +58,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Media", "Win32_System_Thr
 
 [dev-dependencies]
 # The in-process tests sign join tokens with the committed fixture key, so they need it trusted.
-connect-auth = { workspace = true, features = ["insecure-test-key"] }
+connect-auth = { workspace = true, features = ["insecure-test-key", "insecure-loopback-http"] }
 base64.workspace = true
 # End-to-end gates (tests/e2e.rs): headless clients and the chirp probe.
 chirp = { path = "../chirp" }
