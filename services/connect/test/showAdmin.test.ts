@@ -539,6 +539,32 @@ describe("invited crew", () => {
     expect(m.members.some((x) => x.kind === "invited")).toBe(false);
   });
 
+  it("stale_crew_after_carry_over_while_live_keeps_person_settings", async () => {
+    const { s, deps, member, withInvite, P } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I)]));
+    await placeLive(s.show);
+    const row = (await model(s.show)).members.find((x) => x.id === member)!;
+    await value(ops(deps).getShow(s.admin, s.ps, withInvite));
+    const m = await model(s.show);
+    expect(m.members.find((x) => x.id === member)).toEqual(row);
+    expect(row.gone_at).toBeNull();
+    expect(m.members.some((x) => x.kind === "invited")).toBe(false);
+  });
+
+  it("accepted_row_gone_and_not_live_is_dropped_by_a_stale_crew", async () => {
+    const { s, deps, member, withInvite, P } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I)]));
+    // P leaves the crew while live (gone), then the placement ends before the purge ran.
+    await placeLive(s.show);
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    expect((await model(s.show)).members.find((x) => x.id === member)!.gone_at).not.toBeNull();
+    await env.DB.prepare("UPDATE placements SET ended_at = 1 WHERE show_id = ?").bind(s.show).run();
+    // A stale crew still listing the invite does not keep the gone row alive.
+    await value(ops(deps).getShow(s.admin, s.ps, withInvite));
+    const m = await model(s.show);
+    expect(m.members.some((x) => x.id === member || x.person === P)).toBe(false);
+  });
+
   it("two_overlapping_syncs_never_duplicate_or_lose_the_person", async () => {
     for (const order of ["old_first", "new_first"] as const) {
       const { s, deps, member, withInvite, P } = await prepared();

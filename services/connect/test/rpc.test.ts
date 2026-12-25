@@ -409,7 +409,10 @@ describe("ConnectAdmin show model", () => {
       [{ invite_id: inv, name: "a", email: "a@b@example.com", crew_role: null }],
       [{ invite_id: inv, name: "a", email: null, crew_role: "bad" }],
       [{ invite_id: inv, name: "b", email: null, crew_role: null }, { person_id: personId(), name: "a", crew_role: null, from_invite: inv }],
+      [{ invite_id: inv, name: "a", email: "cy@example.com", crew_role: null }, { invite_id: "i_" + "B".repeat(16), name: "b", email: "cy@example.com", crew_role: null }],
     ]) expect(() => parseCrew(bad)).toThrow(/crew/);
+    // Two invites without an email are fine.
+    expect(parseCrew([{ invite_id: inv, name: "", email: null, crew_role: null }, { invite_id: "i_" + "B".repeat(16), name: "", email: null, crew_role: null }])).toHaveLength(2);
     // 320 characters exactly is accepted.
     expect(parseCrew([{ invite_id: inv, name: "a", email: "a".repeat(308) + "@example.com", crew_role: null }])).toHaveLength(1);
   });

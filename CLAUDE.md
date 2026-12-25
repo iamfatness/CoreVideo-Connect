@@ -354,8 +354,9 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   (`restored_at`, logged without the email). Parked settings go when restored, replaced, the show is
   archived, or 90 days after parking (`PARK_TTL_S`, cron `purgeParked`). Invite emails
   (`members.email`, `parked_invited.email`) are PII held by Connect: never logged, shown only in the
-  Manage admin view, kept only as above. Every row counts toward the 100-member cap
-  (`AdminShow.members_total`). Any later table rebuild uses 0007's holding-table recipe (copy out,
+  Manage admin view, kept only as above. The invite email is also the Invited row's name
+  (`members.name`, from Manage's entry) until the person accepts and the row takes their name.
+  Every row counts toward the 100-member cap (`AdminShow.members_total`). Any later table rebuild uses 0007's holding-table recipe (copy out,
   DROP, CREATE, copy back; never RENAME, which leaves deferred foreign-key violations).
   An archived show refuses guest links (404) and signed-in joins (403). A guest `200` also returns `rejoin` (128-bit,
 only its SHA-256 in `guest_rejoins`, bound to link + member + name, 12 h); `POST /api/guest {code, rejoin}`

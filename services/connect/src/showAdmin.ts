@@ -155,7 +155,8 @@ const NO_OVERRIDES = (): MemberRec["overrides"] => ({ assigns: [], feeds: [], if
  * accepted, recorded by Manage) turns an Invited row into that person's row; names and emails are
  * never matched. In order:
  *   0. a person row whose `invite` (provenance) is still listed as an invite entry is kept as it
- *      is (a stale or overlapping call that predates the acceptance);
+ *      is (a stale or overlapping call that predates the acceptance), unless it is already gone
+ *      and nothing is live (then it is dropped as any gone row would be);
  *   1. a person entry with no row whose `from_invite` names an Invited row takes that row over
  *      (id, role, overrides, tally PIN kept; the accepter's name);
  *   2. a person entry that already has a row (present or gone) wins: the Invited row its
@@ -164,7 +165,8 @@ const NO_OVERRIDES = (): MemberRec["overrides"] => ({ assigns: [], feeds: [], if
  *   4. Invited rows whose invite left the crew are parked (when they have an email, replacing an
  *      older park for that email) and dropped at once (they are never in a node config);
  *   5. new invite entries get an Invited row, restored from a park for the same show and email
- *      younger than PARK_TTL_S (references the show no longer has are stripped);
+ *      younger than PARK_TTL_S (references the show no longer has are stripped; a restore keeps
+ *      the parked role and ignores the new entry's crew_role);
  *   6. new person entries get a row with their crew role's default template.
  * An archived show keeps no parked settings.
  */
@@ -211,7 +213,7 @@ export function reconcile(model: Model, show: PlatformShow, entries: CrewEntry[]
     if (c) {
       x.name = c.name;
       x.gone_at = null;
-    } else if (accepted.has(x.id)) {
+    } else if (accepted.has(x.id) && (live || x.gone_at === null)) {
       // kept as it is
     } else if (live) {
       x.gone_at ??= now;

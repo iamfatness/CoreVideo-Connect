@@ -215,11 +215,13 @@ const isCrewEmail = (v: unknown): v is string | null =>
 /**
  * Crew entries: `{person_id, name, crew_role}`, `{person_id, name, crew_role, from_invite}` or
  * `{invite_id, name, email, crew_role}`. `from_invite` absent reads as null (Manage before invites).
- * A duplicate person or invite id, or a `from_invite` naming an invite entry of the same list: 400 crew.
+ * A duplicate person or invite id, two invites with the same email, or a `from_invite` naming an
+ * invite entry of the same list: 400 crew.
  */
 export function parseCrew(v: unknown): CrewEntry[] {
   const people = new Set<string>();
   const invites = new Set<string>();
+  const emails = new Set<string>();
   const fromInvites: string[] = [];
   const crew = list(v, MAX_CREW, "crew").map((c): CrewEntry => {
     if (has(c, "invite_id")) {
@@ -227,6 +229,11 @@ export function parseCrew(v: unknown): CrewEntry[] {
       if (typeof o.invite_id !== "string" || !INVITE_ID.test(o.invite_id) || invites.has(o.invite_id)) bad("crew");
       invites.add(o.invite_id as string);
       if (!isCrewRole(o.crew_role) || !isCrewEmail(o.email)) bad("crew");
+      // One open invite per email (Manage rule): two would make parking and restoring ambiguous.
+      if (o.email !== null) {
+        if (emails.has(o.email as string)) bad("crew");
+        emails.add(o.email as string);
+      }
       return { invite_id: o.invite_id as string, name: crewName(o.name, "Invite link"), email: o.email as string | null, crew_role: o.crew_role as CrewRole | null };
     }
     const o = obj(c, has(c, "from_invite") ? MEMBER_FROM_KEYS : MEMBER_KEYS, "crew");
