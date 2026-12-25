@@ -25,7 +25,7 @@ str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"]
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 # wss with an explicit rustls config only (no bundled roots): `__rustls-tls` is the feature the
 # root-bundling ones build on.
-tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["connect", "__rustls-tls"] }
+tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["connect", "__rustls-tls"] }
 futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }
 # One rustls provider process-wide (aws-lc-rs); the platform's trust store (plan decision 8).
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

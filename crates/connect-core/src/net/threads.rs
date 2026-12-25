@@ -14,7 +14,7 @@
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -34,13 +34,72 @@ pub(crate) const MEDIA_LOST_AFTER: Duration = Duration::from_secs(3);
 const NET_TICK: Duration = Duration::from_millis(50);
 /// `cc-uplink` and `cc-playout` re-check stop at least this often while nothing wakes them.
 const IDLE_PARK: Duration = Duration::from_millis(20);
+/// After a receive error that is not a Windows ICMP reset, `cc-sock-rx` waits this long before
+/// the next try: a defunct socket (iOS after a suspension, a dead interface) fails at once
+/// forever, and a real-time thread must not spin on it. No media then arrives, and the 3 s
+/// `MediaLost` rule reports it.
+const RECV_BACKOFF: Duration = Duration::from_millis(20);
+
+/// When a close may be reported on the caller's channel: only once `Session::join` has returned
+/// `Ok`, and once. A close during the join fails the join instead; the session's own close is
+/// never reported.
+pub(crate) struct CloseGate {
+    state: AtomicU8,
+}
+
+const JOINING: u8 = 0;
+const LIVE: u8 = 1;
+const CLOSED: u8 = 2;
+const CLOSED_JOINING: u8 = 3;
+
+impl CloseGate {
+    pub fn new() -> Self {
+        Self {
+            state: AtomicU8::new(JOINING),
+        }
+    }
+
+    /// A close happened (control socket ended, media lost). True: report it now.
+    pub fn report(&self) -> bool {
+        if self
+            .state
+            .compare_exchange(LIVE, CLOSED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return true;
+        }
+        let _ = self.state.compare_exchange(
+            JOINING,
+            CLOSED_JOINING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        false
+    }
+
+    /// The join is about to return `Ok`; false when something closed first.
+    pub fn go_live(&self) -> bool {
+        self.state
+            .compare_exchange(JOINING, LIVE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    pub fn closed_while_joining(&self) -> bool {
+        self.state.load(Ordering::Acquire) == CLOSED_JOINING
+    }
+
+    /// The session closes itself: nothing more is reported.
+    pub fn shut(&self) {
+        self.state.store(CLOSED, Ordering::Release);
+    }
+}
 
 /// State shared by the session and its threads.
 pub(crate) struct NetShared {
     pub stop: AtomicBool,
     pub connected: AtomicBool,
-    /// A close was reported (WebSocket or media); shared with the control reader.
-    pub closed: Arc<AtomicBool>,
+    /// Whether a close may be reported; shared with the control reader.
+    pub closed: Arc<CloseGate>,
     pub tx: AtomicBool,
     /// Test only: uplink RTP drop probability, parts per million.
     pub loss_ppm: AtomicU64,
@@ -48,10 +107,12 @@ pub(crate) struct NetShared {
     pub dropped: AtomicU64,
     /// Test only: drop every downlink frame (as if the downlink stopped).
     pub drop_downlink: AtomicBool,
+    /// Test only: send nothing at all (every transmit dropped).
+    pub block_all: AtomicBool,
 }
 
 impl NetShared {
-    pub fn new(closed: Arc<AtomicBool>) -> Self {
+    pub fn new(closed: Arc<CloseGate>) -> Self {
         Self {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(false),
@@ -61,6 +122,7 @@ impl NetShared {
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             drop_downlink: AtomicBool::new(false),
+            block_all: AtomicBool::new(false),
         }
     }
 }
@@ -116,12 +178,29 @@ pub(crate) enum AudioCmd {
     SidetoneDb(Option<f32>),
 }
 
-pub(crate) fn sock_rx(socket: UdpSocket, shared: Arc<NetShared>, out: Sender<Datagram>) {
+/// The media socket as `cc-sock-rx` reads it (a trait so a test can make it fail).
+pub(crate) trait RecvSocket: Send {
+    fn recv(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)>;
+}
+
+impl RecvSocket for UdpSocket {
+    fn recv(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        self.recv_from(buf)
+    }
+}
+
+/// A receive error that loses nothing and needs no pause: on Windows, the ICMP reset a socket
+/// reports after one of its own datagrams was refused.
+fn harmless(e: &std::io::Error) -> bool {
+    cfg!(windows) && e.kind() == std::io::ErrorKind::ConnectionReset
+}
+
+/// The socket must be blocking with no read timeout (the session sets that up).
+pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Sender<Datagram>) {
     let _ = connect_rt::realtime_thread();
-    let _ = socket.set_read_timeout(None);
     let mut buf = vec![0u8; 2048];
     while !shared.stop.load(Ordering::Acquire) {
-        match socket.recv_from(&mut buf) {
+        match socket.recv(&mut buf) {
             Ok((n, source)) => {
                 let d = Datagram {
                     at: Instant::now(),
@@ -132,8 +211,8 @@ pub(crate) fn sock_rx(socket: UdpSocket, shared: Arc<NetShared>, out: Sender<Dat
                     return;
                 }
             }
-            // A Windows ICMP reset (a datagram this socket sent was refused): nothing was lost.
-            Err(_) => continue,
+            Err(e) if harmless(&e) => continue,
+            Err(_) => std::thread::sleep(RECV_BACKOFF),
         }
     }
 }
@@ -185,7 +264,7 @@ pub(crate) fn net(job: NetJob) {
     let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut last_media: Option<Instant> = None;
     let lost = |shared: &NetShared| {
-        if !shared.closed.swap(true, Ordering::AcqRel) {
+        if shared.closed.report() {
             let _ = events.send(SessionEvent::Closed(CloseReason::MediaLost));
         }
     };
@@ -213,6 +292,9 @@ pub(crate) fn net(job: NetJob) {
             match rtc.poll_output() {
                 Ok(Output::Timeout(t)) => break t,
                 Ok(Output::Transmit(t)) => {
+                    if shared.block_all.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     if is_rtp_with(pt, &t.contents) {
                         let ppm = shared.loss_ppm.load(Ordering::Relaxed);
                         if ppm > 0 && next_rand(&mut rng) % 1_000_000 < ppm {
@@ -306,6 +388,19 @@ pub(crate) fn uplink(
 ) -> UplinkSide {
     let _ = connect_rt::realtime_thread();
     up.register(Some(std::thread::current()));
+    // A panic in the loop must not lose the pipe: the side comes back and a fault is counted.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        uplink_loop(&mut up, &shared, &frames, &waker)
+    }))
+    .is_err()
+    {
+        up.note_fault();
+    }
+    up.register(None);
+    up
+}
+
+fn uplink_loop(up: &mut UplinkSide, shared: &NetShared, frames: &Sender<UpFrame>, waker: &Waker) {
     let mut enc = UpEncoder::new();
     let mut out = [0u8; 1500];
     // RTP time follows the capture clock: every captured frame advances it, sent or not.
@@ -327,15 +422,12 @@ pub(crate) fn uplink(
                 })
                 .is_err()
             {
-                up.register(None);
-                return up;
+                return;
             }
             waker.wake();
         }
         std::thread::park_timeout(IDLE_PARK);
     }
-    up.register(None);
-    up
 }
 
 pub(crate) fn playout(
@@ -346,6 +438,23 @@ pub(crate) fn playout(
 ) -> PlayoutSide {
     let _ = connect_rt::realtime_thread();
     play.register(Some(std::thread::current()));
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        playout_loop(&mut play, &shared, &packets, &cmds)
+    }))
+    .is_err()
+    {
+        play.note_fault();
+    }
+    play.register(None);
+    play
+}
+
+fn playout_loop(
+    play: &mut PlayoutSide,
+    shared: &NetShared,
+    packets: &Receiver<DownPacket>,
+    cmds: &Receiver<AudioCmd>,
+) {
     while !shared.stop.load(Ordering::Acquire) {
         while let Ok(c) = cmds.try_recv() {
             match c {
@@ -361,6 +470,63 @@ pub(crate) fn playout(
         play.fill();
         std::thread::park_timeout(IDLE_PARK);
     }
-    play.register(None);
-    play
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A socket that fails every receive (a defunct socket after an iOS suspension, a dead
+    /// interface).
+    struct Failing {
+        calls: Arc<AtomicUsize>,
+        kind: std::io::ErrorKind,
+    }
+
+    impl RecvSocket for Failing {
+        fn recv(&self, _buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(std::io::Error::from(self.kind))
+        }
+    }
+
+    #[test]
+    fn failing_socket_backs_off_instead_of_spinning() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let shared = Arc::new(NetShared::new(Arc::new(CloseGate::new())));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let sock = Failing {
+            calls: calls.clone(),
+            kind: std::io::ErrorKind::NetworkDown,
+        };
+        let sh = shared.clone();
+        let t = std::thread::spawn(move || sock_rx(sock, sh, tx));
+        std::thread::sleep(Duration::from_millis(300));
+        shared.stop.store(true, Ordering::Release);
+        t.join().unwrap();
+        let n = calls.load(Ordering::Relaxed);
+        // One try per RECV_BACKOFF (20 ms): about 15 in 300 ms, never a spin.
+        assert!(n <= 30, "{n} receives in 300 ms on a dead socket");
+        assert!(n >= 2, "{n}: it keeps trying");
+    }
+
+    #[test]
+    fn close_gate_reports_only_after_join() {
+        // Closed while joining: never reported, and the join cannot go live.
+        let g = CloseGate::new();
+        assert!(!g.report());
+        assert!(g.closed_while_joining());
+        assert!(!g.go_live());
+        // Live: reported once.
+        let g = CloseGate::new();
+        assert!(g.go_live());
+        assert!(g.report());
+        assert!(!g.report());
+        // Our own close: never reported.
+        let g = CloseGate::new();
+        assert!(g.go_live());
+        g.shut();
+        assert!(!g.report());
+    }
 }

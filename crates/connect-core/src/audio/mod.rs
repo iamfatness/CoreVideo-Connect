@@ -582,6 +582,11 @@ impl UplinkSide {
     pub fn register(&mut self, t: Option<Thread>) {
         self.ctl.uplink.set(t);
     }
+
+    /// Counts a fault (the uplink thread caught a panic).
+    pub fn note_fault(&self) {
+        self.ctl.fault();
+    }
 }
 
 /// The playout thread's part of a split [`AudioPipe`].
@@ -605,6 +610,11 @@ impl PlayoutSide {
     /// The thread the render end unparks after every callback (None: nobody).
     pub fn register(&mut self, t: Option<Thread>) {
         self.ctl.playout.set(t);
+    }
+
+    /// Counts a fault (the playout thread caught a panic).
+    pub fn note_fault(&self) {
+        self.ctl.fault();
     }
 
     pub fn set_ear(&mut self, ear: Ear) {

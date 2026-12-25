@@ -4,7 +4,6 @@
 //! session's messages and a `Ping` every 2 s; pongs feed the [`NodeClock`]. Plain `ws://` only to
 //! a loopback node.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
@@ -20,6 +19,7 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 use url::{Host, Url};
 
 use super::clock::{NodeClock, host_ms};
+use super::threads::CloseGate;
 use crate::session::{CloseReason, JoinError, SessionEvent, Welcome};
 
 pub(crate) type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -142,12 +142,13 @@ pub(crate) async fn hello(
 }
 
 /// Reads every message: pongs to the clock, the rest to `events`. A close or error is
-/// `Closed(WsClosed)`, once per session (`closed` is shared with the media side).
+/// `Closed(WsClosed)`, once, and only after the join returned `Ok` (`closed` is shared with the
+/// media side).
 pub(crate) async fn reader(
     mut rx: SplitStream<Ws>,
     events: Sender<SessionEvent>,
     clock: Arc<Mutex<NodeClock>>,
-    closed: Arc<AtomicBool>,
+    closed: Arc<CloseGate>,
 ) {
     while let Some(m) = rx.next().await {
         match m {
@@ -168,7 +169,7 @@ pub(crate) async fn reader(
             Ok(_) => {}
         }
     }
-    if !closed.swap(true, Ordering::AcqRel) {
+    if closed.report() {
         let _ = events.send(SessionEvent::Closed(CloseReason::WsClosed));
     }
 }

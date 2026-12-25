@@ -22,7 +22,7 @@ use chirp::{DetectorConfig, SignalParams, detect_onsets};
 use connect_core::audio::{
     AudioPipe, JitterConfig, RATE, SoftDevice, SoftRecording, Source, host_instant,
 };
-use connect_core::session::{CloseReason, JoinError, MediaOptions, Session, SessionEvent};
+use connect_core::session::{CloseReason, JoinError, MediaOptions, Session, SessionEvent, TestNet};
 use connect_proto::{
     Channel, ChannelId, ClientMsg, ErrorCode, KeyAction, MemberConfig, ShowConfig,
 };
@@ -597,4 +597,57 @@ async fn close_reasons_and_pipe_returned() {
         .unwrap();
     assert_eq!(pipe.stats().faults, 0);
     let _ = dev.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_closed_event_before_join_returns() {
+    let _serial = SERIAL.lock().await;
+    let node = node().await;
+    // Media blocked, so the join waits in its connect window; the node goes away meanwhile.
+    let (pipe, _cap, _ren) = AudioPipe::new(JitterConfig::DEFAULT);
+    let (tx, events) = channel();
+    let url = ws_url(node.ws);
+    let token = common::token(C1);
+    let opts = MediaOptions {
+        connect_window: Duration::from_secs(4),
+        test: TestNet::BlockAll,
+        ..MediaOptions::default()
+    };
+    let join =
+        tokio::task::spawn_blocking(move || Session::join(&url, &token, &[], &opts, pipe, tx));
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    node.shutdown();
+    let r = join.await.unwrap();
+    match r {
+        Err((e, _pipe)) => println!("join failed as it should: {e:?}"),
+        Ok(_) => panic!("joined with media blocked"),
+    }
+    while let Ok(e) = events.try_recv() {
+        assert!(
+            !matches!(e, SessionEvent::Closed(_)),
+            "a Closed event for a join that never returned Ok"
+        );
+    }
+}
+
+/// A listen-only member that never keys stays up (ICE consent keeps the node's session; the
+/// node's 3 s silence rule applies only while keyed) and keeps hearing downlink.
+#[tokio::test(flavor = "multi_thread")]
+async fn listen_only_session_stays_up() {
+    let _serial = SERIAL.lock().await;
+    let node = node().await;
+    let core = core(node.ws, C2, JitterConfig::DEFAULT, silence()).await;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(62) {
+        if let Some(SessionEvent::Closed(r)) = next_event(&core, Duration::from_millis(500)).await {
+            panic!("listen-only session closed after {:?}: {r:?}", t0.elapsed());
+        }
+    }
+    let rec = core.stop().await;
+    // Still receiving at the end: the node's mix (silence, decoded) kept the ring fed.
+    println!(
+        "listen-only 62 s: {} callbacks, no close",
+        rec.callbacks.len()
+    );
+    assert!(rec.callbacks.len() > 10_000);
 }

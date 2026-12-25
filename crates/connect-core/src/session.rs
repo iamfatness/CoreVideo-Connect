@@ -14,7 +14,7 @@
 
 use std::io;
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -26,7 +26,7 @@ use url::Url;
 
 use crate::audio::{AudioPipe, Ear, JitterConfig, PlayoutSide, UplinkSide};
 use crate::net::clock::NodeClock;
-use crate::net::threads::{self, AudioCmd, NetJob, NetShared, Waker};
+use crate::net::threads::{self, AudioCmd, CloseGate, NetJob, NetShared, Waker};
 use crate::net::{control, peer};
 
 /// A TURN or STUN server from the join answer (`Placement.ice`, `services/connect/src/turn.ts`).
@@ -184,14 +184,19 @@ impl Session {
         }
 
         // Threads.
-        let closed = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(CloseGate::new());
         let shared = Arc::new(NetShared::new(closed.clone()));
+        shared
+            .block_all
+            .store(opts.test == TestNet::BlockAll, Ordering::Relaxed);
         let clock = Arc::new(Mutex::new(NodeClock::new()));
         let built = (|| -> io::Result<_> {
             let port = peer.socket.local_addr()?.port();
             let waker = Arc::new(Waker::new(port)?);
             let waker_addr = waker.addr()?;
             let rx_sock = peer.socket.try_clone()?;
+            // Blocking, no timeout: `cc-sock-rx` is the socket's only reader.
+            rx_sock.set_read_timeout(None)?;
             let keep_sock = peer.socket.try_clone()?;
             Ok((waker, waker_addr, rx_sock, keep_sock))
         })();
@@ -262,7 +267,7 @@ impl Session {
         // Media within the connect window.
         let deadline = Instant::now() + opts.connect_window;
         while !shared.connected.load(Ordering::Acquire) {
-            if closed.load(Ordering::Acquire) {
+            if closed.closed_while_joining() {
                 return Err((
                     JoinError::Network("control closed before media connected".into()),
                     s.shut_down(),
@@ -272,6 +277,13 @@ impl Session {
                 return Err((JoinError::MediaTimeout, s.shut_down()));
             }
             std::thread::sleep(Duration::from_millis(2));
+        }
+        // From here a close is reported on `events`; one that came first fails the join.
+        if !closed.go_live() {
+            return Err((
+                JoinError::Network("control closed before media connected".into()),
+                s.shut_down(),
+            ));
         }
         Ok(s)
     }
@@ -342,14 +354,16 @@ impl Session {
         self.shared.drop_downlink.store(on, Ordering::Relaxed);
     }
 
-    /// Leaves: closes the control socket, stops the threads and returns the pipe.
+    /// Leaves: closes the control socket, stops the threads and returns the pipe. Blocks: up to
+    /// 500 ms for the control socket's close to go out, then until the four threads have stopped
+    /// (each wakes within 50 ms). Dropping a session does the same.
     pub fn close(mut self) -> AudioPipe {
         self.shut_down()
     }
 
     fn shut_down(&mut self) -> AudioPipe {
         // Our own close is not reported as a close.
-        self.shared.closed.store(true, Ordering::Release);
+        self.shared.closed.shut();
         self.shared.stop.store(true, Ordering::Release);
         self.shared.tx.store(false, Ordering::Release);
         // The writer closes the socket when its sender goes.
@@ -365,11 +379,13 @@ impl Session {
         }
         let up = self.uplink.take().map(|h| {
             h.thread().unpark();
-            h.join().expect("cc-uplink panicked")
+            h.join()
+                .unwrap_or_else(|_| unreachable!("cc-uplink catches its panics"))
         });
         let play = self.playout.take().map(|h| {
             h.thread().unpark();
-            h.join().expect("cc-playout panicked")
+            h.join()
+                .unwrap_or_else(|_| unreachable!("cc-playout catches its panics"))
         });
         AudioPipe::from_sides(up.expect("cc-uplink ran"), play.expect("cc-playout ran"))
     }

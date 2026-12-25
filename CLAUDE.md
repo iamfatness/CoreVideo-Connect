@@ -203,7 +203,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `cc-ctl`; call it off async workers) and `close(self) -> AudioPipe`: the pipe comes back on every
   error and on close. `MediaOptions { jitter, connect_window (10 s), test: TestNet }`,
   `JoinError { Refused(ErrorCode), MediaTimeout, Network }`, `SessionEvent { Msg(ServerMsg),
-  Closed(CloseReason { WsClosed, MediaLost }) }` on a `std::sync::mpsc::Sender`, each close once;
+  Closed(CloseReason { WsClosed, MediaLost }) }` on a `std::sync::mpsc::Sender`, a close at most once and
+  only after `join` returned `Ok` (`CloseGate`: one during the join fails the join; our own close is
+  never reported); `close()`/drop block up to 500 ms for the WebSocket close plus the thread joins;
   `send(ClientMsg)`, `set_tx` (the local talk gate), `set_ear`/`ring`/`signal`/`set_sidetone_db`
   (commands to the playout thread), `node_clock()`, `welcome()`. Join: `ws://` only to a loopback
   node, `wss://` with rustls (aws-lc-rs, `rustls-platform-verifier`, `__rustls-tls`, no bundled
@@ -215,7 +217,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   bound `0.0.0.0:0`, host candidates from `if-addrs` (IPv4 non-loopback; loopback only for a
   loopback node), str0m reordering off, a datagram's destination is the address the OS routes to
   its source from. `net/threads.rs`, each at real-time priority (`connect_rt`): `cc-sock-rx`
-  (blocking `recv_from`, no timeout) -> channel -> `cc-net` (owns the `Rtc`, woken by a 1-byte
+  (blocking `recv_from`, no timeout; a receive error other than a Windows ICMP reset waits 20 ms
+  before the next try, so a defunct socket never spins a real-time thread) -> channel -> `cc-net` (owns the `Rtc`, woken by a 1-byte
   datagram from a loopback waker socket; writes uplink frames; hands downlink frames to the
   playout; `MediaLost` = no downlink RTP for 3 s after connecting), `cc-uplink` (unparked by the
   capture end per frame; encodes while tx is on; RTP time follows the capture clock),
@@ -228,7 +231,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   capture of the onset, receive = the core device's render time of it, `JitterConfig::WIRED`,
   p95 within `tests/latency-budget.toml` `core_path_p95_ms = 60`: server gate 44 + wired jitter floor 10 +
   one 5 ms IO period, rounded up), 5% uplink loss (>= 90%), node clock within 2 ms on loopback,
-  no socket read timeout, and close reasons (node shutdown -> `WsClosed`; downlink dropped 3 s
+  no socket read timeout, no `Closed` before `join` returns (node gone during the join),
+  a listen-only never-keyed session stays up 62 s (ICE consent), and close reasons (node shutdown -> `WsClosed`; downlink dropped 3 s
   -> `MediaLost`; bad token -> `Refused(BadToken)` with the pipe, which joins again)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC

@@ -135,6 +135,10 @@ and CoreVideoPro `docs/superpowers/specs/2026-12-24-platform-sso-connect-addendu
 5. **UDP blocked** (venue or hotel network). Media connects through TURN TCP or TLS 5349; with every
    path blocked the member sees `MediaBlocked` within 11 s, never a retry loop. Tests in Task 3
    (`tls_only_when_udp_blocked`, `media_connect_timeout_stops_fast`).
+6. **Keyed implies frames flowing** (from Task 2 review). The node removes a keyed session that
+   sends no audio for 3 s, so the core must never stay keyed while its capture stalls: every route
+   rebuild, interruption or device restart releases all keys first (Task 4 `route_lost_releases_every_key`,
+   Task 9 `InterruptionTests` and the route-change rebuild), and nothing re-keys until the next press.
 
 ---
 
@@ -350,7 +354,7 @@ pub enum CloseReason { WsClosed, MediaLost }
   - `media_connect_timeout_stops_fast` (`TestNet::BlockAll`) → `Err(MediaTimeout)` between 10 and 11 s after `Welcome`, and the client (Task 6) maps it to `Stopped{MediaBlocked}` with no further placement (asserted there).
   - `relay_allocation_survives_refresh`: TURN lifetime set to 120 s in the template; a 150 s relay-only session keeps hearing across the refresh.
 - [ ] **Step 2: Run** `CONNECT_TURN_TEST=1 cargo test -p connect-core --features test-roots --test turn_e2e` — FAIL.
-- [ ] **Step 3: Implement.** First check the pinned `turn-client-proto` against decision 3's three requirements and record the outcome in the PR; then `turn.rs`, relayed candidates in `peer.rs`, and the 10 s connect window in `session.rs`. The `test-roots` feature is never enabled by `build-core.sh` or the node.
+- [ ] **Step 3: Implement.** First check the pinned `turn-client-proto` against decision 3's three requirements and record the outcome in the PR; then `turn.rs`, relayed candidates in `peer.rs`, and the 10 s connect window in `session.rs`. The `test-roots` feature is never enabled by `build-core.sh` or the node. Task 2 offers IPv4 host candidates only, so an IPv6-only cellular network (NAT64) reaches the node through TURN alone; the relayed candidates here are what make it work.
 - [ ] **Step 4: CI.** New gating job `core turn` (ubuntu-latest): toolchain, `docker pull` the pinned coturn image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features test-roots --test turn_e2e -- --show-output`. Run — PASS.
 - [ ] **Step 5: Commit** `feat(core): TURN relay over UDP, TCP and TLS; MediaBlocked after one connect window`; `CLAUDE.md` gets the TURN layout and the new job.
 
