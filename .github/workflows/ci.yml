@@ -56,6 +56,7 @@ jobs:
       # The node's release build: connect-auth has neither insecure feature (cargo tree -f shows
       # the enabled features); the unit/integration tests above pin the refusal.
       - name: node build has no insecure connect-auth features
+        shell: bash
         run: |
           out=$(cargo tree -p connect-server -e normal,build -f '{p} {f}' | grep '^.*connect-auth ' || true)
           echo "$out"
