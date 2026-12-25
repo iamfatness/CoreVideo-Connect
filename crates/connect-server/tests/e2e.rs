@@ -364,6 +364,29 @@ async fn loopback_downlink_loses_no_frame() {
     }
 }
 
+/// Precondition for connect-core's `MediaLost` (no downlink RTP for 3 s): while nobody talks, a
+/// listener still gets a downlink packet for every 10 ms of RTP time (no gap, no DTX).
+#[tokio::test(flavor = "multi_thread")]
+async fn downlink_is_continuous_in_silence() {
+    let _serial = SERIAL.lock().await;
+    let node = node().await;
+    let b = join(node.ws, B).await;
+    let (from, missing0) = (b.received().0.len(), b.downlink_missing());
+    let t0 = Instant::now();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let elapsed = t0.elapsed();
+    let got = (b.received().0.len() - from) / FRAME;
+    let missing = b.downlink_missing() - missing0;
+    let want = (elapsed.as_millis() / 10) as usize;
+    println!("silence: {got} frames in {elapsed:?} (wall time holds {want}), {missing} missing");
+    assert_eq!(
+        missing, 0,
+        "a gap in the downlink's RTP time while nobody talks"
+    );
+    // Every 10 ms of the wall time arrived (a few frames of slack for the window's edges).
+    assert!(got + 3 >= want, "{got} frames in {want} frames of time");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn private_call_isolation() {
     let _serial = SERIAL.lock().await;

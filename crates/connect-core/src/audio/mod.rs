@@ -80,6 +80,14 @@ fn epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
+/// Linear sidetone gain for a level in dB (None or non-finite = off; at most 0 dB).
+fn sidetone_gain(db: Option<f32>) -> f32 {
+    match db {
+        Some(db) if db.is_finite() => 10f32.powf(db.min(0.0) / 20.0),
+        _ => 0.0,
+    }
+}
+
 /// Nanoseconds of `samples` at [`RATE`].
 pub(crate) fn samples_ns(samples: u64) -> u64 {
     samples * 1_000_000_000 / u64::from(RATE)
@@ -455,11 +463,9 @@ impl AudioPipe {
 
     /// Sidetone level in dB (None or non-finite = off; at most 0 dB). Heard on headset routes only.
     pub fn set_sidetone_db(&mut self, db: Option<f32>) {
-        let gain = match db {
-            Some(db) if db.is_finite() => 10f32.powf(db.min(0.0) / 20.0),
-            _ => 0.0,
-        };
-        self.ctl.sidetone.store(gain.to_bits(), Ordering::Relaxed);
+        self.ctl
+            .sidetone
+            .store(sidetone_gain(db).to_bits(), Ordering::Relaxed);
     }
 
     /// Incoming-call ring on or off (an on ring finishes its current burst when turned off).
@@ -528,5 +534,110 @@ impl AudioPipe {
 
     pub fn playout_mut(&mut self) -> &mut Playout {
         &mut self.playout
+    }
+}
+
+impl AudioPipe {
+    /// Splits the pipe for a session's two threads: the uplink side (capture frames) and the
+    /// playout side (packets in, render ring out). Each is owned by one thread; no lock between.
+    pub fn split(self) -> (UplinkSide, PlayoutSide) {
+        (
+            UplinkSide {
+                ctl: self.ctl.clone(),
+                frames: self.frames,
+            },
+            PlayoutSide {
+                ctl: self.ctl,
+                render: self.render,
+                playout: self.playout,
+            },
+        )
+    }
+
+    /// The pipe again, from the two sides of one [`AudioPipe::split`].
+    pub fn from_sides(up: UplinkSide, play: PlayoutSide) -> AudioPipe {
+        assert!(Arc::ptr_eq(&up.ctl, &play.ctl), "sides of one pipe");
+        AudioPipe {
+            ctl: play.ctl,
+            frames: up.frames,
+            render: play.render,
+            playout: play.playout,
+        }
+    }
+}
+
+/// The uplink thread's part of a split [`AudioPipe`].
+pub struct UplinkSide {
+    ctl: Arc<Ctl>,
+    frames: Consumer<CapturedFrame>,
+}
+
+impl UplinkSide {
+    /// The next 10 ms uplink frame, if one is complete.
+    pub fn take_frame(&mut self) -> Option<CapturedFrame> {
+        self.frames.pop().ok()
+    }
+
+    /// The thread the capture end unparks per 480 samples (None: nobody).
+    pub fn register(&mut self, t: Option<Thread>) {
+        self.ctl.uplink.set(t);
+    }
+
+    /// Counts a fault (the uplink thread caught a panic).
+    pub fn note_fault(&self) {
+        self.ctl.fault();
+    }
+}
+
+/// The playout thread's part of a split [`AudioPipe`].
+pub struct PlayoutSide {
+    ctl: Arc<Ctl>,
+    render: Producer<f32>,
+    playout: Playout,
+}
+
+impl PlayoutSide {
+    /// A downlink RTP packet (as [`AudioPipe::push_packet`]).
+    pub fn push_packet(&mut self, seq: u16, rtp_ts: u32, payload: &[u8]) {
+        self.playout.jitter_mut().push(seq, rtp_ts, payload);
+    }
+
+    /// Keeps the render ring filled.
+    pub fn fill(&mut self) {
+        self.playout.fill(&mut self.render);
+    }
+
+    /// The thread the render end unparks after every callback (None: nobody).
+    pub fn register(&mut self, t: Option<Thread>) {
+        self.ctl.playout.set(t);
+    }
+
+    /// Counts a fault (the playout thread caught a panic).
+    pub fn note_fault(&self) {
+        self.ctl.fault();
+    }
+
+    pub fn set_ear(&mut self, ear: Ear) {
+        self.ctl.ear.store(ear as u32, Ordering::Relaxed);
+        self.playout.set_ear(ear);
+    }
+
+    pub fn ring(&mut self, on: bool) {
+        self.playout.tones_mut().ring(on);
+    }
+
+    pub fn signal(&mut self) {
+        self.playout.tones_mut().signal();
+    }
+
+    /// As [`AudioPipe::set_sidetone_db`].
+    pub fn set_sidetone_db(&mut self, db: Option<f32>) {
+        self.ctl
+            .sidetone
+            .store(sidetone_gain(db).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn playout(&self) -> &Playout {
+        &self.playout
     }
 }

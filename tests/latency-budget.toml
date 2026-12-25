@@ -3,3 +3,8 @@
 # loopback, random talker phase) + 10 ms margin, rounded up.
 # emit = capture time of the onset sample; receive = decoded at arrival, client playout buffer subtracted.
 server_path_p95_ms = 44
+
+# connect-core path (phase 2 plan Task 2): talker capture of the onset sample to the core's device
+# rendering it, measured with JitterConfig::WIRED on a 5 ms software device. Server path gate 44 +
+# wired jitter floor 10 + one 5 ms IO period, rounded up.
+core_path_p95_ms = 60

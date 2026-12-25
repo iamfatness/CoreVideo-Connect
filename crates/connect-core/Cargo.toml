@@ -18,6 +18,29 @@ connect-rt.workspace = true
 opus.workspace = true
 rtrb.workspace = true
 uniffi = { workspace = true, features = ["macro-scaffolding"] }
+# Session (Task 2): wire messages, str0m WebRTC (aws-lc-rs, as the node and the test client), the
+# WSS control channel on its own small tokio runtime.
+connect-proto.workspace = true
+str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+# wss with an explicit rustls config only (no bundled roots): `__rustls-tls` is the feature the
+# root-bundling ones build on.
+tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["connect", "__rustls-tls"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["sink", "std"] }
+# One rustls provider process-wide (aws-lc-rs); the platform's trust store (plan decision 8).
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+if-addrs = "0.16.0"
+serde_json.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 chirp = { path = "../chirp" }
+# tests/session_e2e.rs: an in-process node, the headless test client, and the node tests' shared
+# helpers (`#[path] mod common`), which sign with the committed test key, so it must be trusted.
+connect-server = { path = "../connect-server" }
+connect-testclient = { path = "../connect-testclient" }
+connect-auth = { workspace = true, features = ["insecure-test-key", "insecure-loopback-http"] }
+base64.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
+tokio-util = "0.7.16"
