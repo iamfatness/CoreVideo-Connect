@@ -136,6 +136,25 @@ export function match(emits: number[], onsets: number[], maxMs = 600): (number |
   });
 }
 
+/** Fewest bursts a coverage window must hold: MIN_COVERAGE (0.9) then tolerates one late or lost burst
+ *  rather than none (5 bursts make 0.9 mean "zero misses"). Bursts are 2 s apart, so ~34 s of listening. */
+export const MIN_BURSTS = 15;
+export const COVERAGE_SECONDS = 34;
+
+/** Asserts `onsets` cover at least MIN_COVERAGE of `emits` (>= MIN_BURSTS of them); prints each burst's
+ *  send time and detected onset (ms from `from`) only when it falls short. */
+export function expectCoverage(label: string, emits: number[], onsets: number[], from: number): void {
+  const delays = match(emits, onsets);
+  const got = delays.filter((x) => x !== null).length;
+  console.log(`${label}: ${emits.length} bursts; detected ${got}/${emits.length}`);
+  const ratio = emits.length ? got / emits.length : 0;
+  if (emits.length < MIN_BURSTS || ratio < MIN_COVERAGE) {
+    console.log(`${label}: sent at ${JSON.stringify(emits.map((e) => Math.round(e - from)))} ms; heard at ${JSON.stringify(onsets.map((o) => Math.round(o - from)))} ms; missed ${JSON.stringify(emits.filter((_, i) => delays[i] === null).map((e) => Math.round(e - from)))}`);
+  }
+  expect(emits.length, `${label}: bursts in the window`).toBeGreaterThanOrEqual(MIN_BURSTS);
+  expect(ratio, `${label}: coverage ${got}/${emits.length}`).toBeGreaterThanOrEqual(MIN_COVERAGE);
+}
+
 /** Publishes one tally message for the show through the harness's fake CVP tally. */
 export async function publishTally(m: { status?: string; program?: number[]; preview?: number[]; known?: number[] }): Promise<void> {
   const sd = seed();

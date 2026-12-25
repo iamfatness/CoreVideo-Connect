@@ -1,9 +1,9 @@
 // Review Focus 4: a browser without mic permission joins listen-only, the panel says so, its talk
 // keys are disabled, and it still hears the party line.
 import { expect, test } from "@playwright/test";
-import { heard, join, latch, match, MIN_COVERAGE } from "./helpers";
+import { COVERAGE_SECONDS, expectCoverage, heard, join, latch } from "./helpers";
 
-const SECONDS = 20;
+const SECONDS = COVERAGE_SECONDS;
 
 test("no mic: joins listen-only, talk keys disabled, hears A", async ({ browser }) => {
   const d = await join(browser, "d", "deny");
@@ -29,9 +29,6 @@ test("no mic: joins listen-only, talk keys disabled, hears A", async ({ browser 
   await d.waitForTimeout(SECONDS * 1000);
   const emits = (await a.evaluate(() => window.__connectTest!.emits())).filter((t) => t >= from + 100 && t <= Date.now() - 1000);
   const hd = await heard(d, "no-mic-d");
-  const got = match(emits, hd.onsetsWall).filter((x) => x !== null).length;
-  console.log(`no mic: ${emits.length} bursts; listen-only D detected ${got}`);
-  expect(emits.length).toBeGreaterThanOrEqual(SECONDS / 2 - 2);
-  expect(got / emits.length).toBeGreaterThanOrEqual(MIN_COVERAGE);
+  expectCoverage("no mic: listen-only D", emits, hd.onsetsWall, from);
   for (const p of [a, d]) await p.context().close();
 });
