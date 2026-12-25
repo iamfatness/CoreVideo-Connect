@@ -138,7 +138,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   private-call isolation through the real codec (zero tolerance: any chirp detection, or a signal above
   -60 dBFS RMS, at a listener who must not hear fails; an allowed listener may miss at most 10%),
   server-path latency (60 bursts, talker phase swept across the tick, p95 within
-  `tests/latency-budget.toml`; prints p50/p95, shown in CI by `--show-output`) and 5% uplink loss (90% still detected, no sample
+  `tests/latency-budget.toml` `server_path_p95_ms`; prints p50/p95, shown in CI by `--show-output`) and 5% uplink loss (90% still detected, no sample
   outside [-1, 1]). Phase 1 gates on a seven-member show (one feed, one IFB, all-talk, a
   controller), same zero-tolerance rules: `feed_isolation_through_codec` (the publisher's chirp feed
   reaches exactly its assigned listeners; the publisher itself, though assigned, and everyone else
@@ -147,7 +147,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   12 +/- 1.5 dB while the IFB is keyed and is back within 1.5 dB within 50 ms of key up),
   `all_talk_heard_on_each_channel` (every listener of each talk channel hears; a channel the talker
   may only listen to does not), `mic_kill_silences_latched_talker` (heard while latched, nothing from
-  20 ms after the kill although the talker keeps sending, never disconnected). The harness check
+  20 ms after the kill although the talker keeps sending, never disconnected),
+  `downlink_is_continuous_in_silence` (a listener on a silent show gets a downlink packet for every
+  10 ms of RTP time for 10 s: no gap, no DTX; connect-core's `MediaLost` rule relies on it). The harness check
   `loopback_downlink_loses_no_frame` (four clients, 20 s, no gap in the node's RTP time at any of
   them) guards the test client's socket reader. A must-hear line prints which bursts were missed (the
   first ones: warm-up; a run: a stall; scattered: loss). Talkers run one at a time: `detect_onsets` merges overlapping probes
@@ -195,7 +197,39 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (process epoch). `tests/audio.rs` also covers encoder settings, every jitter rule, odd device
   frame counts (256, 1024, 441: exact uplink frames, continuous render, 0 underruns after warm-up)
   and a probe through `SoftDevice` + playout (every burst detected). Its tests build libopus
-  (CMake). `uniffi` (pinned exactly in the workspace) scaffolding is set up for the later tasks
+  (CMake). `uniffi` (pinned exactly in the workspace) scaffolding is set up for the later tasks.
+  Task 2, `src/session.rs` + `src/net/`: `Session::join(node_ws, token, ice, opts, pipe, events)
+  -> Result<Session, (JoinError, AudioPipe)>` (blocking; runs its own one-worker tokio runtime
+  `cc-ctl`; call it off async workers) and `close(self) -> AudioPipe`: the pipe comes back on every
+  error and on close. `MediaOptions { jitter, connect_window (10 s), test: TestNet }`,
+  `JoinError { Refused(ErrorCode), MediaTimeout, Network }`, `SessionEvent { Msg(ServerMsg),
+  Closed(CloseReason { WsClosed, MediaLost }) }` on a `std::sync::mpsc::Sender`, each close once;
+  `send(ClientMsg)`, `set_tx` (the local talk gate), `set_ear`/`ring`/`signal`/`set_sidetone_db`
+  (commands to the playout thread), `node_clock()`, `welcome()`. Join: `ws://` only to a loopback
+  node, `wss://` with rustls (aws-lc-rs, `rustls-platform-verifier`, `__rustls-tls`, no bundled
+  roots); `Hello`/`Welcome` (an `Error` is `Refused`), then ICE + DTLS within the connect window
+  (`MediaTimeout`). `net/control.rs`: the reader reads the whole time (pongs to the `NodeClock`,
+  the rest to `events`), the writer sends and pings every 2 s. `net/clock.rs` `NodeClock`
+  (`on_pong`, `to_node_ms(Instant)`, `rtt_ms()`, `pongs()`: offset of the minimum-RTT pong of the
+  last 10 s; client times are `host_ns` in ms). `net/peer.rs`: one `SendRecv` audio m-line, socket
+  bound `0.0.0.0:0`, host candidates from `if-addrs` (IPv4 non-loopback; loopback only for a
+  loopback node), str0m reordering off, a datagram's destination is the address the OS routes to
+  its source from. `net/threads.rs`, each at real-time priority (`connect_rt`): `cc-sock-rx`
+  (blocking `recv_from`, no timeout) -> channel -> `cc-net` (owns the `Rtc`, woken by a 1-byte
+  datagram from a loopback waker socket; writes uplink frames; hands downlink frames to the
+  playout; `MediaLost` = no downlink RTP for 3 s after connecting), `cc-uplink` (unparked by the
+  capture end per frame; encodes while tx is on; RTP time follows the capture clock),
+  `cc-playout` (unparked by the render end and per packet; jitter + render ring). The pipe is
+  split for the session (`AudioPipe::split` -> `UplinkSide` + `PlayoutSide`, `from_sides`), one
+  side per thread, no lock. `tests/session_e2e.rs` (node from `run_for_test`, the node tests'
+  `common` module by `#[path]`, cores on a 240-frame `SoftDevice`, one test at a time): hears its
+  channel (>= 90%), isolated from the other (0 detections, < -60 dBFS; positive control),
+  sends nothing with tx off, core-path latency (60 bursts, phase swept, emit = test client
+  capture of the onset, receive = the core device's render time of it, `JitterConfig::WIRED`,
+  p95 within `tests/latency-budget.toml` `core_path_p95_ms = 60`: server gate 44 + wired jitter floor 10 +
+  one 5 ms IO period, rounded up), 5% uplink loss (>= 90%), node clock within 2 ms on loopback,
+  no socket read timeout, and close reasons (node shutdown -> `WsClosed`; downlink dropped 3 s
+  -> `MediaLost`; bad token -> `Refused(BadToken)` with the pipe, which joins again)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at

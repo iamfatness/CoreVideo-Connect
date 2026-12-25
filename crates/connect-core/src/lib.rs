@@ -14,5 +14,7 @@
 //! never does (no UniFFI buffer or panic shim on the IO thread).
 
 pub mod audio;
+pub mod net;
+pub mod session;
 
 uniffi::setup_scaffolding!();
