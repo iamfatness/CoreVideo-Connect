@@ -43,6 +43,14 @@ decisions 2026-12-24 (quoted under Global Constraints).
   overrides in advance, and those carry over to the real member on acceptance. Revoking the invite
   removes the row. Invited rows cannot join and get no link. (4) Recurring shows keep assignments as
   today. (5) No explanatory UI copy: labels, values, actions and status only.
+- **Owner answers, 2026-12-24 (binding):** (A) Add crew is one control: type an email (a new person
+  gets an invite) or pick an existing org member from a searchable list (name and email), so
+  Microsoft members are found. Picking a member takes the existing-member path. A typed email finds an
+  existing member only through a verified email. (B) When an invite expires or is revoked, its
+  prepared settings are **kept**. Re-inviting the same email for the same show restores them. They are
+  keyed safely, never applied to a different person without an invite that person accepted, kept for
+  a defined time and audited on restore. (C) Invites for every show appear as Invited on every show's
+  Crew grid.
 - **Never on air:** nothing here disconnects or re-routes a connected member. Invited rows are not
   in the node config. A carry-over adds a member to the node config and touches no other member's
   rows. Guarded saves on live shows work as today (`liveConfirm`).
@@ -80,17 +88,37 @@ decisions 2026-12-24 (quoted under Global Constraints).
 4. **The person already has a member row** (present, or `gone_at` while live): their row wins and
    keeps its settings. The invited row is dropped. A member who may be on air is never re-keyed.
 5. **Expired, revoked or lapsed invite** (creator lost standing, `orgInviteOk`): it leaves the crew
-   list, and Connect drops the row with its overrides. Nothing is resurrected later: a used invite is
-   never sent as an invite entry, and `from_invite` only converts an existing invited row.
+   list. Connect removes the Invited row from the grid (it does not show it as Expired) and **parks**
+   its settings (role, overrides, tally pin) in `parked_invited`, keyed by **(show, normalised invite
+   email)**. An invite without an email is not parked.
+   - **Restore:** a later invite entry for the same show with the same email that has no row yet gets
+     a new Invited row with the parked settings. References to channels, feeds or IFBs that no longer
+     exist are stripped. The parked entry is deleted, and the row carries `restored_at`. It is still
+     only an Invited row: it becomes a person's member row only through `from_invite`, that is, an
+     invite that person accepted (decision 3). Parked settings are never applied straight to a person.
+   - **Retention:** a parked entry is kept until it is restored, the show is archived (reconcile
+     clears it), 90 days pass after parking (`PARK_TTL_S = 7_776_000`, purged by the existing cron),
+     or a newer park for the same key replaces it.
+   - **Audit:** Connect logs every restore (`invited settings restored`, show and member id, never
+     the email). Manage audits `connect.crew.restore` (target the show, detail the invite id) when
+     R68's post-commit view shows the new row with `restored_at`. A restore made through an Org →
+     Invites link is recorded by the Connect log line only.
+   - Rejected: keeping the row as "Expired" with Re-invite (that would put a second state in the
+     grid). Rejected: keying by invite id (a re-invite is a new invite id). Rejected: keying by person
+     (an invitee has no person yet).
+   - A used invite is never sent as an invite entry, and it is never parked.
 6. **Which invites appear:** every open org invite whose `products` include `connect` and whose
-   `shows` is null or names the show. Org → Invites links count as well as Add crew ones, the same
-   rule as members. Name = the invite email, else `Invite link`.
+   `shows` is null or names the show (all-shows invites appear on every show: owner answer C). Org →
+   Invites links count as well as Add crew ones, the same rule as members. Name = the invite email,
+   else `Invite link`.
 7. **Invited rows in the node config:** excluded (`resolveConfig`). They are validated as
    prospective people (`prospectiveConfig`), so a carry-over can never produce an invalid config. An
    invited row cannot publish a feed or be IFB talent (`missing_member`, as for any absent member).
-8. **R68 matching:** `person_id` (picked from the roster) or `email`. An email selects an existing
-   member only through a **verified** email (platform Q4). Otherwise it makes an invite. Two verified
-   members with that email give 409 `ambiguous`.
+8. **R68 matching (owner answer A):** one control. A member picked from the searchable org list
+   (R15, name and email, Microsoft members included) sends `person_id` and takes the
+   existing-member path. A typed `email` selects an existing member only through a **verified** email
+   (platform Q4); otherwise it makes an invite. Two verified members with that email give 409
+   `ambiguous`.
 9. **Existing member path:** one guarded `UPDATE`: `products` ∪ `connect`, `shows` ∪ show (null
    stays null), `crew_role` set only when it was null (an org-wide role is never overwritten).
    Audited `membership.update` (detail the changed keys) plus `connect.crew.add` (detail
@@ -124,7 +152,10 @@ decisions 2026-12-24 (quoted under Global Constraints).
    second extends it) and one Invited row. Test `add_crew_twice_extends_one_invite` (Task 5).
 4. **An unverified (Microsoft) member owns the typed email.** No membership changes; an invite is
    made. Test `add_crew_unverified_email_makes_invite` (Task 5).
-5. **Add crew on a show at 100 members.** It is refused before anything commits, so the show's
+5. **An invite expires, then the same email is re-invited after the producer has deleted a channel the
+   parked overrides named.** The settings are restored without the dangling reference, and the write
+   validates. Test `restore_strips_removed_channels` (Task 3).
+6. **Add crew on a show at 100 members.** It is refused before anything commits, so the show's
    Manage calls keep working. Test `add_crew_refused_at_capacity_commits_nothing` (Task 5).
 
 ## File structure
@@ -133,9 +164,10 @@ Connect (`D:/dev/CoreVideo-Connect`, `services/connect`):
 - `src/adminApi.ts`: contract. `CrewInvite`, `CrewEntry`, `from_invite`, `AdminShow` member
   `kind | invite`.
 - `src/validate.ts`: `parseCrew` accepts both entry shapes; `INVITE_ID`.
-- `migrations/0007_invited_members.sql`: members table rebuilt with kind `invited` and column `invite`.
-- `src/db.ts`: `MemberRec.invite`, read and write of `invite`, `resolveConfig` excludes invited,
-  `prospectiveConfig`.
+- `migrations/0007_invited_members.sql`: members table rebuilt with kind `invited` and columns
+  `invite`, `email` and `restored_at`; new table `parked_invited`.
+- `src/db.ts`: `MemberRec.invite/email/restored_at`, `Model.parked`, read and write of both,
+  `resolveConfig` excludes invited, `prospectiveConfig`, `purgeParked`.
 - `src/roles.ts`: `MemberRow.kind` widened.
 - `src/showAdmin.ts`: `reconcile` (carry-over, invited rows), `configWrite` and `enableShow`
   validate `prospectiveConfig`, `view` (invited rows, `invite`).
@@ -170,16 +202,18 @@ export type CrewMember = {
   from_invite?: string | null;
 };
 /** An open org invite that would make its holder crew of the show. */
-export type CrewInvite = { invite_id: string; name: string; crew_role: CrewRole | null };
+export type CrewInvite = { invite_id: string; name: string; email: string | null; crew_role: CrewRole | null };
+// email: the invite's email, lower-cased and trimmed by Manage (the park/restore key); null when the invite has none.
 export type CrewEntry = CrewMember | CrewInvite;
 // Every ConnectAdminApi org method: `crew: CrewEntry[]` (was CrewMember[]).
-// AdminShow.members[i]: kind "person" | "guest_link" | "invited"; invite: string | null (the i_ id, invited only).
+// AdminShow.members[i]: kind "person" | "guest_link" | "invited"; invite: string | null (the i_ id, invited only);
+//   restored_at: number | null (Unix s; invited rows restored from parked settings).
 // For an invited row, `effective` is the config they would get as a person, with person: null.
 ```
 
 - Ids: `INVITE_ID = /^i_[A-Za-z0-9_-]{16}$/` (Manage `newId("i")`), the same as Manage `ID_RE.i`.
 - Connect `parseCrew` keys: `{person_id, name, crew_role}`, `{person_id, name, crew_role,
-  from_invite}` or `{invite_id, name, crew_role}`. Any other key set, a duplicate person or invite
+  from_invite}` or `{invite_id, name, email, crew_role}` (email: null or lower-case, at most 320, one `@`). Any other key set, a duplicate person or invite
   id, or a `from_invite` equal to an `invite_id` in the same list → 400 `crew`.
 - Manage R68 request: `{email?: string, person_id?: string, crew_role: "td"|"a1"|"a2"|"gfx"|"producer"|null,
   org_role?: "member"|"admin"|"owner"}`, exactly one of `email` and `person_id` (else 400 `bad-target`).
@@ -234,24 +268,26 @@ it("parse_crew_accepts_people_invites_and_from_invite", () => {
   const crew = parseCrew([
     { person_id: p, name: "Ann", crew_role: "td" },
     { person_id: q, name: "Bo", crew_role: null, from_invite: "i_" + "B".repeat(16) },
-    { invite_id: inv, name: "cy@example.com", crew_role: "a1" },
+    { invite_id: inv, name: "cy@example.com", email: "cy@example.com", crew_role: "a1" },
   ]);
   expect(crew[0]).toEqual({ person_id: p, name: "Ann", crew_role: "td", from_invite: null });
   expect(crew[1]).toMatchObject({ from_invite: "i_" + "B".repeat(16) });
-  expect(crew[2]).toEqual({ invite_id: inv, name: "cy@example.com", crew_role: "a1" });
+  expect(crew[2]).toEqual({ invite_id: inv, name: "cy@example.com", email: "cy@example.com", crew_role: "a1" });
 });
 it("parse_crew_refuses_bad_invite_entries", () => {
   const inv = "i_" + "A".repeat(16);
   for (const bad of [
-    [{ invite_id: "inv_x", name: "a", crew_role: null }],
-    [{ invite_id: inv, name: "a", crew_role: null }, { invite_id: inv, name: "b", crew_role: null }],
-    [{ invite_id: inv, person_id: personId(), name: "a", crew_role: null }],
-    [{ person_id: personId(), name: "a", crew_role: null, from_invite: inv }, { invite_id: inv, name: "b", crew_role: null }],
+    [{ invite_id: "inv_x", name: "a", email: null, crew_role: null }],
+    [{ invite_id: inv, name: "a", email: "Upper@Example.com", crew_role: null }],
+    [{ invite_id: inv, name: "a", crew_role: null }],
+    [{ invite_id: inv, name: "a", email: null, crew_role: null }, { invite_id: inv, name: "b", email: null, crew_role: null }],
+    [{ invite_id: inv, person_id: personId(), name: "a", email: null, crew_role: null }],
+    [{ person_id: personId(), name: "a", crew_role: null, from_invite: inv }, { invite_id: inv, name: "b", email: null, crew_role: null }],
     [{ person_id: personId(), name: "a", crew_role: null, from_invite: "x" }],
   ]) expect(() => parseCrew(bad)).toThrow(/crew/);
 });
 it("invite_entry_without_name_is_named_invite_link", () => {
-  expect(parseCrew([{ invite_id: "i_" + "A".repeat(16), name: "", crew_role: null }])[0]).toMatchObject({ name: "Invite link" });
+  expect(parseCrew([{ invite_id: "i_" + "A".repeat(16), name: "", email: null, crew_role: null }])[0]).toMatchObject({ name: "Invite link" });
 });
 ```
 
@@ -288,11 +324,17 @@ git commit -m "Connect contract: invite crew entries and from_invite"
 
 **Interfaces:**
 - Consumes: Task 1 types.
-- Produces: `MemberRec = MemberRow & { invite: string | null; overrides; gone_at }`, with `MemberRow.kind: "person" | "guest_link" | "invited"`; `resolveConfig(m: Model): ShowConfig` (invited excluded, the node's config); `prospectiveConfig(m: Model): ShowConfig` (every member; each invited row resolved as kind `person` with placeholder person `p_` + the 16 characters after `mb_`, for validation only).
+- Produces: `MemberRec = MemberRow & { invite: string | null; email: string | null; restored_at: number | null; overrides; gone_at }`;
+  `Model.parked: ParkedRec[]` with `ParkedRec = { email: string; role: RoleId | null; tally_pin: number | null; overrides: Overrides; parked_at: number }`
+  (loaded in `loadShow`'s batch, rewritten by `writeModel` under the same version guard, never in any config);
+  `purgeParked(db: D1Database, now: number): Promise<number>` (deletes entries with `parked_at <= now - PARK_TTL_S`; wired into the existing cron beside `purgeGoneMembers`); with `MemberRow.kind: "person" | "guest_link" | "invited"`; `resolveConfig(m: Model): ShowConfig` (invited excluded, the node's config); `prospectiveConfig(m: Model): ShowConfig` (every member; each invited row resolved as kind `person` with placeholder person `p_` + the 16 characters after `mb_`, for validation only).
 
 Migration: `PRAGMA defer_foreign_keys = true;` then `members_new` is created with the 0005 columns
 plus `invite TEXT`. CHECKs: `kind IN ('person','guest_link','invited')`, `(kind = 'person') = (person
-IS NOT NULL)`, `(kind = 'invited') = (invite IS NOT NULL)`, `gone_at IS NULL OR kind = 'person'`. Rows
+IS NOT NULL)`, `(kind = 'invited') = (invite IS NOT NULL)`, `gone_at IS NULL OR kind = 'person'`, `(email IS NULL AND restored_at IS NULL) OR kind =
+'invited'`. `parked_invited(show_id TEXT NOT NULL REFERENCES shows (id), email TEXT NOT NULL, role,
+tally_pin, overrides TEXT NOT NULL (JSON), parked_at INTEGER NOT NULL, PRIMARY KEY (show_id, email))
+STRICT`. Rows
 are copied with `invite = NULL`, then `DROP TABLE members`, `ALTER TABLE members_new RENAME TO
 members`, and both indexes are recreated: `members_person` as in 0005, plus `members_invite ON
 members (show_id, invite) WHERE invite IS NOT NULL`. The header comment says what happens to existing
@@ -312,6 +354,10 @@ it("invited_row_round_trips_and_is_not_in_node_config", async () => {
   expect(back.members.find((x) => x.kind === "invited")?.invite).toBe("i_" + "A".repeat(16));
   expect(resolveConfig(back).members.some((x) => x.name === "cy@example.com")).toBe(false);
   expect(validateShowConfig(prospectiveConfig(back))).toBeNull();
+});
+it("parked_settings_round_trip_and_purge_after_90_days", async () => {
+  // writeModel with model.parked [{email: "cy@example.com", role: "talent", overrides, tally_pin: 7, parked_at: T0}] → loadShow returns it;
+  // purgeParked(env.DB, T0 + 7_776_000 - 1) keeps it; purgeParked(env.DB, T0 + 7_776_000) deletes it
 });
 it("members_table_refuses_inconsistent_invited_rows", async () => {
   // direct INSERTs: kind 'invited' with person set, kind 'invited' without invite, kind 'person' with invite,
@@ -351,14 +397,18 @@ git commit -m "Connect: invited members stored, never in node config"
 
 `reconcile` order (one pure pass; the caller's `configWrite` makes it atomic):
 1. For each person entry with no person row (present or gone), whose `from_invite` names an invited
-   row: change that row in place to `kind 'person'`, `person`, `invite = null`, `name`. Keep `id`,
+   row: change that row in place to `kind 'person'`, `person`, `invite = email = restored_at = null`, `name`. Keep `id`,
    `role`, `overrides` and `tally_pin`.
 2. For each person entry that has a person row and whose `from_invite` names an invited row: drop
    the invited row.
 3. Person rows: today's rule (rename, `gone_at`, drop).
 4. Invited rows whose invite is not an invite entry (and was not converted): drop at once (never
-   live). Rows still listed: `name` follows the entry.
-5. New invite entries: push `{kind: "invited", invite, name, role: defaultRole(crew_role)}`.
+   live). When the row has an `email`, park its role, overrides and tally pin under (show, email),
+   replacing any older park. Rows still listed: `name` follows the entry.
+5. New invite entries: when a park exists for (show, `email`), push an Invited row with the parked
+   settings (refs stripped), `restored_at = now`, and delete the park. Otherwise push `{kind:
+   "invited", invite, email, name, role: defaultRole(crew_role)}`. When `show.archived`, set
+   `parked = []`.
 6. New person entries: today's rule. Then the cap check over all rows (`CREW_TOO_LARGE`).
 
 - [ ] **Step 1: Write the failing tests**
@@ -388,6 +438,21 @@ it("stale_from_invite_converts_nothing", async () => {
 it("revoked_or_expired_invite_drops_row_and_its_overrides", async () => {
   // invited row I with overrides; crew without I (live and not live) → no row, no assigns/member_feeds/member_ifbs rows for its id
 });
+it("expired_invite_parks_and_reinvite_restores", async () => {
+  // invited row I (email cy@example.com) with role talent, overrides, tally_pin 7 → crew without I → no row, model.parked has it;
+  // crew with new invite I2 for cy@example.com → Invited row with those settings, restored_at set, parked empty
+});
+it("restore_strips_removed_channels", async () => {
+  // park with an override on channel 5; putChannels removes 5; re-invite → restored overrides lack channel 5; write validates
+});
+it("parked_settings_never_reach_a_person_without_from_invite", async () => {
+  // park for cy@example.com; crew [{person_id: P, name: "cy@example.com", from_invite: null}] → P gets a fresh row with default role; park kept
+});
+it("other_show_or_other_email_never_restores", async () => {
+  // park on show S for cy@; invite cy@ on show T → fresh row on T; invite dee@ on S → fresh row; S park kept
+});
+it("invite_without_email_is_not_parked", async () => {});
+it("archiving_the_show_clears_parked_settings", async () => {});
 it("invites_count_toward_100_members", async () => {
   // 99 people + 2 invite entries → 409 crew_too_large; getShow still answers (overCap)
 });
@@ -413,7 +478,8 @@ Expected: FAIL.
 - [ ] **Step 3: Implement the `reconcile` steps above, the validation switch and the view**
 
 `view`: the members filter stays `gone_at === null`. For invited rows `effective` is taken from
-`prospectiveConfig(m)` with `person: null`. `invite` is set on invited rows only.
+`prospectiveConfig(m)` with `person: null`. `invite` and `restored_at` are set on invited rows only.
+A restore logs `{"msg":"invited settings restored", show, member}` (no email).
 
 - [ ] **Step 4: Run every test**
 
@@ -454,6 +520,7 @@ Snapshot additions, in the same `db.batch`:
   json_type(i.products) = 'array' AND EXISTS (SELECT 1 FROM json_each(i.products) WHERE value =
   'connect') ORDER BY i.created_at, i.id`.
 
+Each invite entry sends `email` lower-cased and trimmed (as `parseInviteEmail` stores it), or null.
 Shows parse fails closed (`CrewUnavailable`), as for members. `crewOf` filters invites like members
 and lists people first, then invites, with `MAX_CREW` over the total.
 
@@ -468,7 +535,7 @@ syncs the invite's shows (or `"all"` when null). R11 and the sign-in run it thro
 it("crew_lists_open_connect_invites_for_the_show", async () => {
   // invites: open connect [S] (email), open connect null (no email), open pro-only, revoked, expired, used,
   // owner invite whose creator was demoted → crewFor(S) invite entries exactly the first two,
-  // names "x@example.com" and "Invite link", crew_role as stored
+  // names "x@example.com" and "Invite link", email "x@example.com" and null, crew_role as stored
 });
 it("crew_names_the_accepted_invite_as_from_invite", async () => {
   // accept invite I (connect, [S]) as P → crewFor(S) has {person_id: P, ..., from_invite: I} and no {invite_id: I}
@@ -527,7 +594,7 @@ with null refused as `bad-target`; `person_id` against `ID_RE.p`) → `getShow` 
 `members.length >= 100` → 409 `crew_too_large`) → target resolution (`person_id`: the org's member or
 404; `email`: verified members of the org with `lower(people.email) = email`, LIMIT 2, two → 409
 `ambiguous`) → member path or invite path → one `connect.crew.add` audit row → a fresh `getShow` for
-`connect`.
+`connect`; when its new invited row has `restored_at`, a `connect.crew.restore` audit row too.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -565,6 +632,12 @@ describe("R68 add crew", () => {
   it("connect_down_before_commit_is_503_and_commits_nothing", async () => {});
   it("connect_down_after_commit_answers_with_connect_null", async () => {});
   it("acting_platform_admin_is_audited_as_platform", async () => {});
+  it("reinvite_after_revoke_audits_restore", async () => {
+    // R68 invite → R20 revoke → R68 same email → answer connect member has restored_at; audit connect.crew.restore detail the new invite id
+  });
+  it("picked_microsoft_member_takes_member_path", async () => {
+    // member with unverified Microsoft email → R68 {person_id} → 200 added "member"; no invite
+  });
   it("revoked_invite_row_leaves_the_grid", async () => {
     // R68 invite → R20 revoke → R52 getShow: no invited row
   });
@@ -608,11 +681,13 @@ matrix, `pill`, `field`, `linkOnce`).
 - Produces: UI only.
 
 UI (labels, values, actions and status only; no sentences):
-- Crew tab, above the counts: a form **Add crew** with fields **Email** (`input type=email` and a
-  `datalist` of R15 people as `name <email>`; picking one sends `person_id`), **Crew role** (None,
-  TD, A1, A2, GFX, Producer) and **Org role** (Member default, Admin, plus Owner only for owners;
-  hidden while a listed person is picked). Button **Add**.
-- Result flash: `Added: <name>`, `Invite updated`, or the invite URL through `linkOnce` with
+- Crew tab, above the counts: a form **Add crew** with one control, **Email or member**: an ARIA
+  combobox that filters R15 people by name or email as you type (every member, Microsoft included;
+  each option shows name and email, plus `Crew` when already crew of this show). Picking an option
+  sends `person_id`; anything else typed is sent as `email`. Then **Crew role** (None, TD, A1, A2,
+  GFX, Producer) and **Org role** (Member default, Admin, plus Owner only for owners; hidden while a
+  member is picked). Button **Add**.
+- Result flash: `Added: <name>`, `Invite updated`, `Settings restored` (beside the link when new), or the invite URL through `linkOnce` with
   **Copy link** (shown once, like guest links). Errors are short status labels through
   `connectError`: `Already crew`, `Suspended`, `Owner only`, `Show full`, `Two people have this
   email`, `Intercom unavailable`.
@@ -633,6 +708,9 @@ it("org_invites_have_no_explanatory_hints", async () => {
   expect(html).not.toContain("verified address joins");
   expect(html).not.toContain("Whoever opens the link");
   expect(html).not.toContain("invite-email-hint");
+});
+it("add_crew_combobox_filters_members_by_name_or_email", () => {
+  // model helper crewCandidates(people, show, "ann") → matches name "Ann Lee" and email "x.ann@y"; picked → {person_id}
 });
 it("grid_view_marks_invited_rows_and_counts_them", () => {
   const g = gridView(showWith([{ kind: "invited", invite: "i_" + "A".repeat(16), name: "cy@example.com" }]));
@@ -684,7 +762,9 @@ git commit -m "Manage Crew tab: Add crew, Invited rows, Revoke invite; drop invi
 ## Self-review
 
 - **Owner decisions:** (1) Task 5 (both paths, org role default member) and Task 6 (form). (2) Task 5
-  `url` once, Task 6 Copy link, no email sent anywhere. Auto-accept untouched and synced (Task 4).
+  `url` once, Task 6 Copy link, no email sent anywhere. Owner answers: (A) Task 6 combobox and Task 5
+  `picked_microsoft_member_takes_member_path`; (B) decision 5, the Tasks 2-3 park, restore and
+  retention tests, and the Task 5 restore audit; (C) decision 6. Auto-accept untouched and synced (Task 4).
   (3) Tasks 2-3 (invited rows, carry-over, revoke removes), Task 6 (rows, editor, Revoke), Task 3
   `invited_row_is_never_joinable`. (4) No per-episode state is added: assignments live on membership
   and show as today. (5) Task 6 copy list and hint removal test.
