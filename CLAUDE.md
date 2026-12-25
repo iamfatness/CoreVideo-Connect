@@ -340,6 +340,24 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   `enableShow`; per-member overrides; feeds and IFBs. Crew reconcile never cuts audio: a person who
   leaves the crew while the show is live is marked gone (kept in the node config, refused joins,
   hidden from Manage) and purged when the placement ends (cron) or at once when nothing is live.
+  Invited crew (Add crew plan, `migrations/0007_invited_members.sql`): Manage's crew list also carries
+  open org invites (`{invite_id, name, email, crew_role}`) and, on people, `from_invite` (the invite
+  they accepted). Each invite is a member row `kind 'invited'` (`invite` = the `i_` id, no person):
+  producers prepare role, overrides and tally PIN; it is never in the node config (`resolveConfig`),
+  cannot join, take a guest link, publish a feed or be IFB talent, and is validated as the person it
+  would become (`prospectiveConfig`). Only `from_invite` carries it over (same member id and
+  settings, the accepter's name; names and emails are never matched): whoever accepts the link
+  inherits the prepared settings. `invite` stays on the person row as provenance, unique per show
+  across kinds, so a stale Manage call still listing the invite keeps that row. An invite that
+  leaves the list (expired, revoked, lapsed) drops its row and parks its settings in
+  `parked_invited` under (show, email); a later invite for the same show and email restores them
+  (`restored_at`, logged without the email). Parked settings go when restored, replaced, the show is
+  archived, or 90 days after parking (`PARK_TTL_S`, cron `purgeParked`). Invite emails
+  (`members.email`, `parked_invited.email`) are PII held by Connect: never logged, shown only in the
+  Manage admin view, kept only as above. The invite email is also the Invited row's name
+  (`members.name`, from Manage's entry) until the person accepts and the row takes their name.
+  Every row counts toward the 100-member cap (`AdminShow.members_total`). Any later table rebuild uses 0007's holding-table recipe (copy out,
+  DROP, CREATE, copy back; never RENAME, which leaves deferred foreign-key violations).
   An archived show refuses guest links (404) and signed-in joins (403). A guest `200` also returns `rejoin` (128-bit,
 only its SHA-256 in `guest_rejoins`, bound to link + member + name, 12 h); `POST /api/guest {code, rejoin}`
 re-mints a token without consuming a use, even on a used-up link, while the link is unrevoked and unexpired

@@ -9,6 +9,7 @@ import type * as api from "../src/adminApi";
 import { ConnectAdmin } from "../src/rpc";
 import { SEED_CHANNELS, SEED_ROLES } from "../src/roles";
 import { purgeGoneMembers } from "../src/showAdmin";
+import { parseCrew } from "../src/validate";
 import { personJoin } from "../src/join";
 import type { AccessClaims } from "../src/platform-verify";
 import type { Assign as PAssign } from "../../../web/src/protocol/Assign";
@@ -380,6 +381,55 @@ describe("ConnectAdmin show model", () => {
       Same<api.MemberConfig, PMemberConfig>,
     ] = [true, true, true, true, true, true];
     expect(checks.every(Boolean)).toBe(true);
+  });
+
+  it("parse_crew_accepts_people_invites_and_from_invite", () => {
+    const p = personId(), q = personId(), inv = "i_" + "A".repeat(16);
+    const crew = parseCrew([
+      { person_id: p, name: "Ann", crew_role: "td" },
+      { person_id: q, name: "Bo", crew_role: null, from_invite: "i_" + "B".repeat(16) },
+      { invite_id: inv, name: "cy@example.com", email: "cy@example.com", crew_role: "a1" },
+    ]);
+    expect(crew[0]).toEqual({ person_id: p, name: "Ann", crew_role: "td", from_invite: null });
+    expect(crew[1]).toMatchObject({ from_invite: "i_" + "B".repeat(16) });
+    expect(crew[2]).toEqual({ invite_id: inv, name: "cy@example.com", email: "cy@example.com", crew_role: "a1" });
+  });
+
+  it("parse_crew_refuses_bad_invite_entries", () => {
+    const inv = "i_" + "A".repeat(16);
+    for (const bad of [
+      [{ invite_id: "inv_x", name: "a", email: null, crew_role: null }],
+      [{ invite_id: inv, name: "a", email: "Upper@Example.com", crew_role: null }],
+      [{ invite_id: inv, name: "a", crew_role: null }],
+      [{ invite_id: inv, name: "a", email: null, crew_role: null }, { invite_id: inv, name: "b", email: null, crew_role: null }],
+      [{ invite_id: inv, person_id: personId(), name: "a", email: null, crew_role: null }],
+      [{ person_id: personId(), name: "a", crew_role: null, from_invite: inv }, { invite_id: inv, name: "b", email: null, crew_role: null }],
+      [{ person_id: personId(), name: "a", crew_role: null, from_invite: "x" }],
+      [{ invite_id: inv, name: "a", email: "a".repeat(309) + "@example.com", crew_role: null }],
+      [{ invite_id: inv, name: "a", email: "a@b@example.com", crew_role: null }],
+      [{ invite_id: inv, name: "a", email: null, crew_role: "bad" }],
+      [{ invite_id: inv, name: "b", email: null, crew_role: null }, { person_id: personId(), name: "a", crew_role: null, from_invite: inv }],
+      [{ invite_id: inv, name: "a", email: "cy@example.com", crew_role: null }, { invite_id: "i_" + "B".repeat(16), name: "b", email: "cy@example.com", crew_role: null }],
+    ]) expect(() => parseCrew(bad)).toThrow(/crew/);
+    // Two invites without an email are fine.
+    expect(parseCrew([{ invite_id: inv, name: "", email: null, crew_role: null }, { invite_id: "i_" + "B".repeat(16), name: "", email: null, crew_role: null }])).toHaveLength(2);
+    // 320 characters exactly is accepted.
+    expect(parseCrew([{ invite_id: inv, name: "a", email: "a".repeat(308) + "@example.com", crew_role: null }])).toHaveLength(1);
+  });
+
+  it("invite_entry_without_name_is_named_invite_link", () => {
+    expect(parseCrew([{ invite_id: "i_" + "A".repeat(16), name: "", email: null, crew_role: null }])[0]).toMatchObject({ name: "Invite link" });
+  });
+
+  it("invite_entry_never_creates_a_joinable_member", async () => {
+    const deps = testDeps();
+    const org = orgId(), ps = platformShow(showId(), org), admin = caller(org), p = personId();
+    const cl: api.CrewEntry[] = [crew(p, "Director"), { invite_id: "i_" + "A".repeat(16), name: "cy@example.com", email: "cy@example.com", crew_role: "a1" }];
+    await value(ops(deps).enableShow(admin, ps, cl, SETTINGS));
+    await value(ops(deps).getShow(admin, ps, cl));
+    const cfg = await nodeConfig(ps.id);
+    expect(cfg.members.map((x) => [x.kind, x.person])).toEqual([["person", p]]);
+    expect(cfg.members.some((x) => x.name === "cy@example.com")).toBe(false);
   });
 
   it("show_meta_follows_platform_name_slug_archived", async () => {

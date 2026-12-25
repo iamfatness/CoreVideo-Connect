@@ -74,6 +74,8 @@ export default defineConfig({
           TEST_CONNECT_SRC: JSON.stringify(connectSrc),
         },
         serviceBindings: { TEST_HARNESS: "corevideo-connect-dev-harness" },
+        // A second, empty D1 for test/migrations.test.ts only (migrations on a populated database).
+        d1Databases: { MIGRATE_DB: "connect-migrate-test" },
         // The TALLY binding (corevideo-tally, entrypoint TallyInternal) resolves to a stub serving the
         // committed fixture messages. Under `wrangler dev` it stays unresolved (TALLY_DEV_URL is used).
         workers: [

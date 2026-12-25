@@ -186,7 +186,9 @@ decisions 2026-12-24 (quoted under Global Constraints).
 6. **Two Manage calls overlap around an acceptance** (one has the old crew with the invite entry,
    one the new crew with the person). The person row survives with its carried-over settings, and
    there is never a second row. Tests `stale_crew_after_carry_over_keeps_person_settings` and
-   `two_overlapping_syncs_never_duplicate_or_lose_the_person` (Task 3).
+   `two_overlapping_syncs_never_duplicate_or_lose_the_person` (Task 3). Manage's crew snapshot must
+   read `invites.used_by` and memberships in one D1 batch (Task 4), so one call never lists both the
+   invite entry and a person without its `from_invite`.
 7. **Add crew on a show at 100 members.** It is refused before anything commits, so the show's
    Manage calls keep working. Test `add_crew_refused_at_capacity_commits_nothing` (Task 5).
 

@@ -260,7 +260,9 @@ Model (stored per show in the Connect Worker):
 
 - **Channel** (party line): name, colour, number. Up to 128 per show.
 - **Member**: a person, guest, hardware port or the cloud link. Per channel: talk, listen, both; default
-  listen level; pan; priority listen.
+  listen level; pan; priority listen. Amended 2026-12-24: an invited person is a member before they
+  accept; settings carry over to whoever accepts the invite (the link is a bearer credential), the
+  row taking their name; expired or revoked invites park settings for 90 days.
 - **Roles (call):** templates of channel assignments (Producer, TD, Camera, Talent, A1, Stage). The
   platform's crew role (`td`, `a1`, `producer`, ...) picks the default template at join.
 - **Private call:** member to member, off the party lines; ring, answer, hang up.

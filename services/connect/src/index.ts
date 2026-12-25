@@ -32,6 +32,7 @@ import { fail, HttpError, json } from "./http";
 import { showConfig, showConfigVersion } from "./internal";
 import { connectJwksResponse, PlatformJwksCache } from "./jwks";
 import { signedInJoin } from "./join";
+import { purgeParked } from "./db";
 import { purgeGoneMembers } from "./showAdmin";
 import { PlacerConfigError, StaticPlacer, type Placer } from "./placer";
 import { TallyConfigError, tallyRelay } from "./tally";
@@ -227,8 +228,8 @@ export default {
   // Every minute: each active region's allocator ticks (scheduled starts, show ends, idle
   // drain-then-stop, spares, health, DNS). Not in static mode, where no allocator runs.
   // Also every minute (static mode too): expired pending sign-ins and expired or idle web sessions are
-  // deleted, and crew members who left while their show was live are purged
-  // once its placement has ended.
+  // deleted, crew members who left while their show was live are purged
+  // once its placement has ended, and parked invited settings are purged 90 days after parking.
   scheduled(_controller, env, ctx) {
     // The time the tick runs, not the time it was scheduled for (a late tick must not act on the past).
     const now = Math.floor(Date.now() / 1000);
@@ -237,6 +238,9 @@ export default {
     );
     ctx.waitUntil(
       purgeGoneMembers(env.DB, now).catch((e: unknown) => console.error(JSON.stringify({ msg: "gone member purge failed", error: e instanceof Error ? e.message : String(e) }))),
+    );
+    ctx.waitUntil(
+      purgeParked(env.DB, now).catch((e: unknown) => console.error(JSON.stringify({ msg: "parked settings purge failed", error: e instanceof Error ? e.message : String(e) }))),
     );
     if (env.STATIC_NODE_URL) return;
     ctx.waitUntil(runCron(env.DB, allocatorFor(env), now));

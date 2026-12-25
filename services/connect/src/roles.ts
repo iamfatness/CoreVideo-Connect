@@ -51,10 +51,10 @@ export function defaultRole(crew: CrewRole | null): RoleId | null {
   return crew === null ? null : (CREW_DEFAULT[crew] ?? null);
 }
 
-/** A stored member, without its overrides. */
+/** A stored member, without its overrides. "invited": an open Manage invite (never in a node config). */
 export type MemberRow = {
   id: string;
-  kind: "person" | "guest_link";
+  kind: "person" | "guest_link" | "invited";
   person: string | null;
   name: string;
   role: RoleId | null;
@@ -66,6 +66,8 @@ export type Overrides = MemberSettings["overrides"];
 const byChannel = (a: Assign, b: Assign) => a.channel - b.channel;
 
 export function resolveMember(m: MemberRow, role: RoleTemplate | null, o: Overrides, show: { feeds: Feed[]; ifbs: Ifb[] }): MemberConfig {
+  // Invited rows are left out of the node config and resolve as people only in prospectiveConfig.
+  if (m.kind === "invited") throw new Error("resolveMember: invited row");
   const assigns = new Map<number, Assign>();
   for (const a of role?.assigns ?? []) assigns.set(a.channel, { ...a });
   for (const a of o.assigns) {

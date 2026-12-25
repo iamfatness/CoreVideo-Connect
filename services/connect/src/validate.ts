@@ -10,7 +10,7 @@
 import type { Assign } from "../../../web/src/protocol/Assign";
 import type { Channel } from "../../../web/src/protocol/Channel";
 import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
-import type { Caller, CrewMember, CrewRole, Feed, FeedAssign, FleetSettings, Ifb, MemberSettings, NodeAction, PlatformShow, RoleId, RoleTemplate, ShowSettings } from "./adminApi";
+import type { Caller, CrewEntry, CrewInvite, CrewMember, CrewRole, Feed, FeedAssign, FleetSettings, Ifb, MemberSettings, NodeAction, PlatformShow, RoleId, RoleTemplate, ShowSettings } from "./adminApi";
 import { HttpError, isObjectWith } from "./http";
 import { MAX_NAME_CHARS, normalizeLabel, normalizeProfileName } from "./names";
 import { ROLE_IDS, ROLE_NAMES } from "./roles";
@@ -31,6 +31,8 @@ export const DEFAULT_DUCK_DB = -12;
 export const MAX_TALLY_PIN = 99_999_999;
 
 export const PERSON_ID = /^p_[A-Za-z0-9_-]{16}$/;
+/** A Manage org invite id (`newId("i")`, Manage `ID_RE.i`). */
+export const INVITE_ID = /^i_[A-Za-z0-9_-]{16}$/;
 export const LINK_ID = /^gl_[a-z2-7]{16}$/;
 /** Platform show slug (cvp-platform-core shows.ts SLUG_RE): a DNS label of 3-48. */
 export const SLUG = /^[a-z0-9](?:[a-z0-9]|-(?!-)){1,46}[a-z0-9]$/;
@@ -193,17 +195,58 @@ export function parsePlatformShow(v: unknown): PlatformShow {
   return { id: o.id as string, org_id: o.org_id as string, name, slug: o.slug as string, archived: o.archived as boolean };
 }
 
-/** The crew. Names come from platform profiles: repaired (40 scalars), never refused. */
-export function parseCrew(v: unknown): CrewMember[] {
-  const seen = new Set<string>();
-  return list(v, MAX_CREW, "crew").map((c) => {
-    const o = obj(c, ["person_id", "name", "crew_role"], "crew");
-    if (typeof o.person_id !== "string" || !PERSON_ID.test(o.person_id) || seen.has(o.person_id)) bad("crew");
-    seen.add(o.person_id as string);
-    if (o.crew_role !== null && !CREW_ROLES.has(o.crew_role as CrewRole)) bad("crew");
-    if (typeof o.name !== "string" || o.name.length > 1024) bad("crew");
-    return { person_id: o.person_id as string, name: normalizeProfileName(o.name as string) || "Member", crew_role: o.crew_role as CrewRole | null };
+// The crew. Names come from platform profiles: repaired (40 scalars), never refused.
+export const isInvite = (c: CrewEntry): c is CrewInvite => "invite_id" in c;
+const MAX_EMAIL = 320;
+const MEMBER_KEYS = ["person_id", "name", "crew_role"] as const;
+const MEMBER_FROM_KEYS = [...MEMBER_KEYS, "from_invite"] as const;
+const INVITE_KEYS = ["invite_id", "name", "email", "crew_role"] as const;
+const has = (v: unknown, k: string): boolean => v !== null && typeof v === "object" && k in v;
+const isCrewRole = (v: unknown): v is CrewRole | null => v === null || CREW_ROLES.has(v as CrewRole);
+const crewName = (v: unknown, fallback: string): string => {
+  if (typeof v !== "string" || v.length > 1024) bad("crew");
+  return normalizeProfileName(v as string) || fallback;
+};
+/** null, or a lower-case trimmed address with one `@` (as Manage normalises it). */
+const isCrewEmail = (v: unknown): v is string | null =>
+  v === null || (typeof v === "string" && v.length <= MAX_EMAIL && v === v.trim().toLowerCase() && v.split("@").length === 2);
+
+
+/**
+ * Crew entries: `{person_id, name, crew_role}`, `{person_id, name, crew_role, from_invite}` or
+ * `{invite_id, name, email, crew_role}`. `from_invite` absent reads as null (Manage before invites).
+ * A duplicate person or invite id, two invites with the same email, or a `from_invite` naming an
+ * invite entry of the same list: 400 crew.
+ */
+export function parseCrew(v: unknown): CrewEntry[] {
+  const people = new Set<string>();
+  const invites = new Set<string>();
+  const emails = new Set<string>();
+  const fromInvites: string[] = [];
+  const crew = list(v, MAX_CREW, "crew").map((c): CrewEntry => {
+    if (has(c, "invite_id")) {
+      const o = obj(c, INVITE_KEYS, "crew");
+      if (typeof o.invite_id !== "string" || !INVITE_ID.test(o.invite_id) || invites.has(o.invite_id)) bad("crew");
+      invites.add(o.invite_id as string);
+      if (!isCrewRole(o.crew_role) || !isCrewEmail(o.email)) bad("crew");
+      // One open invite per email (Manage rule): two would make parking and restoring ambiguous.
+      if (o.email !== null) {
+        if (emails.has(o.email as string)) bad("crew");
+        emails.add(o.email as string);
+      }
+      return { invite_id: o.invite_id as string, name: crewName(o.name, "Invite link"), email: o.email as string | null, crew_role: o.crew_role as CrewRole | null };
+    }
+    const o = obj(c, has(c, "from_invite") ? MEMBER_FROM_KEYS : MEMBER_KEYS, "crew");
+    if (typeof o.person_id !== "string" || !PERSON_ID.test(o.person_id) || people.has(o.person_id)) bad("crew");
+    people.add(o.person_id as string);
+    if (!isCrewRole(o.crew_role)) bad("crew");
+    const from = o.from_invite ?? null;
+    if (from !== null && (typeof from !== "string" || !INVITE_ID.test(from))) bad("crew");
+    if (from !== null) fromInvites.push(from as string);
+    return { person_id: o.person_id as string, name: crewName(o.name, "Member"), crew_role: o.crew_role as CrewRole | null, from_invite: from as string | null } satisfies CrewMember;
   });
+  if (fromInvites.some((i) => invites.has(i))) bad("crew");
+  return crew;
 }
 
 /** `normalizeProfileName` with another length limit. */

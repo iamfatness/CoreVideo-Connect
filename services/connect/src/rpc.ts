@@ -10,7 +10,7 @@
 // has the rules). Methods never throw: failures come back as RpcResult errors.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { Caller, Channel, CrewMember, Feed, Ifb, MemberSettings, NodeAction, PlatformShow, RoleId, RoleTemplate, ShowSettings } from "./adminApi";
+import type { Caller, Channel, CrewEntry, Feed, Ifb, MemberSettings, NodeAction, PlatformShow, RoleId, RoleTemplate, ShowSettings } from "./adminApi";
 import { defaultDeps } from "./index";
 import { adminOps } from "./showAdmin";
 
@@ -18,46 +18,46 @@ import { adminOps } from "./showAdmin";
 const opsFor = (env: Env) => adminOps({ env, deps: defaultDeps(env) });
 
 export class ConnectAdmin extends WorkerEntrypoint<Env> {
-  getShow(c: Caller, show: PlatformShow, crew: CrewMember[]) {
+  getShow(c: Caller, show: PlatformShow, crew: CrewEntry[]) {
     return opsFor(this.env).getShow(c, show, crew);
   }
-  enableShow(c: Caller, show: PlatformShow, crew: CrewMember[], s: ShowSettings) {
+  enableShow(c: Caller, show: PlatformShow, crew: CrewEntry[], s: ShowSettings) {
     return opsFor(this.env).enableShow(c, show, crew, s);
   }
-  putSettings(c: Caller, show: PlatformShow, crew: CrewMember[], s: ShowSettings) {
+  putSettings(c: Caller, show: PlatformShow, crew: CrewEntry[], s: ShowSettings) {
     return opsFor(this.env).putSettings(c, show, crew, s);
   }
-  putChannels(c: Caller, show: PlatformShow, crew: CrewMember[], channels: Channel[]) {
+  putChannels(c: Caller, show: PlatformShow, crew: CrewEntry[], channels: Channel[]) {
     return opsFor(this.env).putChannels(c, show, crew, channels);
   }
-  putRole(c: Caller, show: PlatformShow, crew: CrewMember[], role: RoleTemplate) {
+  putRole(c: Caller, show: PlatformShow, crew: CrewEntry[], role: RoleTemplate) {
     return opsFor(this.env).putRole(c, show, crew, role);
   }
-  putMember(c: Caller, show: PlatformShow, crew: CrewMember[], m: MemberSettings) {
+  putMember(c: Caller, show: PlatformShow, crew: CrewEntry[], m: MemberSettings) {
     return opsFor(this.env).putMember(c, show, crew, m);
   }
-  addGuest(c: Caller, show: PlatformShow, crew: CrewMember[], g: { name: string; role: RoleId | null }) {
+  addGuest(c: Caller, show: PlatformShow, crew: CrewEntry[], g: { name: string; role: RoleId | null }) {
     return opsFor(this.env).addGuest(c, show, crew, g);
   }
-  removeGuest(c: Caller, show: PlatformShow, crew: CrewMember[], member: string) {
+  removeGuest(c: Caller, show: PlatformShow, crew: CrewEntry[], member: string) {
     return opsFor(this.env).removeGuest(c, show, crew, member);
   }
-  putFeeds(c: Caller, show: PlatformShow, crew: CrewMember[], feeds: Feed[]) {
+  putFeeds(c: Caller, show: PlatformShow, crew: CrewEntry[], feeds: Feed[]) {
     return opsFor(this.env).putFeeds(c, show, crew, feeds);
   }
-  putIfbs(c: Caller, show: PlatformShow, crew: CrewMember[], ifbs: Ifb[]) {
+  putIfbs(c: Caller, show: PlatformShow, crew: CrewEntry[], ifbs: Ifb[]) {
     return opsFor(this.env).putIfbs(c, show, crew, ifbs);
   }
-  createLink(c: Caller, show: PlatformShow, crew: CrewMember[], l: { member: string; expires_at: number; max_uses: number }) {
+  createLink(c: Caller, show: PlatformShow, crew: CrewEntry[], l: { member: string; expires_at: number; max_uses: number }) {
     return opsFor(this.env).createLink(c, show, crew, l);
   }
-  revokeLink(c: Caller, show: PlatformShow, crew: CrewMember[], link: string) {
+  revokeLink(c: Caller, show: PlatformShow, crew: CrewEntry[], link: string) {
     return opsFor(this.env).revokeLink(c, show, crew, link);
   }
-  startShow(c: Caller, show: PlatformShow, crew: CrewMember[]) {
+  startShow(c: Caller, show: PlatformShow, crew: CrewEntry[]) {
     return opsFor(this.env).startShow(c, show, crew);
   }
-  syncCrew(c: Caller, show: PlatformShow, crew: CrewMember[]) {
+  syncCrew(c: Caller, show: PlatformShow, crew: CrewEntry[]) {
     return opsFor(this.env).syncCrew(c, show, crew);
   }
   listNodes(c: Caller) {

@@ -4,13 +4,14 @@
 // with them; a link or member of another show is never reachable.
 
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
-import type { Assign, Feed, Ifb, MemberSettings } from "../src/adminApi";
-import { loadShow, writeModel } from "../src/db";
-import { SEED_ROLES } from "../src/roles";
+import { describe, expect, it, vi } from "vitest";
+import type { AdminShow, Assign, CrewEntry, CrewInvite, CrewMember, CrewRole, Feed, Ifb, MemberSettings } from "../src/adminApi";
+import { loadShow, prospectiveConfig, purgeParked, resolveConfig, writeModel, type Model } from "../src/db";
+import { reconcile } from "../src/showAdmin";
+import { defaultRole, SEED_ROLES } from "../src/roles";
 import { validateShowConfig } from "../src/validate";
 import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
-import { call, caller, createLink, NO_OVERRIDES, NODE, ops, orgId, personId, platformShow, post, seedShow, SETTINGS, showId, testDeps, value } from "./helpers";
+import { call, caller, createLink, memberId, NO_OVERRIDES, NODE, ops, orgId, personId, placeLive, platformShow, post, seedShow, SETTINGS, showId, T0, testDeps, value } from "./helpers";
 
 const version = async (show: string) => (await env.DB.prepare("SELECT version FROM shows WHERE id = ?").bind(show).first<{ version: number }>())?.version;
 const config = async (show: string) => (await (await call(testDeps(), `/internal/shows/${show}/config`, { headers: NODE })).json()) as ShowConfig;
@@ -330,5 +331,429 @@ describe("links", () => {
     expect((await env.DB.prepare("SELECT revoked FROM guest_links WHERE id = ?").bind(link.id).first<{ revoked: number }>())!.revoked).toBe(1);
     expect((await post(deps, "/api/guest", { code: link.code, name: "A" })).status).toBe(404);
     expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status).toBe(404);
+  });
+});
+
+describe("invited members", () => {
+  const INV = "i_" + "A".repeat(16);
+
+  it("invited_row_round_trips_and_is_not_in_node_config", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const snap = (await loadShow(env.DB, s.show))!;
+    const m = structuredClone(snap.model);
+    m.members.push({ id: memberId(), kind: "invited", person: null, invite: INV, email: "cy@example.com", restored_at: null, name: "cy@example.com",
+      role: "talent", tally_pin: null, overrides: NO_OVERRIDES, gone_at: null });
+    expect(await writeModel(env.DB, snap.model.row.version, m)).toBe(true);
+    const back = (await loadShow(env.DB, s.show))!.model;
+    expect(back.members.find((x) => x.kind === "invited")).toMatchObject({ invite: INV, email: "cy@example.com", restored_at: null });
+    expect(resolveConfig(back).members.some((x) => x.name === "cy@example.com")).toBe(false);
+    expect(validateShowConfig(prospectiveConfig(back))).toBeNull();
+    // The node's config (served) has no invited row either.
+    expect((await config(s.show)).members.some((x) => x.name === "cy@example.com")).toBe(false);
+  });
+
+  it("parked_settings_round_trip_and_purge_after_90_days", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const snap = (await loadShow(env.DB, s.show))!;
+    expect(snap.model.parked).toEqual([]);
+    const overrides = { assigns: [A(1)], feeds: [], ifbs: [{ ifb: 3, allow: false }], controller: true, all_talk: null };
+    const parked = { email: "cy@example.com", role: "talent" as const, overrides, tally_pin: 7, parked_at: T0 };
+    expect(await writeModel(env.DB, snap.model.row.version, { ...structuredClone(snap.model), parked: [parked] })).toBe(true);
+    const back = (await loadShow(env.DB, s.show))!.model;
+    expect(back.parked).toEqual([parked]);
+    // Never in any config.
+    expect(JSON.stringify(resolveConfig(back))).not.toContain("cy@example.com");
+    expect(JSON.stringify(prospectiveConfig(back))).not.toContain("cy@example.com");
+    expect(await purgeParked(env.DB, T0 + 7_776_000 - 1)).toBe(0);
+    expect((await loadShow(env.DB, s.show))!.model.parked).toHaveLength(1);
+    expect(await purgeParked(env.DB, T0 + 7_776_000)).toBe(1);
+    expect((await loadShow(env.DB, s.show))!.model.parked).toEqual([]);
+  });
+
+  it("members_table_refuses_inconsistent_invited_rows", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    type R = { kind: string; person?: string | null; invite?: string | null; email?: string | null; restored_at?: number | null; gone_at?: number | null };
+    const ins = (r: R) =>
+      env.DB.prepare(
+        "INSERT INTO members (show_id, id, kind, person, name, role, tally_pin, controller, all_talk, gone_at, invite, email, restored_at) VALUES (?, ?, ?, ?, 'x', NULL, NULL, NULL, NULL, ?, ?, ?, ?)",
+      )
+        .bind(s.show, memberId(), r.kind, r.person ?? null, r.gone_at ?? null, r.invite ?? null, r.email ?? null, r.restored_at ?? null)
+        .run();
+    const bad: R[] = [
+      { kind: "invited", person: personId(), invite: INV },
+      { kind: "invited" },
+      { kind: "guest_link", invite: INV },
+      { kind: "invited", invite: INV, gone_at: T0 },
+      { kind: "person", person: personId(), email: "cy@example.com" },
+      { kind: "person", person: personId(), restored_at: T0 },
+      { kind: "other", invite: INV },
+    ];
+    for (const r of bad) await expect(ins(r), JSON.stringify(r)).rejects.toThrow();
+    // An invited row with email and restored_at, and a person row keeping its invite (provenance).
+    await ins({ kind: "invited", invite: "i_" + "B".repeat(16), email: "b@example.com", restored_at: T0 });
+    await ins({ kind: "person", person: personId(), invite: INV });
+    // (show_id, invite) is unique across kinds.
+    await expect(ins({ kind: "invited", invite: INV })).rejects.toThrow();
+    await expect(ins({ kind: "person", person: personId(), invite: "i_" + "B".repeat(16) })).rejects.toThrow();
+  });
+});
+
+describe("parked settings storage", () => {
+  const park = (show: string, over: Record<string, unknown> = {}) => {
+    const r = { email: "cy@example.com", role: "talent", tally_pin: 7, controller: null, all_talk: null, overrides: '{"assigns":[],"feeds":[],"ifbs":[]}', parked_at: T0, ...over };
+    return env.DB.prepare("INSERT INTO parked_invited (show_id, email, role, tally_pin, controller, all_talk, overrides, parked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(show, r.email, r.role, r.tally_pin, r.controller, r.all_talk, r.overrides, r.parked_at)
+      .run();
+  };
+
+  it("parked_table_refuses_bad_rows", async () => {
+    const s = await seedShow(testDeps());
+    for (const over of [
+      { role: "boss" },
+      { tally_pin: -1 },
+      { tally_pin: 100_000_000 },
+      { controller: 2 },
+      { all_talk: 2 },
+      { overrides: "not json" },
+      { overrides: "[]" },
+    ]) await expect(park(s.show, over), JSON.stringify(over)).rejects.toThrow();
+    await park(s.show);
+  });
+
+  it("bad_parked_overrides_are_skipped_on_load_with_a_log_without_email", async () => {
+    const s = await seedShow(testDeps());
+    await park(s.show, { email: "bad@example.com", overrides: '{"assigns":5,"feeds":[],"ifbs":[]}' });
+    await park(s.show, { email: "ok@example.com" });
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((m: unknown) => void logged.push(String(m)));
+    try {
+      const snap = (await loadShow(env.DB, s.show))!;
+      expect(snap.model.parked.map((p) => p.email)).toEqual(["ok@example.com"]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(logged.some((l) => l.includes("parked settings unreadable") && l.includes(s.show))).toBe(true);
+    expect(logged.join("\n")).not.toContain("bad@example.com");
+  });
+});
+
+describe("invited crew", () => {
+  const I = "i_" + "A".repeat(16);
+  const I1 = "i_" + "C".repeat(16);
+  const I2 = "i_" + "B".repeat(16);
+  const CY = "cy@example.com";
+  const inv = (invite_id: string, email: string | null = CY, crew_role: CrewRole | null = null): CrewInvite => ({ invite_id, name: email ?? "Invite link", email, crew_role });
+  const person = (person_id: string, name: string, from_invite: string | null = null, crew_role: CrewRole | null = null): CrewMember => ({ person_id, name, crew_role, from_invite });
+  const model = async (show: string) => (await loadShow(env.DB, show))!.model;
+  const rowsOf = async (show: string, invite: string) => (await model(show)).members.filter((x) => x.invite === invite);
+
+  /** A seeded show with an Invited row for I (cy@), prepared with assigns on 1 and tally PIN 4321. */
+  async function prepared(deps = testDeps(), crewRole: CrewRole | null = "a1") {
+    const s = await seedShow(deps);
+    const withInvite = [...s.crewList, inv(I, CY, crewRole)];
+    const v = await value(ops(deps).getShow(s.admin, s.ps, withInvite));
+    const row = v.members.find((x) => x.kind === "invited")!;
+    await value(ops(deps).putMember(s.admin, s.ps, withInvite, settings(row.member, { assigns: [A(1)] }, { role: "talent", tally_pin: 4321 })));
+    return { s, deps, member: row.member, withInvite, P: personId() };
+  }
+
+  it("invite_entry_adds_invited_row_editable_by_putMember", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const cl = [...s.crewList, inv(I, CY, "a1")];
+    const v = await value(ops(deps).getShow(s.admin, s.ps, cl));
+    const row = v.members.find((x) => x.kind === "invited")!;
+    expect(row).toMatchObject({ kind: "invited", invite: I, person: null, role: defaultRole("a1"), name: CY, restored_at: null });
+    expect(row.effective).toMatchObject({ id: row.member, kind: "person", person: null });
+    expect(v.members_total).toBe(3);
+    const after = await value(ops(deps).putMember(s.admin, s.ps, cl, settings(row.member, { assigns: [A(1)] }, { role: "a1" })));
+    expect(after.members.find((x) => x.member === row.member)!.overrides.assigns).toEqual([A(1)]);
+  });
+
+  it("carry_over_keeps_member_id_role_overrides_and_pin", async () => {
+    const { s, deps, member, P } = await prepared();
+    const v = await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I, "a1")]));
+    expect(v.members.filter((x) => x.person === P)).toHaveLength(1);
+    expect(v.members.find((x) => x.member === member)).toMatchObject({ kind: "person", person: P, invite: I, name: "Cy", role: "talent", tally_pin: 4321, restored_at: null });
+    expect(v.members.find((x) => x.member === member)!.overrides.assigns).toEqual([A(1)]);
+    const m = await model(s.show);
+    expect(m.members.find((x) => x.id === member)).toMatchObject({ email: null, restored_at: null });
+    expect(resolveConfig(m).members.find((x) => x.id === member)).toMatchObject({ person: P, assigns: [A(1)], tally_pin: 4321 });
+    expect((await config(s.show)).members.find((x) => x.id === member)).toMatchObject({ person: P, name: "Cy" });
+  });
+
+  it("carry_over_while_live_touches_no_other_member", async () => {
+    const { s, deps, member, P } = await prepared();
+    await placeLive(s.show);
+    const others = (m: Model) => ({
+      cfg: resolveConfig(m).members.filter((x) => x.id !== member),
+      gone: m.members.filter((x) => x.id !== member).map((x) => [x.id, x.gone_at]),
+    });
+    const before = others(await model(s.show));
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I)]));
+    const after = await model(s.show);
+    expect(others(after)).toEqual(before);
+    expect(after.members.every((x) => x.gone_at === null)).toBe(true);
+    expect(resolveConfig(after).members.find((x) => x.id === member)).toMatchObject({ person: P });
+  });
+
+  it("person_row_wins_over_invited_row", async () => {
+    for (const situation of ["present", "gone_live", "gone_not_live"] as const) {
+      const deps = testDeps();
+      const s = await seedShow(deps);
+      const P = personId();
+      const both = [...s.crewList, person(P, "Cy"), inv(I)];
+      const v = await value(ops(deps).getShow(s.admin, s.ps, both));
+      const pRow = v.members.find((x) => x.person === P)!.member;
+      const iRow = v.members.find((x) => x.kind === "invited")!.member;
+      await value(ops(deps).putMember(s.admin, s.ps, both, settings(pRow, { assigns: [A(2)] })));
+      await value(ops(deps).putMember(s.admin, s.ps, both, settings(iRow, { assigns: [A(1)] }, { role: "talent" })));
+      if (situation !== "present") {
+        await placeLive(s.show);
+        await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, inv(I)]));
+        expect((await model(s.show)).members.find((x) => x.id === pRow)!.gone_at, situation).not.toBeNull();
+        if (situation === "gone_not_live") await env.DB.prepare("UPDATE placements SET ended_at = 1 WHERE show_id = ?").bind(s.show).run();
+      }
+      await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I)]));
+      const m = await model(s.show);
+      const ps = m.members.filter((x) => x.person === P);
+      expect(ps, situation).toHaveLength(1);
+      expect(ps[0]).toMatchObject({ id: pRow, gone_at: null });
+      expect(ps[0]!.overrides.assigns).toEqual([A(2)]);
+      expect(m.members.some((x) => x.kind === "invited" || x.id === iRow), situation).toBe(false);
+      expect(m.parked, situation).toEqual([{ email: CY, role: "talent", tally_pin: null, overrides: { ...NO_OVERRIDES, assigns: [A(1)] }, parked_at: deps.now() }]);
+    }
+  });
+
+  it("stale_crew_after_carry_over_keeps_person_settings", async () => {
+    const { s, deps, member, withInvite, P } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I)]));
+    const row = (await model(s.show)).members.find((x) => x.id === member)!;
+    // The pre-accept crew (P absent, the invite still listed), not live: P is kept as is.
+    await value(ops(deps).getShow(s.admin, s.ps, withInvite));
+    const m = await model(s.show);
+    expect(m.members.find((x) => x.id === member)).toEqual(row);
+    expect(m.members.some((x) => x.kind === "invited")).toBe(false);
+  });
+
+  it("stale_crew_after_carry_over_while_live_keeps_person_settings", async () => {
+    const { s, deps, member, withInvite, P } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I)]));
+    await placeLive(s.show);
+    const row = (await model(s.show)).members.find((x) => x.id === member)!;
+    await value(ops(deps).getShow(s.admin, s.ps, withInvite));
+    const m = await model(s.show);
+    expect(m.members.find((x) => x.id === member)).toEqual(row);
+    expect(row.gone_at).toBeNull();
+    expect(m.members.some((x) => x.kind === "invited")).toBe(false);
+  });
+
+  it("accepted_row_gone_and_not_live_is_dropped_by_a_stale_crew", async () => {
+    const { s, deps, member, withInvite, P } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I)]));
+    // P leaves the crew while live (gone), then the placement ends before the purge ran.
+    await placeLive(s.show);
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    expect((await model(s.show)).members.find((x) => x.id === member)!.gone_at).not.toBeNull();
+    await env.DB.prepare("UPDATE placements SET ended_at = 1 WHERE show_id = ?").bind(s.show).run();
+    // A stale crew still listing the invite does not keep the gone row alive.
+    await value(ops(deps).getShow(s.admin, s.ps, withInvite));
+    const m = await model(s.show);
+    expect(m.members.some((x) => x.id === member || x.person === P)).toBe(false);
+  });
+
+  it("two_overlapping_syncs_never_duplicate_or_lose_the_person", async () => {
+    for (const order of ["old_first", "new_first"] as const) {
+      const { s, deps, member, withInvite, P } = await prepared();
+      const accepted = [...s.crewList, person(P, "Cy", I)];
+      const calls = order === "old_first" ? [withInvite, accepted] : [accepted, withInvite];
+      await Promise.all(calls.map((cl) => value(ops(deps).getShow(s.admin, s.ps, cl))));
+      // And a write computed from the pre-accept snapshot that loses the race, retried on the new one.
+      const pre = (await loadShow(env.DB, s.show))!;
+      const stale = reconcile(pre.model, s.ps, withInvite, false, deps.now()) as Model;
+      expect(await writeModel(env.DB, pre.model.row.version - 1, stale)).toBe(false);
+      const rows = await rowsOf(s.show, I);
+      expect(rows, order).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ id: member, kind: "person", person: P, role: "talent", tally_pin: 4321 });
+      expect(rows[0]!.overrides.assigns).toEqual([A(1)]);
+      expect(stale.members.filter((x) => x.invite === I)).toEqual(rows);
+    }
+  });
+
+  it("invite_entry_for_an_existing_crew_member_email", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const P = personId();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, CY)]));
+    const before = (await model(s.show)).members.find((x) => x.person === P)!;
+    const v = await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, CY), inv(I)]));
+    expect(v.members.filter((x) => x.kind === "invited")).toHaveLength(1);
+    expect((await model(s.show)).members.find((x) => x.person === P)).toEqual(before);
+  });
+
+  it("stale_from_invite_converts_nothing", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const P = personId();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, inv(I2)]));
+    const i2 = (await rowsOf(s.show, I2))[0]!;
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, "Cy", I1), inv(I2)]));
+    const m = await model(s.show);
+    expect(m.members.find((x) => x.person === P)).toMatchObject({ invite: null, kind: "person" });
+    expect(m.members.find((x) => x.person === P)!.id).not.toBe(i2.id);
+    expect(await rowsOf(s.show, I2)).toEqual([i2]);
+  });
+
+  it("revoked_or_expired_invite_drops_row_and_its_overrides", async () => {
+    for (const live of [false, true]) {
+      const deps = testDeps();
+      const s = await seedShow(deps);
+      const cl = [...s.crewList, inv(I)];
+      const v = await value(ops(deps).getShow(s.admin, s.ps, cl));
+      const id = v.members.find((x) => x.kind === "invited")!.member;
+      await value(ops(deps).putFeeds(s.admin, s.ps, cl, [{ id: 1, name: "Program", color: "#0000ff", publisher: s.crew }]));
+      await value(ops(deps).putIfbs(s.admin, s.ps, cl, [{ id: 1, name: "Host", talent: s.guest }]));
+      await value(ops(deps).putMember(s.admin, s.ps, cl, settings(id, { assigns: [A(1)], feeds: [{ feed: 1, level_db: -3, pan: 0 }], ifbs: [{ ifb: 1, allow: true }] })));
+      if (live) await placeLive(s.show);
+      await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+      expect((await model(s.show)).members.some((x) => x.id === id), String(live)).toBe(false);
+      for (const t of ["assigns", "member_feeds", "member_ifbs"]) {
+        const n = (await env.DB.prepare(`SELECT count(*) AS n FROM ${t} WHERE show_id = ? AND member_id = ?`).bind(s.show, id).first<{ n: number }>())!.n;
+        expect(n, `${t} live=${live}`).toBe(0);
+      }
+    }
+  });
+
+  it("expired_invite_parks_and_reinvite_restores", async () => {
+    const { s, deps, member } = await prepared();
+    deps.clock.now += 60;
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    const parkedM = await model(s.show);
+    expect(parkedM.members.some((x) => x.id === member)).toBe(false);
+    const parked = { email: CY, role: "talent", tally_pin: 4321, overrides: { ...NO_OVERRIDES, assigns: [A(1)] }, parked_at: deps.now() };
+    expect(parkedM.parked).toEqual([parked]);
+    deps.clock.now += 60;
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((m: unknown) => void logged.push(String(m)));
+    let v: AdminShow;
+    try {
+      v = await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, inv(I2)]));
+    } finally {
+      spy.mockRestore();
+    }
+    const row = v.members.find((x) => x.kind === "invited")!;
+    expect(row).toMatchObject({ invite: I2, role: "talent", tally_pin: 4321, restored_at: deps.now() });
+    expect(row.overrides.assigns).toEqual([A(1)]);
+    expect((await model(s.show)).parked).toEqual([]);
+    expect(logged.filter((l) => l.includes("invited settings restored"))).toEqual([JSON.stringify({ msg: "invited settings restored", show: s.show, member: row.member })]);
+    expect(logged.join("\n")).not.toContain(CY);
+  });
+
+  it("restore_skips_parked_settings_older_than_90_days", async () => {
+    const { s, deps } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    deps.clock.now += 7_776_000;
+    const v = await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, inv(I2)]));
+    expect(v.members.find((x) => x.kind === "invited")).toMatchObject({ restored_at: null, tally_pin: null, role: null });
+  });
+
+  it("restore_strips_removed_channels", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const cl = [...s.crewList, inv(I)];
+    const chans = [
+      { id: 1, name: "Production", color: "#ff0000" },
+      { id: 2, name: "Camera", color: "#00ff00" },
+    ];
+    await value(ops(deps).putChannels(s.admin, s.ps, cl, [...chans, { id: 5, name: "Five", color: "#0000ff" }]));
+    const id = (await rowsOf(s.show, I))[0]!.id;
+    await value(ops(deps).putMember(s.admin, s.ps, cl, settings(id, { assigns: [A(1), A(5)] })));
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    await value(ops(deps).putChannels(s.admin, s.ps, s.crewList, chans));
+    const v = await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, inv(I2)]));
+    const row = v.members.find((x) => x.kind === "invited")!;
+    expect(row.restored_at).not.toBeNull();
+    expect(row.overrides.assigns).toEqual([A(1)]);
+    expect(validateShowConfig(prospectiveConfig(await model(s.show)))).toBeNull();
+  });
+
+  it("parked_settings_never_reach_a_person_without_from_invite", async () => {
+    const { s, deps } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    const P = personId();
+    await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, person(P, CY)]));
+    const m = await model(s.show);
+    expect(m.members.find((x) => x.person === P)).toMatchObject({ role: null, tally_pin: null, invite: null, overrides: NO_OVERRIDES });
+    expect(m.parked.map((p) => p.email)).toEqual([CY]);
+  });
+
+  it("other_show_or_other_email_never_restores", async () => {
+    const { s, deps } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    const t = await seedShow(deps);
+    const onT = await value(ops(deps).getShow(t.admin, t.ps, [...t.crewList, inv(I2)]));
+    expect(onT.members.find((x) => x.kind === "invited")).toMatchObject({ restored_at: null, tally_pin: null });
+    const dee = await value(ops(deps).getShow(s.admin, s.ps, [...s.crewList, inv(I2, "dee@example.com")]));
+    expect(dee.members.find((x) => x.kind === "invited")).toMatchObject({ restored_at: null, tally_pin: null });
+    expect((await model(s.show)).parked.map((p) => p.email)).toEqual([CY]);
+  });
+
+  it("invite_without_email_is_not_parked", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const cl = [...s.crewList, inv(I, null)];
+    const v = await value(ops(deps).getShow(s.admin, s.ps, cl));
+    const row = v.members.find((x) => x.kind === "invited")!;
+    expect(row.name).toBe("Invite link");
+    await value(ops(deps).putMember(s.admin, s.ps, cl, settings(row.member, {}, { role: "talent" })));
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    const m = await model(s.show);
+    expect(m.members.some((x) => x.kind === "invited")).toBe(false);
+    expect(m.parked).toEqual([]);
+  });
+
+  it("archiving_the_show_clears_parked_settings", async () => {
+    const { s, deps } = await prepared();
+    await value(ops(deps).getShow(s.admin, s.ps, s.crewList));
+    expect((await model(s.show)).parked).toHaveLength(1);
+    await value(ops(deps).getShow(s.admin, { ...s.ps, archived: true }, s.crewList));
+    expect((await model(s.show)).parked).toEqual([]);
+  });
+
+  it("invites_count_toward_100_members", async () => {
+    const deps = testDeps();
+    const org = orgId();
+    const ps = platformShow(showId(), org);
+    const admin = caller(org);
+    const people = Array.from({ length: 99 }, (_, k) => person(personId(), `P${k}`));
+    await value(ops(deps).enableShow(admin, ps, people, SETTINGS));
+    const over = [...people, inv(I), inv(I2, "dee@example.com")];
+    expect(await ops(deps).putChannels(admin, ps, over, [])).toEqual({ ok: false, status: 409, error: "crew_too_large" });
+    const v = await value(ops(deps).getShow(admin, ps, over));
+    expect(v.members).toHaveLength(99);
+    expect(v.members_total).toBe(99);
+    // One invite fits (100 rows).
+    expect((await value(ops(deps).getShow(admin, ps, [...people, inv(I)]))).members_total).toBe(100);
+  });
+
+  it("invited_row_cannot_publish_feed_or_be_ifb_talent", async () => {
+    const { s, deps, member, withInvite } = await prepared();
+    expect(await ops(deps).putFeeds(s.admin, s.ps, withInvite, [{ id: 1, name: "Program", color: "#0000ff", publisher: member }])).toEqual({ ok: false, status: 400, error: "missing_member" });
+    expect(await ops(deps).putIfbs(s.admin, s.ps, withInvite, [{ id: 1, name: "Host", talent: member }])).toEqual({ ok: false, status: 400, error: "missing_member" });
+  });
+
+  it("prospective_config_blocks_writes_that_would_break_carry_over", async () => {
+    const { s, deps, member, withInvite } = await prepared();
+    expect(await ops(deps).putMember(s.admin, s.ps, withInvite, settings(member, { assigns: [A(99)] }))).toEqual({ ok: false, status: 400, error: "missing_channel" });
+    // 99 people + 1 invited row = 100 rows: the node config has room for a guest, the prospective one does not.
+    const org = orgId();
+    const ps = platformShow(showId(), org);
+    const admin = caller(org);
+    const crew100: CrewEntry[] = [...Array.from({ length: 99 }, (_, k) => person(personId(), `P${k}`)), inv(I)];
+    await value(ops(deps).enableShow(admin, ps, crew100, SETTINGS));
+    expect(await ops(deps).addGuest(admin, ps, crew100, { name: "Guest", role: null })).toEqual({ ok: false, status: 400, error: "too_many_members" });
   });
 });
