@@ -1,6 +1,8 @@
 //! The str0m peer: one `SendRecv` audio m-line (mic up, personal mix down), Opus only, a UDP
 //! socket bound `0.0.0.0:0` and its host candidates (IPv4, non-loopback; the loopback address
-//! only for a loopback node). str0m never holds audio back (reordering off): the core's jitter
+//! only for a loopback node); relayed candidates join as the TURN allocations come up (`cc-net`).
+//! An IPv6-only network (cellular NAT64) has no IPv4 host candidate and reaches the node through
+//! TURN alone. str0m never holds audio back (reordering off): the core's jitter
 //! buffer orders and times the frames.
 
 use std::collections::HashMap;
@@ -39,20 +41,26 @@ fn host_ips(loopback_node: bool) -> Vec<IpAddr> {
 }
 
 impl Peer {
-    pub fn offer(loopback_node: bool) -> io::Result<Peer> {
+    /// `host`: offer host candidates (false: TURN relays only, a test condition).
+    pub fn offer(loopback_node: bool, host: bool) -> io::Result<Peer> {
         let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0)))?;
         let port = socket.local_addr()?.port();
         let mut rtc = Rtc::builder()
             .set_reordering_size_audio(0)
             .build(Instant::now());
         let mut added = 0;
-        for ip in host_ips(loopback_node) {
+        let ips = if host {
+            host_ips(loopback_node)
+        } else {
+            Vec::new()
+        };
+        for ip in ips {
             if let Ok(c) = Candidate::host(SocketAddr::new(ip, port), "udp") {
                 rtc.add_local_candidate(c);
                 added += 1;
             }
         }
-        if added == 0 {
+        if added == 0 && host {
             return Err(io::Error::other("no IPv4 interface for a host candidate"));
         }
         let mut api = rtc.sdp_api();

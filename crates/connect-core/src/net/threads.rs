@@ -8,11 +8,15 @@
 //!   writes uplink frames, hands downlink frames to `cc-playout`, and reports `MediaLost` when no
 //!   downlink RTP came for 3 s after connecting. Woken for uplink frames by a 1-byte datagram from
 //!   a loopback waker socket (never a socket timeout).
+//! - `cc-turn-tcp` / `cc-turn-tls`: one per TURN server reached over a stream; connects, then
+//!   reads the stream with a blocking read (no timeout) and hands the raw bytes to `cc-net`, which
+//!   owns the TLS connection, the TURN framing and every write.
 //! - `cc-uplink`: unparked by the capture end per 10 ms frame; encodes it while tx is on.
 //! - `cc-playout`: unparked by the render end after every callback and by `cc-net` per packet;
 //!   feeds the jitter buffer and keeps the render ring filled.
 
-use std::net::{SocketAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -22,9 +26,10 @@ use std::time::{Duration, Instant};
 use str0m::format::Codec;
 use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
-use str0m::{Event, IceConnectionState, Input, Output, Rtc};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 use super::peer::Dest;
+use super::turn::{TurnAlloc, TurnTransport, TurnUrl};
 use crate::audio::{Ear, FRAME, PlayoutSide, UpEncoder, UplinkSide};
 use crate::session::{CloseReason, SessionEvent};
 
@@ -34,6 +39,8 @@ pub(crate) const MEDIA_LOST_AFTER: Duration = Duration::from_secs(3);
 const NET_TICK: Duration = Duration::from_millis(50);
 /// `cc-uplink` and `cc-playout` re-check stop at least this often while nothing wakes them.
 const IDLE_PARK: Duration = Duration::from_millis(20);
+/// A TURN server over TCP or TLS must accept the connection within this long.
+const TURN_CONNECT: Duration = Duration::from_secs(5);
 /// After a receive error that is not a Windows ICMP reset, `cc-sock-rx` waits this long before
 /// the next try: a defunct socket (iOS after a suspension, a dead interface) fails at once
 /// forever, and a real-time thread must not spin on it. No media then arrives, and the 3 s
@@ -107,9 +114,19 @@ pub(crate) struct NetShared {
     pub dropped: AtomicU64,
     /// Test only: drop every downlink frame (as if the downlink stopped).
     pub drop_downlink: AtomicBool,
-    /// Test only: send nothing at all (every transmit dropped).
+    /// Test only: send nothing at all (every transmit dropped, no TURN stream opened).
     pub block_all: AtomicBool,
+    /// Test only: drop every UDP send (direct and TURN over UDP).
+    pub block_udp: AtomicBool,
+    /// The media path in use ([`PATH_NONE`] until media flows): see `Session::media_path`.
+    pub path: AtomicU8,
 }
+
+pub(crate) const PATH_NONE: u8 = 0;
+pub(crate) const PATH_DIRECT: u8 = 1;
+pub(crate) const PATH_RELAY_UDP: u8 = 2;
+pub(crate) const PATH_RELAY_TCP: u8 = 3;
+pub(crate) const PATH_RELAY_TLS: u8 = 4;
 
 impl NetShared {
     pub fn new(closed: Arc<CloseGate>) -> Self {
@@ -123,6 +140,8 @@ impl NetShared {
             dropped: AtomicU64::new(0),
             drop_downlink: AtomicBool::new(false),
             block_all: AtomicBool::new(false),
+            block_udp: AtomicBool::new(false),
+            path: AtomicU8::new(PATH_NONE),
         }
     }
 }
@@ -155,6 +174,31 @@ pub(crate) struct Datagram {
     at: Instant,
     source: SocketAddr,
     data: Vec<u8>,
+}
+
+/// What wakes `cc-net`: a datagram off the media socket, or a TURN stream's news.
+pub(crate) enum NetIn {
+    Dgram(Datagram),
+    StreamUp {
+        id: usize,
+        stream: TcpStream,
+        local: SocketAddr,
+    },
+    StreamData {
+        id: usize,
+        data: Vec<u8>,
+    },
+    StreamDown {
+        id: usize,
+    },
+}
+
+/// One TURN server from the join answer, resolved. No `Debug`: it holds the credential.
+pub(crate) struct TurnJob {
+    pub url: TurnUrl,
+    pub server: SocketAddr,
+    pub user: String,
+    pub pass: String,
 }
 
 /// One encoded uplink frame.
@@ -196,7 +240,7 @@ fn harmless(e: &std::io::Error) -> bool {
 }
 
 /// The socket must be blocking with no read timeout (the session sets that up).
-pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Sender<Datagram>) {
+pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Sender<NetIn>) {
     let _ = connect_rt::realtime_thread();
     let mut buf = vec![0u8; 2048];
     while !shared.stop.load(Ordering::Acquire) {
@@ -207,12 +251,131 @@ pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Send
                     source,
                     data: buf[..n].to_vec(),
                 };
-                if out.send(d).is_err() {
+                if out.send(NetIn::Dgram(d)).is_err() {
                     return;
                 }
             }
             Err(e) if harmless(&e) => continue,
             Err(_) => std::thread::sleep(RECV_BACKOFF),
+        }
+    }
+}
+
+/// `cc-turn-tcp` / `cc-turn-tls`: connects to TURN server `id` and reads its stream until it
+/// closes (or `cc-net` shuts it down on exit). Never holds the credential.
+pub(crate) fn turn_stream(id: usize, server: SocketAddr, out: Sender<NetIn>) {
+    let _ = connect_rt::realtime_thread();
+    let stream = match TcpStream::connect_timeout(&server, TURN_CONNECT) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = out.send(NetIn::StreamDown { id });
+            return;
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(None);
+    let (Ok(local), Ok(writer)) = (stream.local_addr(), stream.try_clone()) else {
+        let _ = out.send(NetIn::StreamDown { id });
+        return;
+    };
+    if out
+        .send(NetIn::StreamUp {
+            id,
+            stream: writer,
+            local,
+        })
+        .is_err()
+    {
+        return;
+    }
+    let mut reader = stream;
+    let mut buf = vec![0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => {
+                let _ = out.send(NetIn::StreamDown { id });
+                return;
+            }
+            Ok(n) => {
+                if out
+                    .send(NetIn::StreamData {
+                        id,
+                        data: buf[..n].to_vec(),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// One TURN server's allocation as `cc-net` runs it.
+struct Relay {
+    job: TurnJob,
+    alloc: Option<TurnAlloc>,
+    /// Local address the allocation was asked from (the relayed candidate's base).
+    local: Option<SocketAddr>,
+    stream: Option<TcpStream>,
+    candidate: bool,
+}
+
+impl Relay {
+    /// Sends what the allocation queued for its server.
+    fn flush(&mut self, socket: &UdpSocket, shared: &NetShared) {
+        let Some(a) = &mut self.alloc else { return };
+        while let Some(bytes) = a.poll_out() {
+            if shared.block_all.load(Ordering::Relaxed) {
+                continue;
+            }
+            match &mut self.stream {
+                Some(s) => {
+                    if s.write_all(&bytes).is_err() {
+                        a.stream_closed();
+                        self.stream = None;
+                        return;
+                    }
+                }
+                None if a.transport() == TurnTransport::Udp
+                    && !shared.block_udp.load(Ordering::Relaxed) =>
+                {
+                    let _ = socket.send_to(&bytes, a.server());
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn path(&self) -> u8 {
+        match self.job.url.transport {
+            TurnTransport::Udp => PATH_RELAY_UDP,
+            TurnTransport::Tcp => PATH_RELAY_TCP,
+            TurnTransport::Tls => PATH_RELAY_TLS,
+        }
+    }
+}
+
+/// RTP or RTCP (first byte 0b10xxxxxx), not STUN or DTLS.
+fn is_media(d: &[u8]) -> bool {
+    d.len() >= 12 && (128..=191).contains(&d[0])
+}
+
+/// Hands peer datagrams the relay delivered to str0m, as received on the relayed address.
+fn deliver(rtc: &mut Rtc, relayed: Option<SocketAddr>, peer: Vec<(SocketAddr, Vec<u8>)>) {
+    let Some(relayed) = relayed else { return };
+    let now = Instant::now();
+    for (source, data) in peer {
+        if let Ok(contents) = data.as_slice().try_into() {
+            let _ = rtc.handle_input(Input::Receive(
+                now,
+                Receive {
+                    proto: Protocol::Udp,
+                    source,
+                    destination: relayed,
+                    contents,
+                },
+            ));
         }
     }
 }
@@ -236,7 +399,12 @@ pub(crate) struct NetJob {
     pub socket: UdpSocket,
     pub mid: Mid,
     pub shared: Arc<NetShared>,
-    pub dgrams: Receiver<Datagram>,
+    pub input: Receiver<NetIn>,
+    /// For the TURN stream threads `cc-net` starts.
+    pub input_tx: Sender<NetIn>,
+    pub turn: Vec<TurnJob>,
+    /// TLS for TURN over TLS (the session's config).
+    pub tls: Option<Arc<rustls::ClientConfig>>,
     pub frames: Receiver<UpFrame>,
     pub packets: Sender<DownPacket>,
     pub playout: Thread,
@@ -250,7 +418,10 @@ pub(crate) fn net(job: NetJob) {
         socket,
         mut mid,
         shared,
-        dgrams,
+        input,
+        input_tx,
+        turn,
+        tls,
         frames,
         packets,
         playout,
@@ -263,6 +434,51 @@ pub(crate) fn net(job: NetJob) {
     let mut pt: Option<Pt> = None;
     let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut last_media: Option<Instant> = None;
+    // TURN: UDP allocations start now from the media socket; stream ones when connected.
+    let block_all = shared.block_all.load(Ordering::Relaxed);
+    let mut relays: Vec<Relay> = turn
+        .into_iter()
+        .map(|job| Relay {
+            job,
+            alloc: None,
+            local: None,
+            stream: None,
+            candidate: false,
+        })
+        .collect();
+    for (id, r) in relays.iter_mut().enumerate() {
+        match r.job.url.transport {
+            TurnTransport::Udp => {
+                let local = dest.for_source(r.job.server);
+                r.alloc = TurnAlloc::start(
+                    &r.job.url,
+                    r.job.server,
+                    local,
+                    &r.job.user,
+                    &r.job.pass,
+                    None,
+                    Instant::now(),
+                )
+                .ok();
+                r.local = Some(local);
+                r.flush(&socket, &shared);
+            }
+            TurnTransport::Tcp | TurnTransport::Tls if !block_all => {
+                let name = if r.job.url.transport == TurnTransport::Tls {
+                    "cc-turn-tls"
+                } else {
+                    "cc-turn-tcp"
+                };
+                let (server, out) = (r.job.server, input_tx.clone());
+                // Detached: it ends when its stream closes or `cc-net` shuts it down.
+                let _ = std::thread::Builder::new()
+                    .name(name.into())
+                    .spawn(move || turn_stream(id, server, out));
+            }
+            _ => {}
+        }
+    }
+    drop(input_tx);
     let lost = |shared: &NetShared| {
         if shared.closed.report() {
             let _ = events.send(SessionEvent::Closed(CloseReason::MediaLost));
@@ -303,7 +519,29 @@ pub(crate) fn net(job: NetJob) {
                         }
                         shared.sent.fetch_add(1, Ordering::Relaxed);
                     }
-                    let _ = socket.send_to(&t.contents, t.destination);
+                    let media = is_media(&t.contents) && shared.connected.load(Ordering::Relaxed);
+                    let relay = relays
+                        .iter_mut()
+                        .find(|r| r.alloc.as_ref().and_then(TurnAlloc::relayed) == Some(t.source));
+                    match relay {
+                        Some(r) => {
+                            if media {
+                                shared.path.store(r.path(), Ordering::Relaxed);
+                            }
+                            if let Some(a) = &mut r.alloc {
+                                a.wrap(t.destination, &t.contents, Instant::now());
+                            }
+                            r.flush(&socket, &shared);
+                        }
+                        None => {
+                            if media {
+                                shared.path.store(PATH_DIRECT, Ordering::Relaxed);
+                            }
+                            if !shared.block_udp.load(Ordering::Relaxed) {
+                                let _ = socket.send_to(&t.contents, t.destination);
+                            }
+                        }
+                    }
                 }
                 Ok(Output::Event(e)) => match e {
                     Event::Connected => {
@@ -344,16 +582,48 @@ pub(crate) fn net(job: NetJob) {
         {
             lost(&shared);
         }
-        // 3. Input or timeout.
+        // 3. TURN: timers, new relayed candidates, queued sends.
         let now = Instant::now();
-        let wait = timeout.saturating_duration_since(now).min(NET_TICK);
+        let mut next = timeout;
+        for r in &mut relays {
+            let Some(a) = &mut r.alloc else { continue };
+            if a.poll_timeout(now) <= now {
+                a.handle_timeout(now);
+            }
+            next = next.min(a.poll_timeout(now));
+            if !r.candidate
+                && let (Some(relayed), Some(local)) = (a.relayed(), r.local)
+            {
+                r.candidate = true;
+                if let Ok(c) = Candidate::relayed(relayed, local, "udp") {
+                    rtc.add_local_candidate(c);
+                }
+            }
+            r.flush(&socket, &shared);
+        }
+        // 4. Input or timeout.
+        let now = Instant::now();
+        let wait = next.saturating_duration_since(now).min(NET_TICK);
         if wait.is_zero() {
             let _ = rtc.handle_input(Input::Timeout(now));
             continue;
         }
-        match dgrams.recv_timeout(wait.max(Duration::from_millis(1))) {
-            Ok(d) => {
+        match input.recv_timeout(wait.max(Duration::from_millis(1))) {
+            Ok(NetIn::Dgram(d)) => {
                 if d.source == waker_addr {
+                    continue;
+                }
+                // From a TURN server over UDP: unwrap the relayed datagrams.
+                if let Some(r) = relays.iter_mut().find(|r| {
+                    r.job.url.transport == TurnTransport::Udp
+                        && r.alloc.as_ref().is_some_and(|a| a.server() == d.source)
+                }) {
+                    if let Some(a) = &mut r.alloc {
+                        let peer = a.unwrap(&d.data, d.at);
+                        let relayed = a.relayed();
+                        deliver(&mut rtc, relayed, peer);
+                    }
+                    r.flush(&socket, &shared);
                     continue;
                 }
                 if let Ok(contents) = d.data.as_slice().try_into() {
@@ -368,10 +638,54 @@ pub(crate) fn net(job: NetJob) {
                     ));
                 }
             }
+            Ok(NetIn::StreamUp { id, stream, local }) => {
+                if let Some(r) = relays.get_mut(id) {
+                    let tls = (r.job.url.transport == TurnTransport::Tls)
+                        .then(|| tls.clone())
+                        .flatten();
+                    r.alloc = TurnAlloc::start(
+                        &r.job.url,
+                        r.job.server,
+                        local,
+                        &r.job.user,
+                        &r.job.pass,
+                        tls,
+                        Instant::now(),
+                    )
+                    .ok();
+                    r.local = Some(local);
+                    r.stream = Some(stream);
+                    r.flush(&socket, &shared);
+                }
+            }
+            Ok(NetIn::StreamData { id, data }) => {
+                if let Some(r) = relays.get_mut(id) {
+                    if let Some(a) = &mut r.alloc {
+                        let peer = a.unwrap(&data, Instant::now());
+                        let relayed = a.relayed();
+                        deliver(&mut rtc, relayed, peer);
+                    }
+                    r.flush(&socket, &shared);
+                }
+            }
+            Ok(NetIn::StreamDown { id }) => {
+                if let Some(r) = relays.get_mut(id) {
+                    if let Some(a) = &mut r.alloc {
+                        a.stream_closed();
+                    }
+                    r.stream = None;
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
             Err(RecvTimeoutError::Disconnected) => break 'run,
+        }
+    }
+    // Unblock the TURN stream readers.
+    for r in &relays {
+        if let Some(s) = &r.stream {
+            let _ = s.shutdown(Shutdown::Both);
         }
     }
     // The peer failed while the session still runs: media is lost.

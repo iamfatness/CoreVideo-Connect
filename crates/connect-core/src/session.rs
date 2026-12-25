@@ -26,19 +26,71 @@ use url::Url;
 
 use crate::audio::{AudioPipe, Ear, JitterConfig, PlayoutSide, UplinkSide};
 use crate::net::clock::NodeClock;
-use crate::net::threads::{self, AudioCmd, CloseGate, NetJob, NetShared, Waker};
+use crate::net::threads::{self, AudioCmd, CloseGate, NetJob, NetShared, TurnJob, Waker};
+use crate::net::turn::{TurnTransport, TurnUrl};
 use crate::net::{control, peer};
 
-/// A TURN or STUN server from the join answer (`Placement.ice`, `services/connect/src/turn.ts`).
-/// Used from Task 3 on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A TURN server from the join answer (`Placement.ice`, `services/connect/src/turn.ts`): URLs
+/// for UDP, TCP and TLS, and a TURN REST credential. Its `Debug` never shows the credential.
+#[derive(Clone, PartialEq, Eq)]
 pub struct IceServer {
     pub urls: Vec<String>,
     pub username: String,
     pub credential: String,
 }
 
-/// Test-only network conditions (Task 3: relay only, UDP blocked, everything blocked).
+impl std::fmt::Debug for IceServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IceServer")
+            .field("urls", &self.urls)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How media reaches the node: the nominated pair's local candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaPath {
+    Direct,
+    RelayUdp,
+    RelayTcp,
+    RelayTls,
+}
+
+/// Every TURN URL of `ice`, resolved (IPv4 first; an unresolvable or unparsable one is skipped).
+fn turn_jobs(ice: &[IceServer]) -> Vec<TurnJob> {
+    use std::net::ToSocketAddrs;
+    let mut jobs = Vec::new();
+    for s in ice {
+        for u in &s.urls {
+            let Some(url) = TurnUrl::parse(u) else {
+                continue;
+            };
+            let Ok(addrs) = (url.host.as_str(), url.port).to_socket_addrs() else {
+                continue;
+            };
+            let addrs: Vec<_> = addrs.collect();
+            let Some(server) = addrs
+                .iter()
+                .find(|a| a.is_ipv4())
+                .or_else(|| addrs.first())
+                .copied()
+            else {
+                continue;
+            };
+            jobs.push(TurnJob {
+                url,
+                server,
+                user: s.username.clone(),
+                pass: s.credential.clone(),
+            });
+        }
+    }
+    jobs
+}
+
+/// Test-only network conditions: `RelayOnly` offers no host candidate (TURN relays only);
+/// `BlockUdp` drops every UDP send (direct and TURN over UDP); `BlockAll` sends nothing and opens
+/// no TURN stream.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TestNet {
@@ -135,7 +187,6 @@ impl Session {
         mut pipe: AudioPipe,
         events: Sender<SessionEvent>,
     ) -> Result<Session, (JoinError, AudioPipe)> {
-        let _ = ice; // Task 3: relayed candidates.
         control::install_crypto();
         connect_rt::hires_process();
         if let Err(e) = control::check_url(node_ws) {
@@ -153,7 +204,16 @@ impl Session {
             Ok(rt) => rt,
             Err(e) => return Err((JoinError::Network(format!("runtime: {e}")), pipe)),
         };
-        let mut peer = match peer::Peer::offer(control::is_loopback(node_ws)) {
+        // TURN servers resolve before the control handshake, so the connect window after
+        // `Welcome` is all ICE.
+        let turn = turn_jobs(ice);
+        let tls = if turn.iter().any(|j| j.url.transport == TurnTransport::Tls) {
+            control::tls().ok()
+        } else {
+            None
+        };
+        let host = opts.test != TestNet::RelayOnly;
+        let mut peer = match peer::Peer::offer(control::is_loopback(node_ws), host) {
             Ok(p) => p,
             Err(e) => return Err((JoinError::Network(format!("media socket: {e}")), pipe)),
         };
@@ -189,6 +249,10 @@ impl Session {
         shared
             .block_all
             .store(opts.test == TestNet::BlockAll, Ordering::Relaxed);
+        shared.block_udp.store(
+            matches!(opts.test, TestNet::BlockUdp | TestNet::BlockAll),
+            Ordering::Relaxed,
+        );
         let clock = Arc::new(Mutex::new(NodeClock::new()));
         let built = (|| -> io::Result<_> {
             let port = peer.socket.local_addr()?.port();
@@ -204,7 +268,7 @@ impl Session {
             Ok(v) => v,
             Err(e) => return Err((JoinError::Network(format!("media socket: {e}")), pipe)),
         };
-        let (dg_tx, dg_rx) = channel();
+        let (in_tx, in_rx) = channel();
         let (up_tx, up_rx) = channel();
         let (pk_tx, pk_rx) = channel();
         let (cmd_tx, cmd_rx) = channel();
@@ -235,16 +299,19 @@ impl Session {
         s.uplink = Some(spawn("cc-uplink", move || {
             threads::uplink(up, sh, up_tx, w)
         }));
-        let sh = shared.clone();
+        let (sh, in_tx2) = (shared.clone(), in_tx.clone());
         s.sock_rx = Some(spawn("cc-sock-rx", move || {
-            threads::sock_rx(rx_sock, sh, dg_tx)
+            threads::sock_rx(rx_sock, sh, in_tx2)
         }));
         let job = NetJob {
             rtc: peer.rtc,
             socket: peer.socket,
             mid: peer.mid,
             shared: shared.clone(),
-            dgrams: dg_rx,
+            input: in_rx,
+            input_tx: in_tx,
+            turn,
+            tls,
             frames: up_rx,
             packets: pk_tx,
             playout: playout_thread,
@@ -302,6 +369,17 @@ impl Session {
     /// The local talk gate (spec 6, the first of the two): audio leaves only while on.
     pub fn set_tx(&self, on: bool) {
         self.shared.tx.store(on, Ordering::Release);
+    }
+
+    /// How media reaches the node (None before media flows).
+    pub fn media_path(&self) -> Option<MediaPath> {
+        match self.shared.path.load(Ordering::Relaxed) {
+            threads::PATH_DIRECT => Some(MediaPath::Direct),
+            threads::PATH_RELAY_UDP => Some(MediaPath::RelayUdp),
+            threads::PATH_RELAY_TCP => Some(MediaPath::RelayTcp),
+            threads::PATH_RELAY_TLS => Some(MediaPath::RelayTls),
+            _ => None,
+        }
     }
 
     pub fn set_ear(&self, ear: Ear) {
