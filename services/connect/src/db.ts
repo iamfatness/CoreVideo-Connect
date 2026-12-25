@@ -24,7 +24,17 @@ export type ShowRow = {
   version: number;
 };
 
-export type MemberRec = MemberRow & { overrides: Overrides; gone_at: number | null };
+/**
+ * invite: the Manage invite id (invited rows; kept on a person row carried over from it). email and
+ * restored_at: invited rows only (the invite's email; when its settings were restored from parked).
+ */
+export type MemberRec = MemberRow & { invite: string | null; email: string | null; restored_at: number | null; overrides: Overrides; gone_at: number | null };
+
+/** Settings of an invited row whose invite left the crew, kept under (show, email). Never in any config. */
+export type ParkedRec = { email: string; role: RoleId | null; tally_pin: number | null; overrides: Overrides; parked_at: number };
+
+/** Parked settings are purged this long after parking (90 days). */
+export const PARK_TTL_S = 7_776_000;
 
 export type Model = {
   row: ShowRow;
@@ -33,6 +43,7 @@ export type Model = {
   members: MemberRec[];
   feeds: Feed[];
   ifbs: Ifb[];
+  parked: ParkedRec[];
 };
 
 /** A model and facts about it that are not part of it. */
@@ -46,19 +57,20 @@ const nb = (v: unknown) => (v === null ? null : v === 1);
 /** The show's model and its live placement, read in one transaction. Null when not enabled. */
 export async function loadShow(db: D1Database, show: string): Promise<Snapshot | null> {
   const q = (sql: string) => db.prepare(sql).bind(show);
-  const [s, ch, ro, ra, rf, ri, me, as, mf, mi, fe, ib, lv] = await db.batch<Raw>([
+  const [s, ch, ro, ra, rf, ri, me, as, mf, mi, fe, ib, pk, lv] = await db.batch<Raw>([
     q("SELECT id, org, name, slug, archived, region, starts_at, ends_at, guest_slots, ifb_duck_db, version FROM shows WHERE id = ?1"),
     q("SELECT id, name, color FROM channels WHERE show_id = ?1 ORDER BY id"),
     q("SELECT id, controller, all_talk, feeds_all, ifbs_all FROM roles WHERE show_id = ?1"),
     q("SELECT role_id, channel_id, talk, listen, level_db, pan FROM role_assigns WHERE show_id = ?1 ORDER BY role_id, channel_id"),
     q("SELECT role_id, feed_id, level_db, pan FROM role_feeds WHERE show_id = ?1 ORDER BY role_id, feed_id"),
     q("SELECT role_id, ifb_id FROM role_ifbs WHERE show_id = ?1 ORDER BY role_id, ifb_id"),
-    q("SELECT id, kind, person, name, role, tally_pin, controller, all_talk, gone_at FROM members WHERE show_id = ?1 ORDER BY id"),
+    q("SELECT id, kind, person, name, role, tally_pin, controller, all_talk, gone_at, invite, email, restored_at FROM members WHERE show_id = ?1 ORDER BY id"),
     q("SELECT member_id, channel_id, talk, listen, level_db, pan FROM assigns WHERE show_id = ?1 ORDER BY member_id, channel_id"),
     q("SELECT member_id, feed_id, level_db, pan FROM member_feeds WHERE show_id = ?1 ORDER BY member_id, feed_id"),
     q("SELECT member_id, ifb_id, allow FROM member_ifbs WHERE show_id = ?1 ORDER BY member_id, ifb_id"),
     q("SELECT id, name, color, publisher FROM feeds WHERE show_id = ?1 ORDER BY id"),
     q("SELECT id, name, talent FROM ifbs WHERE show_id = ?1 ORDER BY id"),
+    q("SELECT email, role, tally_pin, controller, all_talk, overrides, parked_at FROM parked_invited WHERE show_id = ?1 ORDER BY email"),
     q(`SELECT p.node_id, n.state AS node_state, n.last_sessions_json AS sessions_json
        FROM placements p JOIN nodes n ON n.id = p.node_id WHERE p.show_id = ?1 AND p.ended_at IS NULL`),
   ]);
@@ -113,6 +125,9 @@ export async function loadShow(db: D1Database, show: string): Promise<Snapshot |
       id,
       kind: x.kind as MemberRec["kind"],
       person: x.person as string | null,
+      invite: x.invite as string | null,
+      email: x.email as string | null,
+      restored_at: x.restored_at as number | null,
       name: x.name as string,
       role: x.role as RoleId | null,
       tally_pin: x.tally_pin as number | null,
@@ -127,13 +142,44 @@ export async function loadShow(db: D1Database, show: string): Promise<Snapshot |
     members,
     feeds: fe!.results.map((x) => ({ id: x.id as number, name: x.name as string, color: x.color as string, publisher: x.publisher as string })),
     ifbs: ib!.results.map((x) => ({ id: x.id as number, name: x.name as string, talent: x.talent as string })),
+    parked: pk!.results.map((x) => {
+      const o = JSON.parse(x.overrides as string) as Pick<Overrides, "assigns" | "feeds" | "ifbs">;
+      return {
+        email: x.email as string,
+        role: x.role as RoleId | null,
+        tally_pin: x.tally_pin as number | null,
+        overrides: { assigns: o.assigns, feeds: o.feeds, ifbs: o.ifbs, controller: nb(x.controller), all_talk: nb(x.all_talk) },
+        parked_at: x.parked_at as number,
+      };
+    }),
   };
   const l = lv!.results[0];
   return { model, live: l ? { node_id: l.node_id as string, node_state: l.node_state as string, sessions_json: l.sessions_json as string } : null };
 }
 
-/** The ShowConfig nodes read: every member (gone ones included) resolved from its role and overrides. */
+/**
+ * The ShowConfig nodes read: every member (gone ones included) resolved from its role and overrides.
+ * Invited rows are left out: they cannot join, publish a feed or be IFB talent.
+ */
 export function resolveConfig(m: Model): ShowConfig {
+  return configOf(m, m.members.filter((x) => x.kind !== "invited"));
+}
+
+/** The placeholder person an invited row validates as (`p_` + the 16 characters after `mb_`). */
+export const prospectivePerson = (member: string) => "p_" + member.slice(3);
+
+/**
+ * Every member, each invited row resolved as the person it would become (placeholder person), so a
+ * carry-over can never produce an invalid config. For validation and the admin view only.
+ */
+export function prospectiveConfig(m: Model): ShowConfig {
+  return configOf(
+    m,
+    m.members.map((x) => (x.kind === "invited" ? { ...x, kind: "person" as const, person: prospectivePerson(x.id) } : x)),
+  );
+}
+
+function configOf(m: Model, members: MemberRec[]): ShowConfig {
   const roles = new Map(m.roles.map((r) => [r.id, r]));
   const show = { feeds: m.feeds, ifbs: m.ifbs };
   return {
@@ -142,7 +188,7 @@ export function resolveConfig(m: Model): ShowConfig {
     name: m.row.name,
     version: m.row.version,
     channels: m.channels,
-    members: m.members.map((x) => resolveMember(x, x.role === null ? null : (roles.get(x.role) ?? null), x.overrides, show)),
+    members: members.map((x) => resolveMember(x, x.role === null ? null : (roles.get(x.role) ?? null), x.overrides, show)),
     feeds: m.feeds,
     ifbs: m.ifbs,
     ifb_duck_db: m.row.ifb_duck_db,
@@ -163,7 +209,7 @@ export async function showVersion(db: D1Database, show: string): Promise<number 
 const GUARD = "(SELECT version FROM shows WHERE id = ?1 AND org = ?3) = ?2";
 
 // Child tables in delete order (dependents first); inserts run in the reverse order.
-const CHILDREN = ["member_ifbs", "member_feeds", "assigns", "role_ifbs", "role_feeds", "role_assigns", "ifbs", "feeds", "members", "roles", "channels"] as const;
+const CHILDREN = ["parked_invited", "member_ifbs", "member_feeds", "assigns", "role_ifbs", "role_feeds", "role_assigns", "ifbs", "feeds", "members", "roles", "channels"] as const;
 const i = (v: boolean) => (v ? 1 : 0);
 const ni = (v: boolean | null) => (v === null ? null : v ? 1 : 0);
 
@@ -220,7 +266,7 @@ function inserts(db: D1Database, show: string, version: number, org: string, m: 
   const rows = {
     channels: m.channels.map((c) => [c.id, c.name, c.color]),
     roles: m.roles.map((r) => [r.id, i(r.controller), i(r.all_talk), i(r.feeds === "all"), i(r.ifbs === "all")]),
-    members: m.members.map((x) => [x.id, x.kind, x.person, x.name, x.role, x.tally_pin, ni(x.overrides.controller), ni(x.overrides.all_talk), x.gone_at]),
+    members: m.members.map((x) => [x.id, x.kind, x.person, x.name, x.role, x.tally_pin, ni(x.overrides.controller), ni(x.overrides.all_talk), x.gone_at, x.invite, x.email, x.restored_at]),
     feeds: m.feeds.map((f) => [f.id, f.name, f.color, f.publisher]),
     ifbs: m.ifbs.map((x) => [x.id, x.name, x.talent]),
     role_assigns: m.roles.flatMap((r) => r.assigns.map((a) => [r.id, a.channel, i(a.talk), i(a.listen), a.level_db, a.pan])),
@@ -229,11 +275,20 @@ function inserts(db: D1Database, show: string, version: number, org: string, m: 
     assigns: m.members.flatMap((x) => x.overrides.assigns.map((a) => [x.id, a.channel, i(a.talk), i(a.listen), a.level_db, a.pan])),
     member_feeds: m.members.flatMap((x) => x.overrides.feeds.map((f) => [x.id, f.feed, f.level_db, f.pan])),
     member_ifbs: m.members.flatMap((x) => x.overrides.ifbs.map((f) => [x.id, f.ifb, i(f.allow)])),
+    parked_invited: m.parked.map((p) => [
+      p.email,
+      p.role,
+      p.tally_pin,
+      ni(p.overrides.controller),
+      ni(p.overrides.all_talk),
+      JSON.stringify({ assigns: p.overrides.assigns, feeds: p.overrides.feeds, ifbs: p.overrides.ifbs }),
+      p.parked_at,
+    ]),
   };
   const cols: Record<keyof typeof rows, string[]> = {
     channels: ["id", "name", "color"],
     roles: ["id", "controller", "all_talk", "feeds_all", "ifbs_all"],
-    members: ["id", "kind", "person", "name", "role", "tally_pin", "controller", "all_talk", "gone_at"],
+    members: ["id", "kind", "person", "name", "role", "tally_pin", "controller", "all_talk", "gone_at", "invite", "email", "restored_at"],
     feeds: ["id", "name", "color", "publisher"],
     ifbs: ["id", "name", "talent"],
     role_assigns: ["role_id", "channel_id", "talk", "listen", "level_db", "pan"],
@@ -242,6 +297,7 @@ function inserts(db: D1Database, show: string, version: number, org: string, m: 
     assigns: ["member_id", "channel_id", "talk", "listen", "level_db", "pan"],
     member_feeds: ["member_id", "feed_id", "level_db", "pan"],
     member_ifbs: ["member_id", "ifb_id", "allow"],
+    parked_invited: ["email", "role", "tally_pin", "controller", "all_talk", "overrides", "parked_at"],
   };
   return [...CHILDREN]
     .reverse()
@@ -256,6 +312,16 @@ function inserts(db: D1Database, show: string, version: number, org: string, m: 
 }
 
 // ---- crew purge ----
+
+/**
+ * Deletes parked invited settings PARK_TTL_S after parking. Returns how many. No version bump (parked
+ * settings are in no config); a write from an older snapshot may put an entry back, and the next
+ * run purges it again.
+ */
+export async function purgeParked(db: D1Database, now: number): Promise<number> {
+  const r = await db.prepare("DELETE FROM parked_invited WHERE parked_at <= ?1").bind(now - PARK_TTL_S).run();
+  return r.meta.changes;
+}
 
 /** Shows with gone members and no live placement (their purge is due). */
 export async function showsWithDuePurge(db: D1Database): Promise<string[]> {

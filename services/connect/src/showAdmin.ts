@@ -43,7 +43,7 @@ import type {
 } from "./adminApi";
 import { sessionsOf } from "./alloc/allocator";
 import { listNodes, nodeAction, putFleetSettings } from "./alloc/servers";
-import { createModel, insertLink, listLinks, loadShow, reservation, resolveConfig, revokeLink, showsWithDuePurge, writeModel, type MemberRec, type Model, type Snapshot } from "./db";
+import { createModel, insertLink, listLinks, loadShow, prospectiveConfig, reservation, resolveConfig, revokeLink, showsWithDuePurge, writeModel, type MemberRec, type Model, type Snapshot } from "./db";
 import { HttpError } from "./http";
 import { codeHash, newGuestCode, newLinkId, newMemberId } from "./ids";
 import { placeChecked } from "./join";
@@ -173,7 +173,7 @@ export function reconcile(model: Model, show: PlatformShow, entries: CrewEntry[]
   const added = crew.filter((c) => !present.has(c.person_id));
   if (m.members.length + added.length > MAX_MEMBERS) return CREW_TOO_LARGE;
   for (const c of added) {
-    m.members.push({ id: newMemberId(), kind: "person", person: c.person_id, name: c.name, role: defaultRole(c.crew_role), tally_pin: null, overrides: NO_OVERRIDES(), gone_at: null });
+    m.members.push({ id: newMemberId(), kind: "person", person: c.person_id, invite: null, email: null, restored_at: null, name: c.name, role: defaultRole(c.crew_role), tally_pin: null, overrides: NO_OVERRIDES(), gone_at: null });
   }
   return m;
 }
@@ -228,7 +228,8 @@ function liveState(snap: Snapshot): AdminShow["live"] {
 
 async function view(db: D1Database, snap: Snapshot, live?: AdminShow["live"]): Promise<AdminShow> {
   const m = snap.model;
-  const effective = new Map(resolveConfig(m).members.map((x) => [x.id, x]));
+  // Invited rows: the config they would get as a person, with person: null.
+  const effective = new Map(prospectiveConfig(m).members.map((x) => [x.id, x]));
   const present = m.members.filter((x) => x.gone_at === null);
   return {
     enabled: true,
@@ -236,7 +237,21 @@ async function view(db: D1Database, snap: Snapshot, live?: AdminShow["live"]): P
     settings: { region: m.row.region, guest_slots: m.row.guest_slots, starts_at: m.row.starts_at, ends_at: m.row.ends_at, ifb_duck_db: m.row.ifb_duck_db },
     channels: m.channels,
     roles: m.roles,
-    members: present.map((x) => ({ member: x.id, role: x.role, overrides: x.overrides, tally_pin: x.tally_pin, kind: x.kind, person: x.person, invite: null, restored_at: null, name: x.name, effective: effective.get(x.id)! })),
+    members: present.map((x) => {
+      const e = effective.get(x.id)!;
+      return {
+        member: x.id,
+        role: x.role,
+        overrides: x.overrides,
+        tally_pin: x.tally_pin,
+        kind: x.kind,
+        person: x.person,
+        invite: x.invite,
+        restored_at: x.restored_at,
+        name: x.name,
+        effective: x.kind === "invited" ? { ...e, person: null } : e,
+      };
+    }),
     members_total: m.members.length,
     feeds: m.feeds,
     ifbs: m.ifbs,
@@ -328,6 +343,7 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
             members: [],
             feeds: [],
             ifbs: [],
+            parked: [],
           };
           const model = reconcile(empty, a.show, a.crew, false, now());
           if ("ok" in model) return model;
@@ -384,7 +400,7 @@ export function adminOps(c: AdminCtx): ConnectAdminApi {
     addGuest: (caller, show, crew, g) =>
       write("addGuest", caller, show, crew, (_a, m) => {
         const guest = parseGuest(g);
-        m.members.push({ id: newMemberId(), kind: "guest_link", person: null, name: guest.name, role: guest.role, tally_pin: null, overrides: NO_OVERRIDES(), gone_at: null });
+        m.members.push({ id: newMemberId(), kind: "guest_link", person: null, invite: null, email: null, restored_at: null, name: guest.name, role: guest.role, tally_pin: null, overrides: NO_OVERRIDES(), gone_at: null });
         return m;
       }),
 

@@ -405,11 +405,28 @@ describe("ConnectAdmin show model", () => {
       [{ invite_id: inv, person_id: personId(), name: "a", email: null, crew_role: null }],
       [{ person_id: personId(), name: "a", crew_role: null, from_invite: inv }, { invite_id: inv, name: "b", email: null, crew_role: null }],
       [{ person_id: personId(), name: "a", crew_role: null, from_invite: "x" }],
+      [{ invite_id: inv, name: "a", email: "a".repeat(309) + "@example.com", crew_role: null }],
+      [{ invite_id: inv, name: "a", email: "a@b@example.com", crew_role: null }],
+      [{ invite_id: inv, name: "a", email: null, crew_role: "bad" }],
+      [{ invite_id: inv, name: "b", email: null, crew_role: null }, { person_id: personId(), name: "a", crew_role: null, from_invite: inv }],
     ]) expect(() => parseCrew(bad)).toThrow(/crew/);
+    // 320 characters exactly is accepted.
+    expect(parseCrew([{ invite_id: inv, name: "a", email: "a".repeat(308) + "@example.com", crew_role: null }])).toHaveLength(1);
   });
 
   it("invite_entry_without_name_is_named_invite_link", () => {
     expect(parseCrew([{ invite_id: "i_" + "A".repeat(16), name: "", email: null, crew_role: null }])[0]).toMatchObject({ name: "Invite link" });
+  });
+
+  it("invite_entry_never_creates_a_joinable_member", async () => {
+    const deps = testDeps();
+    const org = orgId(), ps = platformShow(showId(), org), admin = caller(org), p = personId();
+    const cl: api.CrewEntry[] = [crew(p, "Director"), { invite_id: "i_" + "A".repeat(16), name: "cy@example.com", email: "cy@example.com", crew_role: "a1" }];
+    await value(ops(deps).enableShow(admin, ps, cl, SETTINGS));
+    await value(ops(deps).getShow(admin, ps, cl));
+    const cfg = await nodeConfig(ps.id);
+    expect(cfg.members.map((x) => [x.kind, x.person])).toEqual([["person", p]]);
+    expect(cfg.members.some((x) => x.name === "cy@example.com")).toBe(false);
   });
 
   it("show_meta_follows_platform_name_slug_archived", async () => {

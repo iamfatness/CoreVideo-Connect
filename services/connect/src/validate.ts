@@ -196,7 +196,6 @@ export function parsePlatformShow(v: unknown): PlatformShow {
 }
 
 // The crew. Names come from platform profiles: repaired (40 scalars), never refused.
-
 export const isInvite = (c: CrewEntry): c is CrewInvite => "invite_id" in c;
 const MAX_EMAIL = 320;
 const MEMBER_KEYS = ["person_id", "name", "crew_role"] as const;

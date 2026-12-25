@@ -20,6 +20,8 @@ declare global {
       TEST_CONNECT_SRC: string;
       /** tests/fixtures/tally-watch-all.json, as text. Test-only binding. */
       TEST_TALLY_FIXTURE: string;
+      /** A second, empty D1 (test/migrations.test.ts only). Test-only binding. */
+      MIGRATE_DB: D1Database;
       /** The dev harness Worker (auxiliary in vitest.config.ts; its fake tally). Test-only binding. */
       TEST_HARNESS: Fetcher;
     }

@@ -6,11 +6,11 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Assign, Feed, Ifb, MemberSettings } from "../src/adminApi";
-import { loadShow, writeModel } from "../src/db";
+import { loadShow, prospectiveConfig, purgeParked, resolveConfig, writeModel } from "../src/db";
 import { SEED_ROLES } from "../src/roles";
 import { validateShowConfig } from "../src/validate";
 import type { ShowConfig } from "../../../web/src/protocol/ShowConfig";
-import { call, caller, createLink, NO_OVERRIDES, NODE, ops, orgId, personId, platformShow, post, seedShow, SETTINGS, showId, testDeps, value } from "./helpers";
+import { call, caller, createLink, memberId, NO_OVERRIDES, NODE, ops, orgId, personId, platformShow, post, seedShow, SETTINGS, showId, T0, testDeps, value } from "./helpers";
 
 const version = async (show: string) => (await env.DB.prepare("SELECT version FROM shows WHERE id = ?").bind(show).first<{ version: number }>())?.version;
 const config = async (show: string) => (await (await call(testDeps(), `/internal/shows/${show}/config`, { headers: NODE })).json()) as ShowConfig;
@@ -330,5 +330,72 @@ describe("links", () => {
     expect((await env.DB.prepare("SELECT revoked FROM guest_links WHERE id = ?").bind(link.id).first<{ revoked: number }>())!.revoked).toBe(1);
     expect((await post(deps, "/api/guest", { code: link.code, name: "A" })).status).toBe(404);
     expect((await post(deps, "/api/guest", { code: link.code, rejoin })).status).toBe(404);
+  });
+});
+
+describe("invited members", () => {
+  const INV = "i_" + "A".repeat(16);
+
+  it("invited_row_round_trips_and_is_not_in_node_config", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const snap = (await loadShow(env.DB, s.show))!;
+    const m = structuredClone(snap.model);
+    m.members.push({ id: memberId(), kind: "invited", person: null, invite: INV, email: "cy@example.com", restored_at: null, name: "cy@example.com",
+      role: "talent", tally_pin: null, overrides: NO_OVERRIDES, gone_at: null });
+    expect(await writeModel(env.DB, snap.model.row.version, m)).toBe(true);
+    const back = (await loadShow(env.DB, s.show))!.model;
+    expect(back.members.find((x) => x.kind === "invited")).toMatchObject({ invite: INV, email: "cy@example.com", restored_at: null });
+    expect(resolveConfig(back).members.some((x) => x.name === "cy@example.com")).toBe(false);
+    expect(validateShowConfig(prospectiveConfig(back))).toBeNull();
+    // The node's config (served) has no invited row either.
+    expect((await config(s.show)).members.some((x) => x.name === "cy@example.com")).toBe(false);
+  });
+
+  it("parked_settings_round_trip_and_purge_after_90_days", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    const snap = (await loadShow(env.DB, s.show))!;
+    expect(snap.model.parked).toEqual([]);
+    const overrides = { assigns: [A(1)], feeds: [], ifbs: [{ ifb: 3, allow: false }], controller: true, all_talk: null };
+    const parked = { email: "cy@example.com", role: "talent" as const, overrides, tally_pin: 7, parked_at: T0 };
+    expect(await writeModel(env.DB, snap.model.row.version, { ...structuredClone(snap.model), parked: [parked] })).toBe(true);
+    const back = (await loadShow(env.DB, s.show))!.model;
+    expect(back.parked).toEqual([parked]);
+    // Never in any config.
+    expect(JSON.stringify(resolveConfig(back))).not.toContain("cy@example.com");
+    expect(JSON.stringify(prospectiveConfig(back))).not.toContain("cy@example.com");
+    expect(await purgeParked(env.DB, T0 + 7_776_000 - 1)).toBe(0);
+    expect((await loadShow(env.DB, s.show))!.model.parked).toHaveLength(1);
+    expect(await purgeParked(env.DB, T0 + 7_776_000)).toBe(1);
+    expect((await loadShow(env.DB, s.show))!.model.parked).toEqual([]);
+  });
+
+  it("members_table_refuses_inconsistent_invited_rows", async () => {
+    const deps = testDeps();
+    const s = await seedShow(deps);
+    type R = { kind: string; person?: string | null; invite?: string | null; email?: string | null; restored_at?: number | null; gone_at?: number | null };
+    const ins = (r: R) =>
+      env.DB.prepare(
+        "INSERT INTO members (show_id, id, kind, person, name, role, tally_pin, controller, all_talk, gone_at, invite, email, restored_at) VALUES (?, ?, ?, ?, 'x', NULL, NULL, NULL, NULL, ?, ?, ?, ?)",
+      )
+        .bind(s.show, memberId(), r.kind, r.person ?? null, r.gone_at ?? null, r.invite ?? null, r.email ?? null, r.restored_at ?? null)
+        .run();
+    const bad: R[] = [
+      { kind: "invited", person: personId(), invite: INV },
+      { kind: "invited" },
+      { kind: "guest_link", invite: INV },
+      { kind: "invited", invite: INV, gone_at: T0 },
+      { kind: "person", person: personId(), email: "cy@example.com" },
+      { kind: "person", person: personId(), restored_at: T0 },
+      { kind: "other", invite: INV },
+    ];
+    for (const r of bad) await expect(ins(r), JSON.stringify(r)).rejects.toThrow();
+    // An invited row with email and restored_at, and a person row keeping its invite (provenance).
+    await ins({ kind: "invited", invite: "i_" + "B".repeat(16), email: "b@example.com", restored_at: T0 });
+    await ins({ kind: "person", person: personId(), invite: INV });
+    // (show_id, invite) is unique across kinds.
+    await expect(ins({ kind: "invited", invite: INV })).rejects.toThrow();
+    await expect(ins({ kind: "person", person: personId(), invite: "i_" + "B".repeat(16) })).rejects.toThrow();
   });
 });
