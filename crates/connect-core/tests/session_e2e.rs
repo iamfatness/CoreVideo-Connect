@@ -497,13 +497,18 @@ async fn uplink_loss_survives() {
     core.session.set_tx(true);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let from = Instant::now();
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    // 30 s: 60 bursts, one of which may straddle the window's edges (a 10 s window saw one
+    // scheduler hiccup on a CI runner cost 4 of 20).
+    tokio::time::sleep(Duration::from_secs(30)).await;
     let to = Instant::now();
     let (sent, dropped) = core.session.test_uplink_counts();
     let heard = client_detections(&tl, from, to);
-    println!("5% uplink loss: {dropped} of {sent} packets dropped; {heard}/20 bursts heard");
+    println!("5% uplink loss: {dropped} of {sent} packets dropped; {heard}/60 bursts heard");
     assert!(dropped > 0 && (dropped as f64) < 0.1 * sent as f64);
-    assert!(heard >= 18, "heard {heard}/20 bursts through 5% loss");
+    assert!(
+        heard as f64 >= 0.9 * 59.0,
+        "heard {heard}/60 bursts through 5% loss"
+    );
     let _ = core.stop().await;
 }
 
