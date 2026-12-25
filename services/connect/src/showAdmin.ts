@@ -32,6 +32,7 @@ import type {
   Caller,
   Channel,
   ConnectAdminApi,
+  CrewEntry,
   CrewMember,
   MemberSettings,
   NodeAction,
@@ -50,6 +51,7 @@ import { PlacerConfigError, type Placement } from "./placer";
 import { defaultRole, SEED_CHANNELS, SEED_ROLES } from "./roles";
 import {
   DEFAULT_DUCK_DB,
+  isInvite,
   MAX_MEMBERS,
   parseCaller,
   parseChannels,
@@ -146,7 +148,8 @@ const NO_OVERRIDES = (): MemberRec["overrides"] => ({ assigns: [], feeds: [], if
  * The model reconciled with the platform show and crew at `now`; `live`: the show has a live
  * placement. 409 crew_too_large when the crew would take the show past MAX_MEMBERS.
  */
-export function reconcile(model: Model, show: PlatformShow, crew: CrewMember[], live: boolean, now: number): Model | Fail {
+export function reconcile(model: Model, show: PlatformShow, entries: CrewEntry[], live: boolean, now: number): Model | Fail {
+  const crew = entries.filter((c): c is CrewMember => !isInvite(c));
   const m = clone(model);
   m.row.name = show.name;
   m.row.slug = show.slug;
@@ -233,7 +236,8 @@ async function view(db: D1Database, snap: Snapshot, live?: AdminShow["live"]): P
     settings: { region: m.row.region, guest_slots: m.row.guest_slots, starts_at: m.row.starts_at, ends_at: m.row.ends_at, ifb_duck_db: m.row.ifb_duck_db },
     channels: m.channels,
     roles: m.roles,
-    members: present.map((x) => ({ member: x.id, role: x.role, overrides: x.overrides, tally_pin: x.tally_pin, kind: x.kind, person: x.person, name: x.name, effective: effective.get(x.id)! })),
+    members: present.map((x) => ({ member: x.id, role: x.role, overrides: x.overrides, tally_pin: x.tally_pin, kind: x.kind, person: x.person, invite: null, restored_at: null, name: x.name, effective: effective.get(x.id)! })),
+    members_total: m.members.length,
     feeds: m.feeds,
     ifbs: m.ifbs,
     links: await listLinks(db, m.row.id),
@@ -241,11 +245,11 @@ async function view(db: D1Database, snap: Snapshot, live?: AdminShow["live"]): P
   };
 }
 
-const DISABLED: AdminShow = { enabled: false, version: 0, settings: DEFAULT_SETTINGS, channels: [], roles: [], members: [], feeds: [], ifbs: [], links: [], live: { state: "idle", sessions: 0 } };
+const DISABLED: AdminShow = { enabled: false, version: 0, settings: DEFAULT_SETTINGS, channels: [], roles: [], members: [], members_total: 0, feeds: [], ifbs: [], links: [], live: { state: "idle", sessions: 0 } };
 
 // ---- the operations ----
 
-type OrgArgs = { caller: Caller; show: PlatformShow; crew: CrewMember[] };
+type OrgArgs = { caller: Caller; show: PlatformShow; crew: CrewEntry[] };
 type OrgStep<T> = (a: OrgArgs, snap: Snapshot) => Promise<RpcResult<T>>;
 
 export function adminOps(c: AdminCtx): ConnectAdminApi {

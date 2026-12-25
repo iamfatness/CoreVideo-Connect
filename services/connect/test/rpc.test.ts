@@ -9,6 +9,7 @@ import type * as api from "../src/adminApi";
 import { ConnectAdmin } from "../src/rpc";
 import { SEED_CHANNELS, SEED_ROLES } from "../src/roles";
 import { purgeGoneMembers } from "../src/showAdmin";
+import { parseCrew } from "../src/validate";
 import { personJoin } from "../src/join";
 import type { AccessClaims } from "../src/platform-verify";
 import type { Assign as PAssign } from "../../../web/src/protocol/Assign";
@@ -380,6 +381,35 @@ describe("ConnectAdmin show model", () => {
       Same<api.MemberConfig, PMemberConfig>,
     ] = [true, true, true, true, true, true];
     expect(checks.every(Boolean)).toBe(true);
+  });
+
+  it("parse_crew_accepts_people_invites_and_from_invite", () => {
+    const p = personId(), q = personId(), inv = "i_" + "A".repeat(16);
+    const crew = parseCrew([
+      { person_id: p, name: "Ann", crew_role: "td" },
+      { person_id: q, name: "Bo", crew_role: null, from_invite: "i_" + "B".repeat(16) },
+      { invite_id: inv, name: "cy@example.com", email: "cy@example.com", crew_role: "a1" },
+    ]);
+    expect(crew[0]).toEqual({ person_id: p, name: "Ann", crew_role: "td", from_invite: null });
+    expect(crew[1]).toMatchObject({ from_invite: "i_" + "B".repeat(16) });
+    expect(crew[2]).toEqual({ invite_id: inv, name: "cy@example.com", email: "cy@example.com", crew_role: "a1" });
+  });
+
+  it("parse_crew_refuses_bad_invite_entries", () => {
+    const inv = "i_" + "A".repeat(16);
+    for (const bad of [
+      [{ invite_id: "inv_x", name: "a", email: null, crew_role: null }],
+      [{ invite_id: inv, name: "a", email: "Upper@Example.com", crew_role: null }],
+      [{ invite_id: inv, name: "a", crew_role: null }],
+      [{ invite_id: inv, name: "a", email: null, crew_role: null }, { invite_id: inv, name: "b", email: null, crew_role: null }],
+      [{ invite_id: inv, person_id: personId(), name: "a", email: null, crew_role: null }],
+      [{ person_id: personId(), name: "a", crew_role: null, from_invite: inv }, { invite_id: inv, name: "b", email: null, crew_role: null }],
+      [{ person_id: personId(), name: "a", crew_role: null, from_invite: "x" }],
+    ]) expect(() => parseCrew(bad)).toThrow(/crew/);
+  });
+
+  it("invite_entry_without_name_is_named_invite_link", () => {
+    expect(parseCrew([{ invite_id: "i_" + "A".repeat(16), name: "", email: null, crew_role: null }])[0]).toMatchObject({ name: "Invite link" });
   });
 
   it("show_meta_follows_platform_name_slug_archived", async () => {
