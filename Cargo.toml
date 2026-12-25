@@ -3,8 +3,10 @@ resolver = "3"
 members = [
     "crates/chirp",
     "crates/connect-auth",
+    "crates/connect-core",
     "crates/connect-mixer",
     "crates/connect-proto",
+    "crates/connect-rt",
     "crates/connect-server",
     "crates/connect-testclient",
 ]
@@ -28,6 +30,12 @@ criterion = "0.8.2"
 connect-proto = { path = "crates/connect-proto" }
 connect-mixer = { path = "crates/connect-mixer" }
 connect-auth = { path = "crates/connect-auth" }
+connect-rt = { path = "crates/connect-rt" }
+# connect-core: wait-free SPSC rings between the audio device callbacks and the core's threads.
+rtrb = "=0.4.1"
+# connect-core's Swift binding (proc-macro scaffolding; uniffi-bindgen is built from this same
+# version, so the generated Swift always matches the scaffolding). Pinned exactly.
+uniffi = { version = "=0.33.0", default-features = false }
 
 # connect-auth: ES256 verification only in production code; the signer lives in tests.
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "std"] }
