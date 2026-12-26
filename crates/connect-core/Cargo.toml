@@ -79,3 +79,5 @@ connect-auth = { workspace = true, features = ["insecure-test-key", "insecure-lo
 base64.workspace = true
 p256 = { workspace = true, features = ["ecdsa", "std", "arithmetic"] }
 tokio-util = "0.7.16"
+# examples/core-testnode.rs (Task 7): the guest endpoint for the Swift FFI e2e.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }

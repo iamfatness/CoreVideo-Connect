@@ -1,0 +1,56 @@
+name: rerun mac capacity
+
+# GitHub sometimes cancels macOS jobs it could not give a runner ("not acquired by Runner ...
+# capacity constraints"). A cancelled `iPhone app compiles` (a required check) blocks merges, so
+# when a ci run ends with that job cancelled before it ever had a runner, this re-runs the run's
+# failed and cancelled jobs, at most twice per run (attempts 2 and 3).
+#
+# Safety: workflow_run runs in the base repository's context with the default branch's copy of this
+# file. It never checks out or runs code from the triggering run; it only reads that run's jobs and
+# calls the re-run API. Permissions: actions write (read jobs, re-run), nothing else; no secrets.
+# A run that a newer push superseded (its jobs cancelled by ci's concurrency group, also without a
+# runner) is not re-run: only the branch's latest ci run is.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    name: rerun iPhone job cancelled for capacity
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run when the iPhone job never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          set -euo pipefail
+          # The job's state in this attempt: cancelled with no runner name = never acquired a runner.
+          starved=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "iPhone app compiles" and .conclusion == "cancelled" and ((.runner_name // "") == ""))] | length')
+          echo "iPhone app compiles cancelled without a runner: $starved"
+          if [ "$starved" = "0" ]; then
+            exit 0
+          fi
+          # Only the branch's newest ci run (a superseded run is cancelled by design).
+          latest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event=push -f per_page=1 --jq '.workflow_runs[0].id // ""')
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "run $RUN_ID is not the newest on $BRANCH ($latest): not re-running"
+            exit 0
+          fi
+          echo "re-running failed and cancelled jobs of run $RUN_ID (attempt $ATTEMPT)"
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"

@@ -60,5 +60,15 @@ node session (WSS control, str0m media, TURN), the panel model, the Connect Work
 `ConnectClient`, the UniFFI object the apps drive (placement, panel, reconnect). `cargo test -p
 connect-core` runs its tests (libopus builds with CMake).
 
+On a Mac with Xcode, `apple/scripts/build-core.sh` builds it for the iPhone, the iPhone simulator and
+Apple Silicon Macs into `apple/build/ConnectCoreFFI.xcframework` with its UniFFI Swift bindings, and
+stages both into the `apple/ConnectKit` Swift package (iOS 17.4+, macOS 14+): the bindings, the
+real-time audio callbacks in C, the panel store, guest link parsing and Keychain storage. Then
+`swift build --package-path apple/ConnectKit`; for the tests, `cargo build -p connect-core --example
+core-testnode` first, then `swift test --package-path apple/ConnectKit`. Nothing in the repo or CI signs:
+the app is signed on the owner's Mac. CI's `iPhone app compiles` job (the one required macOS check)
+builds all of this whenever a change touches `apple/`, the core or its crates; every other macOS job is
+advisory.
+
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.

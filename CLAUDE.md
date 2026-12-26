@@ -266,7 +266,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   filter `turn_client_proto=warn`, `stun_proto=warn`: their TRACE events print the TURN username).
   CI step `core build has no test-roots feature` (`cargo tree -p connect-core -e normal,build`)
   keeps the test roots out of product builds; it also checks the `bindgen` build and every workspace
-  crate depending on connect-core (normal or build edges; Task 6), and Task 7 extends it to the FFI build. `TestNet`
+  crate depending on connect-core (normal or build edges; Task 6), and (Task 7) the three Apple targets (`--target aarch64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-apple-darwin`). `TestNet`
   (`#[doc(hidden)]`): `RelayOnly` (no host candidate), `BlockUdp` (every UDP send dropped),
   `BlockAll` (nothing sent, no stream opened). Feature `test-roots` (`net::add_test_root`) trusts
   extra roots for TLS; only `tests/turn_e2e.rs` enables it, never `build-core.sh` or a product build.
@@ -362,6 +362,52 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   raised on headset loss, the backoff spacing and `GaveUp` (`ClientOptions::give_up` shortened), a
   reconnect media timeout retried once after a network change and final without one, and
   every callback on `cc-client` over 20 s
+  Task 7, `examples/core-testnode.rs` (dev only, builds with the dev-dependencies, so it trusts the
+  committed test key; loopback only): `run_for_test` with a two-channel show (guest `mb_c1` talks and
+  listens on 1, listens on 2) and an axum `POST /api/guest` answering `{node, token, ice: []}` with a
+  fresh test token; prints one line `{"origin","code"}` and exits when its stdin closes. The Swift FFI
+  e2e (`FFITests`) runs it from `target/debug/examples/core-testnode` (or `CONNECT_TESTNODE`)
+- `apple/` the Apple side (phase 2 plan Task 7 on; iOS 17.4+, macOS 14+ Apple Silicon only; no signing
+  in the repo or CI: the owner signs on their own Mac). `apple/scripts/build-core.sh` (`set -euo
+  pipefail`, sources `~/.cargo/env` for Xcode build phases, unsets `SDKROOT`, adds the three rustup
+  targets when missing; fails if `cargo tree -p connect-core --target <t> -e normal,build` shows
+  `test-roots`): `cargo build -p connect-core --lib --release --locked` for `aarch64-apple-ios`,
+  `aarch64-apple-ios-sim`, `aarch64-apple-darwin` (`IPHONEOS_DEPLOYMENT_TARGET=17.4`,
+  `MACOSX_DEPLOYMENT_TARGET=14.0`), the Swift bindings with the pinned `uniffi-bindgen` (`cargo run -p
+  connect-core --features bindgen --bin uniffi-bindgen -- generate --library
+  target/aarch64-apple-darwin/release/libconnect_core.a --language swift --no-format`), then
+  `xcodebuild -create-xcframework` -> `apple/build/ConnectCoreFFI.xcframework` (slices `ios-arm64`,
+  `ios-arm64-simulator`, `macos-arm64`; static `libconnect_core.a`, `connect_coreFFI.h` and
+  `module.modulemap` = module `connect_coreFFI`) and `apple/build/generated/connect_core.swift`. aws-lc-sys
+  0.48 needs no bindgen for `aarch64-apple-ios-sim`: without its `all-bindings`/`ssl` feature every
+  non-FIPS target uses the crate's pregenerated `universal` crypto bindings (neither
+  `AWS_LC_SYS_EXTERNAL_BINDGEN` nor the `bindgen` feature). SwiftPM takes targets inside the package
+  root only, so the script stages both into `apple/ConnectKit` (`Frameworks/ConnectCoreFFI.xcframework`,
+  `Sources/ConnectCore/connect_core.swift`; APFS clones; git-ignored with `build/` and
+  `**/Local.xcconfig` in `apple/.gitignore`). `apple/ConnectKit` (Swift package, tools 5.10, Swift 5
+  language mode; platforms `.iOS("17.4")`, `.macOS(.v14)`): binary target `ConnectCoreFFI`; `ConnectCore`
+  (the generated bindings: `ConnectClient`, `ClientListener`, `ClientState`, `StopReason`, `PanelInput`,
+  `PanelSnapshot`, `LinkState`, ...; links Security, CoreFoundation, libiconv); `ConnectAudioC`
+  (`include/connect_audio.h` declares the four `cc_audio_*` functions and `CC_ROUTE_*`; `io_callbacks.c`:
+  `cc_input_proc` / `cc_render_proc` `AURenderCallback`s with refCon `CcIoContext { AudioUnit unit; CcAudio
+  *audio; AudioBufferList *scratch; }` from `cc_io_context_create(unit, audio)` (scratch preallocated for
+  4096 mono float frames; free with `cc_io_context_destroy` after the unit stops): input =
+  `AudioUnitRender` into the scratch then `cc_audio_capture`, render = `cc_audio_render` straight into an
+  interleaved stereo float `ioData` (any other layout renders silence and counts a fault); host time =
+  `AudioTimeStamp.mHostTime` in ns, 0 when not valid; never allocate, lock, log or call Swift);
+  `ConnectKit`: `@MainActor PanelStore: ObservableObject` (`@Published panel: PanelSnapshot?`, `state:
+  ClientState`, idle `.stopped(.left)` before a join; it is the `ClientListener`: each callback hops to the
+  main queue in order; `rejoinHandler(code, rejoin)`), `LinkPolicy.parse(_:allowAnyHTTPSOrigin:) ->
+  GuestLink? { origin, code }` (`https://connect.corevideo.io/j#<code>` only, code from the fragment, 22-256
+  chars `[A-Za-z0-9_-]`, any query refused, other https origins only when allowed (Debug, LAN lab),
+  `http` never), `KeychainStore` (`set/get/delete(account:)`, generic passwords under service
+  `io.corevideo.connect`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronizable, data
+  protection keychain on macOS too). Generated names never clash with Swift/SwiftUI (no `Link`, `View`
+  or `State` type). Tests (`swift test`, macOS host): `FFITests` (core-testnode: `joinGuest` -> `.live`
+  with 2 strips, `.press(channel: 1)` -> strip 1 `.held`, `leave()` -> `.stopped(.left)`, with a 5 ms
+  software device on the C ABI; `cc_render_proc` fills an interleaved buffer), `LinkPolicyTests`,
+  `KeychainStoreTests` (item attributes always; the round trip skips on `errSecMissingEntitlement`: the
+  data protection keychain needs a signed host, which an unsigned `swift test` on macOS is not)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
@@ -738,6 +784,15 @@ cargo test -p connect-proto --features export-ts
 
 `ts_bindings_are_current` fails whenever `web/src/protocol/` does not match the Rust types.
 
+Apple (macOS with Xcode; rustup adds the iOS and macOS targets):
+
+```sh
+apple/scripts/build-core.sh                       # apple/build/ConnectCoreFFI.xcframework + generated Swift
+swift build --package-path apple/ConnectKit
+cargo build -p connect-core --example core-testnode
+swift test --package-path apple/ConnectKit        # FFI e2e, LinkPolicy, Keychain
+```
+
 The Worker (Node 24, from the repo root):
 
 ```sh
@@ -785,8 +840,24 @@ pushed, and runs `infra/node/test/boot-test.sh`), and the `node capacity smoke` 
 `load-node` pinned to 2 CPUs, `connect-load --step 100 --max 100 --limit-pct 1 --require 100`; the code
 before shared encoders failed it; then 60 clients with `--distinct-mixes --require 60`), and the `core turn` job
 (ubuntu, gating: pulls the pinned coturn image, builds the node's Caddy image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features
-test-roots --test turn_e2e -- --show-output`). ubuntu, windows, worker, web and core turn gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker, web and core turn
-job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
+test-roots --test turn_e2e -- --show-output`), and the Apple jobs (phase 2 plan Task 7): `changes` (ubuntu:
+`apple=true` when the branch's diff against main (`origin/main...HEAD`; on main, against the previous head)
+touches `apple/`, `crates/connect-core`, `connect-rt`, `connect-proto`, `chirp`, `Cargo.toml`, `Cargo.lock`,
+`rust-toolchain.toml` or `ci.yml`), `iPhone app compiles` (macos-latest, **required**, never
+`continue-on-error`: `cargo build -p connect-core --target aarch64-apple-ios` and `--target
+aarch64-apple-ios-sim`, `apple/scripts/build-core.sh`, `swift build --package-path apple/ConnectKit`;
+Task 9 adds the app's `xcodebuild`) and `apple` (macos-latest, advisory: build-core.sh, `cargo build -p
+connect-core --example core-testnode`, `swift test --package-path apple/ConnectKit`, the XCFramework
+uploaded as the `ConnectCoreFFI.xcframework` artifact), both `needs: changes` and skipped through `if:`
+when `apple=false` (GitHub counts a job skipped by its condition as passing for a required check).
+`.github/workflows/rerun-mac-capacity.yml` (`workflow_run` of ci, `actions: write` only, no checkout, no
+secrets) re-runs a run's failed and cancelled jobs, at most twice, when `iPhone app compiles` was
+cancelled without ever getting a runner (empty `runner_name`) and the run is still its branch's newest.
+**CI rule (owner 2026-12-25):** ubuntu, windows, worker, web, core turn and `iPhone app compiles` gate
+merges; everything else on macOS (the rust matrix leg, `apple`, later audio e2e, simulator unit and UI
+tests) is advisory. Gate on those job checks, not the workflow conclusion: when no macOS runner is
+acquired for an advisory job the run reads `failure`. `iPhone app compiles` must be a required status
+check in main's branch protection (owner step).
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 
 ## Global constraints
