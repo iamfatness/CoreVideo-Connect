@@ -282,7 +282,23 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `turn-client-proto` ignores a Refresh answer granting under 600 s (its minimum lifetime), so a
   server capping allocations below 10 min would lose the relay at expiry (then `MediaLost`); the
   node's coturn grants the 1800 s the client asks (default max 3600). The path is the nominated
-  pair's: set from the DTLS handshake's pair at connect, then from the media sent
+  pair's: set from the DTLS handshake's pair at connect, then from the media sent.
+  Task 4, `src/panel/` the panel model: a line-for-line port of `web/src/state/panel.ts`
+  (`PanelState` field for field, snake_case, records as `BTreeMap`; `PanelEvent` every TS variant, same
+  JSON, plus `RouteLost` = `release_all`; `PanelState::initial(&Welcome, Mic)`, `reduce`, `outbound`,
+  `tx_enabled`, the TS helpers in snake_case; times are f64 ms from the caller, no clock). `PanelInput`
+  (UniFFI enum, the user events without `at`; `PanelEvent::input(i, at)`) and `snapshot(&PanelState, now)`
+  -> `PanelSnapshot` (UniFFI record: strips in show order with talker names and signal flash, calls,
+  ringing, feeds listen side, IFB keys, reply, crew with talking/mic-killed, tally, killed-by) are what
+  Swift sees (derives only; exported functions come with the client object). **Change `panel.ts` and
+  `connect-core/src/panel` together and regenerate the parity fixture**: `web/src/state/parity.test.ts`
+  drives the TS reducer through 12 scripts and writes `tests/fixtures/panel-parity.json`
+  (`REGENERATE=1 npm test -w web -- parity`; without it the test fails when the file is stale);
+  `tests/panel.rs` `parity_fixture_matches` replays every event in Rust and must match the outbound
+  messages, Gate 1 and the serialized state after each one (numbers by value; a NaN `level_db` or `pan`
+  in an event is written as null and read back as NaN; every `at` must be finite). `tests/panel.rs` also ports every `panel.test.ts` test under the
+  same name, plus `route_lost_releases_every_key`, `snapshot_orders_strips_by_show` and
+  `event_storm_never_panics` (20,000 random events with unknown ids and non-finite numbers)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
@@ -321,7 +337,8 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   direction; with it a second active audio stream made Chrome damage a talker's voice:
   9-11 of 15 bursts heard; evidence and likely mechanism in sdp.ts); `NotPermitted`, `Busy` and `RateLimited` errors never end the session); `src/net/media.ts`
   `getFeedInput` captures a feed input with echo cancellation, noise suppression and AGC off;
-  `src/state/panel.ts` pure reducer,
+  `src/state/panel.ts` pure reducer (ported line for line to `connect-core/src/panel`: change both
+  together and regenerate `tests/fixtures/panel-parity.json` with `REGENERATE=1 npm test -w web -- parity`),
   `outbound(prev, next)` derives every message sent and `txEnabled` is Gate 1 (mic track on only while a
   talk, IFB or all-talk key is down/latched or a call key is down); listen levels are clamped finite to
   -60..=6, feed pan to -1..=1 (a feed listen sends level and pan only once moved here: left out = the

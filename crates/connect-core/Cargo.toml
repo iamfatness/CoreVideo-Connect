@@ -34,6 +34,8 @@ if-addrs = "0.16.0"
 # TURN client (plan decision 3): sans-IO, long-term credentials, ChannelBind; driven from cc-net,
 # TLS done by the core's own rustls connection. Pinned exactly.
 turn-client-proto = { version = "=0.8.0", default-features = false, features = ["std"] }
+# The panel model's state and events (same JSON as web/src/state/panel.ts, for the parity fixture).
+serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 

@@ -9,12 +9,15 @@
 //!   `cc_audio_set_route`, [`audio::ffi`]); wait-free SPSC rings carry 10 ms uplink frames to the
 //!   uplink thread and stereo PCM from the playout thread; the playout decodes from an
 //!   encoded-packet jitter buffer, adds the ring and call-signal tones and folds to the Comms ear.
+//! - [`panel`]: the panel model, a line-for-line port of the web panel's reducer
+//!   (`web/src/state/panel.ts`), pinned to it by `tests/fixtures/panel-parity.json`.
 //!
 //! Control calls cross to Swift through UniFFI (proc-macro scaffolding below); the audio hot path
 //! never does (no UniFFI buffer or panic shim on the IO thread).
 
 pub mod audio;
 pub mod net;
+pub mod panel;
 pub mod session;
 
 uniffi::setup_scaffolding!();
