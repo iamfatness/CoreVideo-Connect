@@ -265,7 +265,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   crate's `tracing` events stay silent unless an app installs a subscriber; an app that does must
   filter `turn_client_proto=warn`, `stun_proto=warn`: their TRACE events print the TURN username).
   CI step `core build has no test-roots feature` (`cargo tree -p connect-core -e normal,build`)
-  keeps the test roots out of product builds; Tasks 6/7 extend it to the client and FFI builds. `TestNet`
+  keeps the test roots out of product builds; it also checks the `bindgen` build and every workspace
+  crate depending on connect-core (normal or build edges; Task 6), and Task 7 extends it to the FFI build. `TestNet`
   (`#[doc(hidden)]`): `RelayOnly` (no host candidate), `BlockUdp` (every UDP send dropped),
   `BlockAll` (nothing sent, no stream opened). Feature `test-roots` (`net::add_test_root`) trusts
   extra roots for TLS; only `tests/turn_e2e.rs` enables it, never `build-core.sh` or a product build.
@@ -298,7 +299,69 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   messages, Gate 1 and the serialized state after each one (numbers by value; a NaN `level_db` or `pan`
   in an event is written as null and read back as NaN; every `at` must be finite). `tests/panel.rs` also ports every `panel.test.ts` test under the
   same name, plus `route_lost_releases_every_key`, `snapshot_orders_strips_by_show` and
-  `event_storm_never_panics` (20,000 random events with unknown ids and non-finite numbers)
+  `event_storm_never_panics` (20,000 random events with unknown ids and non-finite numbers).
+  Task 6, `src/api.rs` the Connect Worker client, answer for answer as `web/src/net/join.ts` and
+  `me.ts`: `place_guest(origin, code, name, rejoin) -> GuestPlacement { placement, rejoin }`
+  (`POST /api/guest`, the code only in the JSON body; 202 waits `retry_after_s` (15 when unusable)
+  until waiting would pass 180 s -> `NotStarted`; 429 waits `Retry-After` (60) within the same 180 s;
+  503 `AtCapacity` never retried; 404 `LinkInvalid`, except a refused `rejoin` on a fresh join falls
+  back to `{code, name}` once (a reconnect's re-placement never does); 409 `LinkUsedUp`; 400
+  `NameRefused`/`LinkInvalid`), `place_signed_in(origin, app_session, show) -> Placement`
+  (`POST /api/join {show}`, `Authorization: ConnectApp <session>`, never a cookie; 401 `SignedOut`, 403
+  `NotOnShow`, 409 `NotOpen`, 503 `at_capacity` or else `ServerError`), `Placement { node, token, ice }`
+  (`parse_ice` as web `parseIce`; a node must be `wss://`, or `ws://` on loopback), `PlaceError` ->
+  `StopReason` (`From<&PlaceError>`). `Worker` (`with_pace` takes a `Pace`, the clock waits run on;
+  tests use a virtual one) is reqwest 0.12 HTTP/1.1 over the core's own rustls config
+  (`use_preconfigured_tls`, feature `rustls-tls-no-provider`: no ring, no bundled roots), no cookies,
+  proxies or redirects, 15 s per request; `https://` only, `http://` on loopback (`InsecureOrigin`).
+  UniFFI account calls (async; the HTTP runs on a one-worker `cc-api` runtime, the future only waits):
+  `redeem_app_code(origin, code, verifier) -> AppSession { session, person_name, expires_at }` (400
+  `InvalidCode`), `fetch_me(origin, app_session) -> Me { person_name, multi_org, shows: [MeShow] }` (401
+  `SignedOut`), `sign_out` (204), errors `AccountError { SignedOut, InvalidCode, Unavailable, Network }`.
+  `src/client.rs` `ConnectClient` (UniFFI object, the plan's shared interface minus `probe_start`/`probe_stop`,
+  which Task 12 adds): one tokio runtime (2 workers, `cc-client`) and one client task owning the
+  `PanelState` and the live `Session`; `input(PanelInput)` and session messages go through `reduce`, then
+  `set_tx(tx_enabled)` before the `outbound` messages (a released key stops audio before the node hears
+  it); `ClientListener` (`on_state(ClientState)`, `on_panel(PanelSnapshot)` coalesced to at most one per
+  33 ms and only on change, `on_rejoin(code, rejoin)`) is called only from that task, never from a
+  real-time thread or IO callback. The `AudioPipe` lives in the client (decision 16) and moves into each
+  join through an attempt task (`Session::join`/`close` in `spawn_blocking`); `audio_port()` is one
+  `AudioPort` (`raw()` = `CcAudio *`) for the client's whole life. States: `Placing`, `Starting {
+  retry_after_s }`, `Connecting`, `Live { path }`, `Reconnecting { attempt }`, `Stopped { reason }`
+  (`Left`, `SignedOut`, `NotOnShow`, `NotOpen`, `AtCapacity`, `LinkInvalid`, `NameRefused`,
+  `UpdateRequired`, `ServerError`, `GaveUp`, `MediaBlocked`; after any of them a new `join_*` starts
+  over. `NameRefused` (the Worker's 400 `error: "name"`) is the guest's to fix: as the web returns to
+  the join form with the name marked, the app asks for another name and calls `join_guest` again).
+  A first join that is retried shows `Placing` again, never `Reconnecting`. Reconnect on `Closed(WsClosed|MediaLost)` or a network change
+  (`network_changed()`/`set_network()`, one rejoin 1 s after the first change, ignored unless live):
+  `ConnectionLost` on the panel, the session closed, placed again by the same path (guest: the rejoin
+  credential), first try at once, then backoff 0.5, 1, 2, 4, 5 s; 180 s -> `GaveUp` (checked
+  between tries, so a join in flight may finish first: at most one connect window more). Final: `MediaTimeout`
+  -> `MediaBlocked` (never retried, except once on a reconnect when `network_changed`/`set_network` arrived during that attempt: owner ruling 2026-12-26; a first join never), `BadVersion` -> `UpdateRequired` (also a mid-session `reload`),
+  `NotAMember`/`NotPermitted` -> `NotOnShow`, `ShowFull` -> `AtCapacity`, and every placement error but
+  no-answer (and a server error on a reconnect: a Manage outage never ends a show). `Draining` re-places
+  once per try. After the new `Welcome` the panel keeps the held listens (on, level) and feed listens and
+  sends each to the node; never a key. `route_changed(route, lost_previous)` (`cc_audio_set_route` too;
+  lost -> `RouteLost`, every key off), `audio_interrupted(true)` (`RouteLost`, then listen-only until
+  `false`), `set_mic(bool)` (`Mic` on the panel; listen-only when false). Jitter floor of the next join:
+  `JitterConfig::WIRED` when `set_network(Wired)` and the route is `Headset`, else `DEFAULT`; a route
+  change off the headset mid-session (or during the join, checked again at Live) raises the live floor to 20 ms at once
+  (`Session::raise_jitter_floor`, an `AudioCmd` to `cc-playout`, a clamp: raised only, never lowered
+  mid-session; Review Focus 2). A panic in `Session::join` or `close` loses the pipe: the client
+  stops with `ServerError` and refuses every later join (never a session wired to no device). `Ear`
+  and `MediaPath` are UniFFI enums. `src/bin/uniffi-bindgen.rs` (`uniffi_bindgen_main`, feature `bindgen`
+  = `uniffi/cli`, never in the library build; CI clippies it). `tests/api.rs` (wiremock): every status
+  above, the 180 s give-up on the virtual clock, the body and header checks, plain http refused.
+  `tests/client_e2e.rs` (in-process node, a wiremock Worker minting fresh test tokens, a recording
+  WebSocket proxy that drops connections and refuses the next `Hello` on demand, the `AudioPort` driven
+  through the C ABI by a 5 ms device thread; one test at a time): Live with snapshots, talk gating
+  (node `audio_packets`), network change rejoin with listens restored, a burst giving one placement,
+  jitter floor per network and route, draining, signed out, bad version, rejoin credential, leave
+  (Unlatch, roster gone within 1 s), media blocked (no request in 30 s), interruption (also during
+  reconnect), route loss and mic loss through the client, a refused name then a new name, the live floor
+  raised on headset loss, the backoff spacing and `GaveUp` (`ClientOptions::give_up` shortened), a
+  reconnect media timeout retried once after a network change and final without one, and
+  every callback on `cc-client` over 20 s
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at

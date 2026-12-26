@@ -5,7 +5,7 @@
 
 use super::FRAME;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, uniffi::Enum)]
 #[repr(u32)]
 pub enum Ear {
     #[default]

@@ -38,6 +38,10 @@ turn-client-proto = { version = "=0.8.0", default-features = false, features = [
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
+# Worker client (Task 6: placements, app sign-in): HTTP/1.1 over the core's own rustls config
+# (aws-lc-rs, platform verifier) via `use_preconfigured_tls`, so no default provider and no bundled
+# roots; no cookies, no proxies, no redirects.
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-no-provider", "json"] }
 
 # Windows: a TURN stream write blocked on a peer that never reads is cancelled with CancelIoEx
 # (shutdown does not interrupt a blocking send there).
@@ -45,11 +49,22 @@ url.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_IO"] }
 
 [features]
+# `uniffi-bindgen` (src/bin): the Swift binding generator from the same pinned uniffi as the
+# scaffolding. Only `build-core.sh` (Task 7) builds it: `cargo run -p connect-core --features
+# bindgen --bin uniffi-bindgen`; never part of the library or XCFramework build.
+bindgen = ["uniffi/cli"]
 # Test only: trust extra root certificates for TURN over TLS (the e2e coturn's self-signed
 # certificate). Never enabled by build-core.sh or any product build.
 test-roots = []
 
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
 [dev-dependencies]
+# tests/api.rs and tests/client_e2e.rs: the Connect Worker's placement and app endpoints.
+wiremock = "0.6.5"
 # An in-memory TURN server for turn.rs unit tests (same project and version as the client).
 turn-server-proto = "=0.8.0"
 # turn_e2e: the coturn certificate, and TURN REST credentials minted as services/connect/src/turn.ts.
