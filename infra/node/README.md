@@ -75,8 +75,8 @@ through to the HTTP server exactly as before. So:
   validation closes right after its handshake, which the wrapper logs as an error `EOF`: harmless.
 - ALPN offered: `http/1.1` and `stun.turn` (RFC 7443), so a TURN client that offers `stun.turn`
   is not refused; browsers send no ALPN for TURN.
-- A TLS connection that sends nothing waits up to 5 minutes for its first byte (`matching_timeout`,
-  the HTTP server's idle limit), then closes.
+- A TLS connection that sends nothing waits up to 60 s for its first byte (`matching_timeout`), then
+  closes. `{http.request.tls.*}` placeholders are empty behind the wrapper.
 - coturn sees those clients from the node's private address; quotas count per username, so this
   changes nothing.
 
@@ -91,8 +91,9 @@ Only nodes that serve it are advertised it: `node.conf` sets `CONNECT_NODE_CAPS=
 declares it in its one bootstrap request, the Worker records `nodes.turns_443` (migration 0008) and
 adds `turns:<node>:443?transport=tcp` last to `ice` for those nodes only. Nodes from an older image
 never declared it and keep three URLs. Clients try every URL at once: the browser ranks relays UDP,
-then TCP, then TLS, then by list order; connect-core takes whichever connects (relayed candidates
-rank by arrival). On an open network the 443 path is never the one that carries media unless
+then TCP, then TLS, then by list order; connect-core adds its relayed candidates in the same list
+order (a relay waits up to 2 s for the ones before it to come up or fail), so a UDP Allocate that
+lost a packet still outranks TCP and TLS. On an open network the 443 path is never the one that carries media unless
 everything else fails.
 
 ### Real time
@@ -206,7 +207,8 @@ need the AMI, but replacing one from the template does.
   rendered config (each check runs once, after coturn answers STUN and the test peer's socket is
   bound; bounded polls, no fixed sleeps): it relays with a credential minted as the Worker mints it, refuses another node's
   or an expired credential and any peer but the mixer, loads the certificate and reloads it on
-  SIGUSR2. Then the 443 front: the node's Caddy image (built from `caddy/`) on the node's
+  SIGUSR2. Then the 443 front (Caddy may log only `EOF` matcher errors, and only before its certificate is
+  issued: those are Pebble's validations): the node's Caddy image (built from `caddy/`) on the node's
   `Caddyfile` gets its certificate by TLS-ALPN-01 from Pebble (Let's Encrypt's test CA, which checks
   port 443 as Let's Encrypt does) through the front; a client with the node's name as SNI on 443
   completes a TURN Allocate (and with ALPN `stun.turn`), another node's credential is refused, and

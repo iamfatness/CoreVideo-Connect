@@ -237,7 +237,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   Task 3, TURN (`src/net/turn.rs`, spec 8 "TURN in the core"): every URL in `ice`
   (`TurnUrl::parse`: `turn:host[:port][?transport=udp|tcp]` -> Udp/Tcp 3478, `turns:host[:port]` ->
   Tls 5349 by default, any port, so the node's `turns:host:443` needs nothing here) is resolved before `Hello` and gets one allocation, all in parallel with the direct
-  path; media that connects by none of them within the 10 s connect window is
+  path. Relayed candidates go to str0m in the Worker's URL order (= preference: UDP, TCP, TLS 5349,
+  TLS 443; str0m ranks by add order): a ready relay waits until every relay before it was added or
+  died, or 2 s (`RELAY_HOLD`, `relays_to_add`); e2e `late_udp_allocate_still_nominates_the_udp_relay`
+  (`TestNet::RelayOnlyLateUdpTurn`, UDP Allocate dropped for 1.2 s) -> `RelayUdp`; media that connects by none of them within the 10 s connect window is
   `JoinError::MediaTimeout` (the client maps it to `MediaBlocked`, no retry). `TurnAlloc` is sans-IO
   over `turn-client-proto =0.8.0` (checked against decision 3: RFC 8656 long-term credentials,
   ChannelBind with 4-byte stream padding and its own stream framing, and TLS by the core's own
@@ -582,7 +585,7 @@ the launch template and DNS notes. `infra/node/` is the cloud node (README there
 Caddy terminates TLS, then the layer4 listener wrapper sends a connection whose first byte is 0x00-0x3f (a
 STUN message) as plain TCP to coturn's 3478 on the private address (`caddy.env` `CONNECT_TURN_TCP`) and
 lets everything else fall through to the HTTP server; `protocols h1`; ALPN `http/1.1 stun.turn`;
-`matching_timeout 5m`), `caddy/Dockerfile` (Caddy 2.11.9 + `github.com/mholt/caddy-l4` v0.1.3 by xcaddy,
+`matching_timeout 60s`; `{http.request.tls.*}` is empty behind the wrapper), `caddy/Dockerfile` (Caddy 2.11.9 + `github.com/mholt/caddy-l4` v0.1.3 by xcaddy,
 base images by digest, built on the AMI builder), `turnserver.conf` (coturn,
 REST shared secret, relays only to the node's own mixer, user-quota 64 / total-quota 1600: 4 allocations per peer connection),
 `turn-certs.sh`, `systemd/` units (all three images baked into the AMI, `--pull=never`), `images.env` (coturn by digest; test-only AL2023 and Pebble), `build-ami.sh` and

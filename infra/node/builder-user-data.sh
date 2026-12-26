@@ -32,6 +32,7 @@ docker build -f infra/node/Dockerfile --build-arg GIT_SHA="$REF" -t corevideo-co
 # Caddy with the layer4 app (TURN over TLS on 443), built here from pinned versions and digests.
 docker build -t corevideo-connect/caddy:node infra/node/caddy
 docker run --rm corevideo-connect/caddy:node caddy list-modules | grep -qx caddy.listeners.layer4
+docker run --rm corevideo-connect/caddy:node caddy build-info # module versions, in the build log
 docker pull -q "@COTURN_IMAGE@"
 docker tag "@COTURN_IMAGE@" corevideo-connect/coturn:node
 smoke=$(docker run --rm corevideo-connect/server:node 2>&1 || true)

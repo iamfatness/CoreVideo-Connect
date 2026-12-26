@@ -389,7 +389,9 @@ it needs an AMI roll and the owner's yes.**
   node image test proves a real TLS-ALPN-01 issuance from Pebble through the front). Guard: the image
   declares `caps: ["turns_443"]` in its bootstrap request (`node.conf`), the Worker records
   `nodes.turns_443` (migration 0008) and advertises the fourth URL only for such nodes. The core e2e
-  runs the front on 8443 (443 needs root on a developer machine). Deploy order: Worker and migration,
+  runs the front on 8443 (443 needs root on a developer machine). connect-core adds relayed candidates in the
+  Worker's URL order (a ready relay waits up to 2 s for those before it), so a late UDP Allocate
+  still outranks TCP and TLS. A failed `turns_443` read (migration not applied) falls back to three URLs. Deploy order: Worker and migration,
   then AMI build, launch template roll, node replacement.
 
 ### Task 4: connect-core panel model (port of the web reducer)

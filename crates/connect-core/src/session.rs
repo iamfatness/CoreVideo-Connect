@@ -90,13 +90,15 @@ fn turn_jobs(ice: &[IceServer]) -> Vec<TurnJob> {
 
 /// Test-only network conditions: `RelayOnly` offers no host candidate (TURN relays only);
 /// `BlockUdp` drops every UDP send (direct and TURN over UDP); `BlockAll` sends nothing and opens
-/// no TURN stream.
+/// no TURN stream; `RelayOnlyLateUdpTurn` is `RelayOnly` with every UDP send to a TURN server
+/// dropped for the first 1.2 s (a lost Allocate: the UDP relay comes up after the TCP one).
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TestNet {
     #[default]
     None,
     RelayOnly,
+    RelayOnlyLateUdpTurn,
     BlockUdp,
     BlockAll,
 }
@@ -212,7 +214,10 @@ impl Session {
         } else {
             None
         };
-        let host = opts.test != TestNet::RelayOnly;
+        let host = !matches!(
+            opts.test,
+            TestNet::RelayOnly | TestNet::RelayOnlyLateUdpTurn
+        );
         let mut peer = match peer::Peer::offer(control::is_loopback(node_ws), host) {
             Ok(p) => p,
             Err(e) => return Err((JoinError::Network(format!("media socket: {e}")), pipe)),
@@ -253,6 +258,9 @@ impl Session {
             matches!(opts.test, TestNet::BlockUdp | TestNet::BlockAll),
             Ordering::Relaxed,
         );
+        if opts.test == TestNet::RelayOnlyLateUdpTurn {
+            shared.udp_turn_quiet_ms.store(1200, Ordering::Relaxed);
+        }
         let clock = Arc::new(Mutex::new(NodeClock::new()));
         let built = (|| -> io::Result<_> {
             let port = peer.socket.local_addr()?.port();

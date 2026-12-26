@@ -71,7 +71,13 @@ export async function iceServers(env: Pick<Env, "NODE_SECRET_KEY" | "NODE_DOMAIN
   const host = new URL(nodeUrl).hostname.toLowerCase();
   const { username, credential } = await turnCredential(await turnSecret(env.NODE_SECRET_KEY, id), user, now);
   const urls = [`turn:${host}:${TURN_PORT}?transport=udp`, `turn:${host}:${TURN_PORT}?transport=tcp`, `turns:${host}:${TURNS_PORT}?transport=tcp`];
-  const node = await env.DB.prepare("SELECT turns_443 FROM nodes WHERE id = ?1").bind(id).first<{ turns_443: number }>();
-  if (node?.turns_443 === 1) urls.push(`turns:${host}:${TURNS_443_PORT}?transport=tcp`);
+  // A failed read (a Worker deployed before migration 0008, or D1 trouble) costs only the 443 URL,
+  // never the join; it is logged loudly so the missing migration is seen.
+  try {
+    const node = await env.DB.prepare("SELECT turns_443 FROM nodes WHERE id = ?1").bind(id).first<{ turns_443: number }>();
+    if (node?.turns_443 === 1) urls.push(`turns:${host}:${TURNS_443_PORT}?transport=tcp`);
+  } catch (e) {
+    console.error(JSON.stringify({ msg: "ice: nodes.turns_443 unreadable (migration 0008 applied?); no 443 URL", node: id, error: String(e) }));
+  }
   return [{ urls, username, credential }];
 }

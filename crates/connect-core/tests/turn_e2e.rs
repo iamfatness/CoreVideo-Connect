@@ -584,6 +584,27 @@ async fn tls_only_when_udp_blocked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn late_udp_allocate_still_nominates_the_udp_relay() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let turn = start_coturn();
+    let node = node().await;
+    // The UDP Allocate is lost once, so the TCP relay is up about a second earlier. The Worker's
+    // URL order is the preference: the UDP relay must still be the one that carries media.
+    let core = core(
+        node.ws,
+        ice(&turn, C1, &[UDP, TCP, TLS]),
+        TestNet::RelayOnlyLateUdpTurn,
+        probe_source(),
+    )
+    .await;
+    assert_eq!(core.session.media_path(), Some(MediaPath::RelayUdp));
+    both_ways(&node, core, 12, "late UDP allocate, UDP relay").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn tls_443_only_when_everything_else_blocked() {
     if !enabled() {
         return;

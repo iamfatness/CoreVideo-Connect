@@ -19,9 +19,11 @@
 # through to the HTTP server below, as before. HTTP/1.1 only: WSS and /internal/* need nothing
 # more, and an h2 connection would reach the HTTP server through the wrapper, which serves h1.
 # ALPN also offers stun.turn (RFC 7443): Go's TLS refuses a client whose only offer it lacks.
-# matching_timeout 5m: a connection that sends nothing after its handshake waits as long as the HTTP
-# server would let it idle (the 3 s default closed idle preconnects). A connection closed before its
-# first byte (every TLS-ALPN-01 validation) is logged by the wrapper as an error "EOF": harmless.
+# matching_timeout 60s: a connection that sends nothing after its handshake waits up to a minute for
+# its first byte (the 3 s default closed idle preconnects). A connection closed before its first byte
+# (every TLS-ALPN-01 validation) is logged by the wrapper as an error "EOF": harmless.
+# Behind the wrapper the HTTP server does not see the TLS state: {http.request.tls.*} placeholders
+# are empty and the scheme reads http (nothing here uses them; X-Forwarded-Proto to the node is http).
 #
 # CONNECT_HTTPS_PORT exists for the tests only (the core's TURN e2e runs this file on 8443).
 {
@@ -32,7 +34,7 @@
 		protocols h1
 		listener_wrappers {
 			layer4 {
-				matching_timeout 5m
+				matching_timeout 60s
 				@turn regexp ^[\x00-\x3f] 1
 				route @turn {
 					proxy {$CONNECT_TURN_TCP}

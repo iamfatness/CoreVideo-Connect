@@ -251,9 +251,13 @@ dnf install -y -q python3 >/dev/null
 curl -sf --cacert /w/pebble.minica.pem https://pebble:15000/roots/0 >/tmp/root.pem
 python3 /t/turn443_probe.py backend & sleep 0.5
 python3 /t/turn443_probe.py check 127.0.0.1 443 $H /tmp/root.pem TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT_"
-# Allowed: the layer4 matcher logs a connection closed before its first byte as an error ("EOF");
-# every TLS-ALPN-01 validation does that (the challenge is the handshake alone).
-if docker logs connect-caddy-test 2>&1 | grep '"level":"error"' | grep -v '"msg":"matching connection".*"error":"EOF"'; then
+# Allowed: before the certificate is issued, the layer4 matcher's "EOF" error for a connection closed
+# before its first byte (every TLS-ALPN-01 validation: the challenge is the handshake alone). After
+# issuance (the TURN, HTTPS and WSS checks above), no error at all.
+clog=$(docker logs connect-caddy-test 2>&1)
+if sed -n '/certificate obtained successfully/,$p' <<<"$clog" | grep '"level":"error"' ||
+	sed -n '1,/certificate obtained successfully/p' <<<"$clog" | grep '"level":"error"' |
+	grep -v '"msg":"matching connection".*"error":"EOF"'; then
 	echo "FAIL: Caddy logged an error"
 	exit 1
 fi

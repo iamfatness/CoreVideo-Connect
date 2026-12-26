@@ -224,6 +224,8 @@ pub(crate) struct NetShared {
     pub block_all: AtomicBool,
     /// Test only: drop every UDP send (direct and TURN over UDP).
     pub block_udp: AtomicBool,
+    /// Test only: drop UDP sends to TURN servers for this long after `cc-net` starts (ms).
+    pub udp_turn_quiet_ms: AtomicU64,
     /// Datagrams not relayed because their TURN stream was congested.
     pub turn_dropped: AtomicU64,
     /// The media path in use ([`PATH_NONE`] until media flows): see `Session::media_path`.
@@ -249,6 +251,7 @@ impl NetShared {
             drop_downlink: AtomicBool::new(false),
             block_all: AtomicBool::new(false),
             block_udp: AtomicBool::new(false),
+            udp_turn_quiet_ms: AtomicU64::new(0),
             turn_dropped: AtomicU64::new(0),
             path: AtomicU8::new(PATH_NONE),
         }
@@ -430,6 +433,54 @@ struct Relay {
     local: Option<SocketAddr>,
     writer: Option<StreamWriter>,
     candidate: bool,
+    /// When `cc-net` set this relay up.
+    started: Instant,
+    /// When the allocation first had a relayed address.
+    ready_since: Option<Instant>,
+    /// It will never produce a candidate (could not start, its stream went down).
+    dead: bool,
+}
+
+/// How long a relayed candidate that is ready waits for the relays listed before it.
+const RELAY_HOLD: Duration = Duration::from_secs(2);
+
+/// One relay as the candidate order sees it.
+#[derive(Clone, Copy, Debug, Default)]
+struct RelayGate {
+    ready_since: Option<Instant>,
+    added: bool,
+    dead: bool,
+}
+
+/// Which ready relays to hand str0m now, in order, and when to look again.
+///
+/// The Worker lists TURN URLs in preference order (UDP, TCP, TLS 5349, TLS 443), and str0m ranks
+/// relayed candidates by the order they are added (the first gets the highest local preference).
+/// So a relay is added only once every relay before it has been added or is dead, or after it has
+/// waited [`RELAY_HOLD`]: a UDP Allocate that lost one packet still outranks TCP and TLS, and a
+/// relay whose server never answers delays the others by at most the hold.
+fn relays_to_add(g: &[RelayGate], now: Instant) -> (Vec<usize>, Option<Instant>) {
+    let mut add = Vec::new();
+    let mut wake: Option<Instant> = None;
+    let mut ahead_settled = true;
+    for (i, r) in g.iter().enumerate() {
+        let settled = if r.added || r.dead {
+            true
+        } else if let Some(t) = r.ready_since {
+            let until = t + RELAY_HOLD;
+            if ahead_settled || now >= until {
+                add.push(i);
+                true
+            } else {
+                wake = Some(wake.map_or(until, |w| w.min(until)));
+                false
+            }
+        } else {
+            false
+        };
+        ahead_settled &= settled;
+    }
+    (add, wake)
 }
 
 impl Relay {
@@ -449,7 +500,11 @@ impl Relay {
                     }
                 }
                 None if a.transport() == TurnTransport::Udp
-                    && !shared.block_udp.load(Ordering::Relaxed) =>
+                    && !shared.block_udp.load(Ordering::Relaxed)
+                    && self.started.elapsed()
+                        >= Duration::from_millis(
+                            shared.udp_turn_quiet_ms.load(Ordering::Relaxed),
+                        ) =>
                 {
                     let _ = socket.send_to(&bytes, a.server());
                 }
@@ -567,6 +622,9 @@ pub(crate) fn net(job: NetJob) {
             local: None,
             writer: None,
             candidate: false,
+            started: Instant::now(),
+            ready_since: None,
+            dead: false,
         })
         .collect();
     for (id, r) in relays.iter_mut().enumerate() {
@@ -583,6 +641,7 @@ pub(crate) fn net(job: NetJob) {
                     Instant::now(),
                 )
                 .ok();
+                r.dead = r.alloc.is_none();
                 r.local = Some(local);
                 r.flush(&socket, &shared);
             }
@@ -728,15 +787,36 @@ pub(crate) fn net(job: NetJob) {
                 a.handle_timeout(now);
             }
             next = next.min(a.poll_timeout(now));
-            if !r.candidate
-                && let (Some(relayed), Some(local)) = (a.relayed(), r.local)
-            {
-                r.candidate = true;
-                if let Ok(c) = Candidate::relayed(relayed, local, "udp") {
-                    rtc.add_local_candidate(c);
-                }
+            if a.failed() && !r.candidate {
+                r.dead = true;
+            }
+            if r.ready_since.is_none() && a.relayed().is_some() && r.local.is_some() {
+                r.ready_since = Some(now);
             }
             r.flush(&socket, &shared);
+        }
+        // Relayed candidates in the Worker's preference order (`relays_to_add`).
+        let gates: Vec<RelayGate> = relays
+            .iter()
+            .map(|r| RelayGate {
+                ready_since: r.ready_since,
+                added: r.candidate,
+                dead: r.dead,
+            })
+            .collect();
+        let (add, wake) = relays_to_add(&gates, now);
+        if let Some(w) = wake {
+            next = next.min(w);
+        }
+        for i in add {
+            let r = &mut relays[i];
+            r.candidate = true;
+            if let (Some(relayed), Some(local)) =
+                (r.alloc.as_ref().and_then(TurnAlloc::relayed), r.local)
+                && let Ok(c) = Candidate::relayed(relayed, local, "udp")
+            {
+                rtc.add_local_candidate(c);
+            }
         }
         // 4. Input or timeout.
         let now = Instant::now();
@@ -790,6 +870,7 @@ pub(crate) fn net(job: NetJob) {
                         Instant::now(),
                     )
                     .ok();
+                    r.dead = r.alloc.is_none();
                     r.local = Some(local);
                     match StreamWriter::start(stream) {
                         Ok(w) => r.writer = Some(w),
@@ -814,6 +895,7 @@ pub(crate) fn net(job: NetJob) {
             }
             Ok(NetIn::StreamDown { id }) => {
                 if let Some(r) = relays.get_mut(id) {
+                    r.dead = true;
                     if let Some(a) = &mut r.alloc {
                         a.stream_closed();
                     }
@@ -935,6 +1017,62 @@ fn playout_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gate(ready: Option<Instant>, added: bool, dead: bool) -> RelayGate {
+        RelayGate {
+            ready_since: ready,
+            added,
+            dead,
+        }
+    }
+
+    #[test]
+    fn relayed_candidates_follow_the_worker_url_order() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        // UDP still allocating, TCP and TLS ready: nothing yet; look again when TCP's hold ends.
+        let g = [
+            gate(None, false, false),
+            gate(Some(ms(50)), false, false),
+            gate(Some(ms(60)), false, false),
+        ];
+        assert_eq!(relays_to_add(&g, ms(100)), (vec![], Some(ms(2050))));
+        // UDP comes up a packet late: UDP first, then TCP and TLS, in one pass.
+        let g = [
+            gate(Some(ms(1500)), false, false),
+            gate(Some(ms(50)), false, false),
+            gate(Some(ms(60)), false, false),
+        ];
+        assert_eq!(relays_to_add(&g, ms(1500)).0, vec![0, 1, 2]);
+        // UDP dead (its server refused): TCP goes at once.
+        let g = [gate(None, false, true), gate(Some(ms(50)), false, false)];
+        assert_eq!(relays_to_add(&g, ms(50)).0, vec![1]);
+        // UDP never answers: TCP waits only its hold; TLS behind TCP then follows it.
+        let g = [
+            gate(None, false, false),
+            gate(Some(ms(50)), false, false),
+            gate(Some(ms(60)), false, false),
+        ];
+        assert_eq!(relays_to_add(&g, ms(2050)).0, vec![1]);
+        let g = [
+            gate(None, false, false),
+            gate(Some(ms(50)), true, false),
+            gate(Some(ms(60)), false, false),
+        ];
+        assert_eq!(relays_to_add(&g, ms(2060)).0, vec![2]);
+        // Already added relays are never added again; a 443 relay last in line goes once all ahead settled.
+        let g = [
+            gate(Some(ms(10)), true, false),
+            gate(None, false, true),
+            gate(None, false, true),
+            gate(Some(ms(900)), false, false),
+        ];
+        assert_eq!(relays_to_add(&g, ms(900)), (vec![3], None));
+        assert_eq!(
+            relays_to_add(&[gate(Some(ms(10)), true, false)], ms(20)),
+            (vec![], None)
+        );
+    }
     use std::sync::atomic::AtomicUsize;
 
     /// A socket that fails every receive (a defunct socket after an iOS suspension, a dead

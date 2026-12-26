@@ -108,6 +108,26 @@ describe("turn over tls on 443", () => {
     expect(ice[0]!.credential).toBe(await coturn(await turnSecret(env.NODE_SECRET_KEY, NODE_ID), ice[0]!.username));
   });
 
+  it("ice_servers_fall_back_to_three_urls_before_migration_0008", async () => {
+    // Worker deployed before its migration: the turns_443 read fails; the join still gets the
+    // node's three URLs (never a 500), and the failure is logged loudly.
+    const noColumn = {
+      prepare: () => {
+        throw new Error("D1_ERROR: no such column: turns_443: SQLITE_ERROR");
+      },
+    } as unknown as D1Database;
+    const logged: string[] = [];
+    const orig = console.error;
+    console.error = (m: unknown) => void logged.push(String(m));
+    try {
+      const ice = await iceServers({ ...env, DB: noColumn }, NODE_URL, "mb_abcdefghijklmnop", T0);
+      expect(ice[0]!.urls).toEqual([`turn:${HOST}:3478?transport=udp`, `turn:${HOST}:3478?transport=tcp`, `turns:${HOST}:5349?transport=tcp`]);
+    } finally {
+      console.error = orig;
+    }
+    expect(logged.join("\n")).toContain("turns_443");
+  });
+
   it("guest_join_on_a_443_node_carries_four_urls", async () => {
     await cloudNode(1);
     const deps = testDeps({ placer: new ScriptedPlacer([{ state: "ready", node: NODE_URL }]) });
