@@ -1169,3 +1169,34 @@ async fn reconnect_media_timeout_without_network_change_is_blocked() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(h.worker.placements().await, 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn headset_lost_during_a_rejoin_raises_the_new_sessions_floor() {
+    let _g = SERIAL.lock().await;
+    let h = H::new().await;
+    h.client.route_changed(Route::Headset, false);
+    h.client.set_network(NetworkKind::Wired);
+    h.join();
+    let i = h.live(0, LIVE_IN).await;
+    // A rejoin; once its Hello reached the node it has read its (wired) floor.
+    h.client.network_changed();
+    let r = h.reconnecting(i + 1, Duration::from_secs(3)).await;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while h.proxy.conn_log(1).is_empty() {
+        assert!(Instant::now() < deadline, "no second Hello");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    h.client.route_changed(Route::Bluetooth, true);
+    h.live(r + 1, Duration::from_secs(5)).await;
+    assert_eq!(h.client.test_jitter(), Some(JitterConfig::WIRED));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while h.client.test_live_jitter_floor_ms() != Some(20) {
+        assert!(
+            Instant::now() < deadline,
+            "floor {:?}",
+            h.client.test_live_jitter_floor_ms()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.leave().await;
+}

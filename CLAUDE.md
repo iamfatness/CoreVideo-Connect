@@ -345,7 +345,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   lost -> `RouteLost`, every key off), `audio_interrupted(true)` (`RouteLost`, then listen-only until
   `false`), `set_mic(bool)` (`Mic` on the panel; listen-only when false). Jitter floor of the next join:
   `JitterConfig::WIRED` when `set_network(Wired)` and the route is `Headset`, else `DEFAULT`; a route
-  change off the headset mid-session also raises the live floor to 20 ms at once
+  change off the headset mid-session (or during the join, checked again at Live) raises the live floor to 20 ms at once
   (`Session::raise_jitter_floor`, an `AudioCmd` to `cc-playout`, a clamp: raised only, never lowered
   mid-session; Review Focus 2). A panic in `Session::join` or `close` loses the pipe: the client
   stops with `ServerError` and refuses every later join (never a session wired to no device). `Ear`

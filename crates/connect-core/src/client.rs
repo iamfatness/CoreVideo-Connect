@@ -820,10 +820,16 @@ impl ClientTask {
     /// `ServerError` instead of running a session wired to no device.
     fn broken(&mut self) {
         self.broken = true;
-        self.pending = None;
         if matches!(self.phase, Phase::Attempting { .. }) {
             self.phase = Phase::Stopped;
             self.stop(StopReason::ServerError);
+        }
+        // A join parked while the pipe was coming back is answered, not dropped.
+        if self.pending.take().is_some() {
+            self.state = None;
+            self.emit(ClientState::Stopped {
+                reason: StopReason::ServerError,
+            });
         }
     }
 
@@ -870,6 +876,10 @@ impl ClientTask {
         session.set_tx(false);
         session.set_ear(self.ear);
         session.set_sidetone_db(self.sidetone);
+        // The route may have left the headset after this join read its jitter floor.
+        if self.route != Route::Headset {
+            session.raise_jitter_floor(JitterConfig::DEFAULT.min_ms);
+        }
         for m in restore_msgs(&next) {
             session.send(m);
         }
