@@ -38,12 +38,56 @@ pub(crate) fn install_crypto() {
     });
 }
 
-fn tls() -> Result<Arc<ClientConfig>, String> {
+/// Extra trusted roots (test builds only: the e2e coturn's certificate).
+#[cfg(feature = "test-roots")]
+static TEST_ROOTS: std::sync::Mutex<Vec<rustls::pki_types::CertificateDer<'static>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Trusts `der` for every TLS connection made after this call (WSS and TURN over TLS). Test
+/// builds only (`test-roots`), never a product build.
+#[cfg(feature = "test-roots")]
+pub fn add_test_root(der: Vec<u8>) {
+    TEST_ROOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(rustls::pki_types::CertificateDer::from(der));
+}
+
+fn verifier(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> Result<rustls_platform_verifier::Verifier, rustls::Error> {
+    #[cfg(feature = "test-roots")]
+    {
+        let roots = TEST_ROOTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if !roots.is_empty() {
+            return rustls_platform_verifier::Verifier::new_with_extra_roots(roots, provider);
+        }
+    }
+    rustls_platform_verifier::Verifier::new(provider)
+}
+
+/// The process's TLS client config: aws-lc-rs, the platform's trust store. Shared by the
+/// control channel and TURN over TLS. (Test builds with extra roots build it per call.)
+pub(crate) fn tls() -> Result<Arc<ClientConfig>, String> {
+    #[cfg(feature = "test-roots")]
+    if !TEST_ROOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty()
+    {
+        return build_tls();
+    }
     static TLS: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
-    TLS.get_or_init(|| {
+    TLS.get_or_init(build_tls).clone()
+}
+
+fn build_tls() -> Result<Arc<ClientConfig>, String> {
+    {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
-            .map_err(|e| format!("platform verifier: {e}"))?;
+        let verifier = verifier(provider.clone()).map_err(|e| format!("platform verifier: {e}"))?;
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|e| format!("TLS versions: {e}"))?
@@ -51,8 +95,7 @@ fn tls() -> Result<Arc<ClientConfig>, String> {
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
         Ok(Arc::new(config))
-    })
-    .clone()
+    }
 }
 
 /// A loopback host (`localhost`, 127.0.0.0/8, ::1).

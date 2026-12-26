@@ -31,10 +31,28 @@ futures-util = { version = "0.3.31", default-features = false, features = ["sink
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 if-addrs = "0.16.0"
+# TURN client (plan decision 3): sans-IO, long-term credentials, ChannelBind; driven from cc-net,
+# TLS done by the core's own rustls connection. Pinned exactly.
+turn-client-proto = { version = "=0.8.0", default-features = false, features = ["std"] }
 serde_json.workspace = true
 url.workspace = true
 
+# Windows: a TURN stream write blocked on a peer that never reads is cancelled with CancelIoEx
+# (shutdown does not interrupt a blocking send there).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_IO"] }
+
+[features]
+# Test only: trust extra root certificates for TURN over TLS (the e2e coturn's self-signed
+# certificate). Never enabled by build-core.sh or any product build.
+test-roots = []
+
 [dev-dependencies]
+# An in-memory TURN server for turn.rs unit tests (same project and version as the client).
+turn-server-proto = "=0.8.0"
+# turn_e2e: the coturn certificate, and TURN REST credentials minted as services/connect/src/turn.ts.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+aws-lc-rs = "1.20.0"
 chirp = { path = "../chirp" }
 # tests/session_e2e.rs: an in-process node, the headless test client, and the node tests' shared
 # helpers (`#[path] mod common`), which sign with the committed test key, so it must be trusted.

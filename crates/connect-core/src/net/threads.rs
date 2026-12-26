@@ -8,23 +8,33 @@
 //!   writes uplink frames, hands downlink frames to `cc-playout`, and reports `MediaLost` when no
 //!   downlink RTP came for 3 s after connecting. Woken for uplink frames by a 1-byte datagram from
 //!   a loopback waker socket (never a socket timeout).
+//! - `cc-turn-tcp` / `cc-turn-tls`: one per TURN server reached over a stream; connects, then
+//!   reads the stream with a blocking read (no timeout) and hands the raw bytes to `cc-net`, which
+//!   owns the TLS connection and the TURN framing.
+//! - `cc-turn-tx`: one per TURN stream; does the stream's blocking writes, so `cc-net` never
+//!   blocks on a congested or stalled TURN server ([`StreamWriter`]).
+//!
+//! The channels into `cc-net` are bounded ([`NET_IN_BOUND`]): a reader that outruns it waits (the
+//! socket's own buffer then drops), memory never grows.
 //! - `cc-uplink`: unparked by the capture end per 10 ms frame; encodes it while tx is on.
 //! - `cc-playout`: unparked by the render end after every callback and by `cc-net` per packet;
 //!   feeds the jitter buffer and keeps the render ring filled.
 
-use std::net::{SocketAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use str0m::format::Codec;
 use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
-use str0m::{Event, IceConnectionState, Input, Output, Rtc};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 use super::peer::Dest;
+use super::turn::{TurnAlloc, TurnTransport, TurnUrl};
 use crate::audio::{Ear, FRAME, PlayoutSide, UpEncoder, UplinkSide};
 use crate::session::{CloseReason, SessionEvent};
 
@@ -34,6 +44,109 @@ pub(crate) const MEDIA_LOST_AFTER: Duration = Duration::from_secs(3);
 const NET_TICK: Duration = Duration::from_millis(50);
 /// `cc-uplink` and `cc-playout` re-check stop at least this often while nothing wakes them.
 const IDLE_PARK: Duration = Duration::from_millis(20);
+/// A TURN server over TCP or TLS must accept the connection within this long.
+const TURN_CONNECT: Duration = Duration::from_secs(5);
+/// Capacity of the channel into `cc-net` (datagrams and TURN stream events): about 3 s of a
+/// session's traffic.
+pub(crate) const NET_IN_BOUND: usize = 1024;
+/// A TURN stream with more than this many bytes not yet written is congested: `cc-net` drops what
+/// it would relay over it (before TLS, so the stream stays valid) until it drains. About 1 s of
+/// relayed audio.
+const MAX_INFLIGHT: usize = 16 * 1024;
+
+/// The write side of a TURN stream, on its own thread (`cc-turn-tx`). [`StreamWriter::send`] never
+/// blocks: bytes queue for the thread, which does the blocking writes in order.
+pub(crate) struct StreamWriter {
+    tx: Sender<Vec<u8>>,
+    inflight: Arc<AtomicUsize>,
+    dead: Arc<AtomicBool>,
+    stream: TcpStream,
+    /// The writer thread's handle, kept open as long as this lives (so a cancel never reaches a
+    /// reused handle). Read only on Windows (CancelIoEx).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    out: Arc<TcpStream>,
+    /// Tests check the thread ended after `shutdown`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl StreamWriter {
+    pub fn start(stream: TcpStream) -> std::io::Result<StreamWriter> {
+        let out = Arc::new(stream.try_clone()?);
+        let w = out.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let dead = Arc::new(AtomicBool::new(false));
+        let (fl, dd) = (inflight.clone(), dead.clone());
+        let thread = std::thread::Builder::new()
+            .name("cc-turn-tx".into())
+            .spawn(move || {
+                let _ = connect_rt::realtime_thread();
+                while let Ok(bytes) = rx.recv() {
+                    // Empty: the stop sentinel from `shutdown` (nothing else queues empty bytes).
+                    if bytes.is_empty() {
+                        return;
+                    }
+                    let n = bytes.len();
+                    let ok = (&*w).write_all(&bytes).is_ok();
+                    fl.fetch_sub(n, Ordering::AcqRel);
+                    if !ok {
+                        dd.store(true, Ordering::Release);
+                        return;
+                    }
+                }
+            })?;
+        Ok(StreamWriter {
+            tx,
+            inflight,
+            dead,
+            stream,
+            out,
+            thread,
+        })
+    }
+
+    /// Queues `bytes` for the stream; false once the stream has failed.
+    pub fn send(&self, bytes: Vec<u8>) -> bool {
+        if self.dead.load(Ordering::Acquire) || bytes.is_empty() {
+            return false;
+        }
+        self.inflight.fetch_add(bytes.len(), Ordering::AcqRel);
+        self.tx.send(bytes).is_ok()
+    }
+
+    /// More than [`MAX_INFLIGHT`] bytes wait to be written.
+    pub fn congested(&self) -> bool {
+        self.inflight.load(Ordering::Acquire) > MAX_INFLIGHT
+    }
+
+    /// Closes the stream both ways: the reader and the writer threads end (a write blocked on a
+    /// peer that never reads fails; an idle writer wakes on the stop sentinel).
+    pub fn shutdown(&self) {
+        self.dead.store(true, Ordering::Release);
+        let _ = self.stream.shutdown(Shutdown::Both);
+        let _ = self.tx.send(Vec::new());
+        // Windows does not fail a send already blocked when the socket is shut down: cancel it.
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawSocket;
+            // SAFETY: the socket handle stays open while `self.out` lives; cancelling I/O on it
+            // only fails the writer thread's pending send.
+            unsafe {
+                windows_sys::Win32::System::IO::CancelIoEx(
+                    self.out.as_raw_socket() as windows_sys::Win32::Foundation::HANDLE,
+                    std::ptr::null(),
+                );
+            }
+        }
+    }
+
+    /// The `cc-turn-tx` thread has ended.
+    #[cfg(test)]
+    pub fn finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+}
 /// After a receive error that is not a Windows ICMP reset, `cc-sock-rx` waits this long before
 /// the next try: a defunct socket (iOS after a suspension, a dead interface) fails at once
 /// forever, and a real-time thread must not spin on it. No media then arrives, and the 3 s
@@ -107,9 +220,21 @@ pub(crate) struct NetShared {
     pub dropped: AtomicU64,
     /// Test only: drop every downlink frame (as if the downlink stopped).
     pub drop_downlink: AtomicBool,
-    /// Test only: send nothing at all (every transmit dropped).
+    /// Test only: send nothing at all (every transmit dropped, no TURN stream opened).
     pub block_all: AtomicBool,
+    /// Test only: drop every UDP send (direct and TURN over UDP).
+    pub block_udp: AtomicBool,
+    /// Datagrams not relayed because their TURN stream was congested.
+    pub turn_dropped: AtomicU64,
+    /// The media path in use ([`PATH_NONE`] until media flows): see `Session::media_path`.
+    pub path: AtomicU8,
 }
+
+pub(crate) const PATH_NONE: u8 = 0;
+pub(crate) const PATH_DIRECT: u8 = 1;
+pub(crate) const PATH_RELAY_UDP: u8 = 2;
+pub(crate) const PATH_RELAY_TCP: u8 = 3;
+pub(crate) const PATH_RELAY_TLS: u8 = 4;
 
 impl NetShared {
     pub fn new(closed: Arc<CloseGate>) -> Self {
@@ -123,6 +248,9 @@ impl NetShared {
             dropped: AtomicU64::new(0),
             drop_downlink: AtomicBool::new(false),
             block_all: AtomicBool::new(false),
+            block_udp: AtomicBool::new(false),
+            turn_dropped: AtomicU64::new(0),
+            path: AtomicU8::new(PATH_NONE),
         }
     }
 }
@@ -155,6 +283,31 @@ pub(crate) struct Datagram {
     at: Instant,
     source: SocketAddr,
     data: Vec<u8>,
+}
+
+/// What wakes `cc-net`: a datagram off the media socket, or a TURN stream's news.
+pub(crate) enum NetIn {
+    Dgram(Datagram),
+    StreamUp {
+        id: usize,
+        stream: TcpStream,
+        local: SocketAddr,
+    },
+    StreamData {
+        id: usize,
+        data: Vec<u8>,
+    },
+    StreamDown {
+        id: usize,
+    },
+}
+
+/// One TURN server from the join answer, resolved. No `Debug`: it holds the credential.
+pub(crate) struct TurnJob {
+    pub url: TurnUrl,
+    pub server: SocketAddr,
+    pub user: String,
+    pub pass: String,
 }
 
 /// One encoded uplink frame.
@@ -196,7 +349,7 @@ fn harmless(e: &std::io::Error) -> bool {
 }
 
 /// The socket must be blocking with no read timeout (the session sets that up).
-pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Sender<Datagram>) {
+pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: SyncSender<NetIn>) {
     let _ = connect_rt::realtime_thread();
     let mut buf = vec![0u8; 2048];
     while !shared.stop.load(Ordering::Acquire) {
@@ -207,12 +360,143 @@ pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Send
                     source,
                     data: buf[..n].to_vec(),
                 };
-                if out.send(d).is_err() {
+                if out.send(NetIn::Dgram(d)).is_err() {
                     return;
                 }
             }
             Err(e) if harmless(&e) => continue,
             Err(_) => std::thread::sleep(RECV_BACKOFF),
+        }
+    }
+}
+
+/// `cc-turn-tcp` / `cc-turn-tls`: connects to TURN server `id` and reads its stream until it
+/// closes (or `cc-net` shuts it down on exit). Never holds the credential.
+pub(crate) fn turn_stream(id: usize, server: SocketAddr, out: SyncSender<NetIn>) {
+    let _ = connect_rt::realtime_thread();
+    let stream = match TcpStream::connect_timeout(&server, TURN_CONNECT) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = out.send(NetIn::StreamDown { id });
+            return;
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(None);
+    let (Ok(local), Ok(writer)) = (stream.local_addr(), stream.try_clone()) else {
+        let _ = out.send(NetIn::StreamDown { id });
+        return;
+    };
+    if out
+        .send(NetIn::StreamUp {
+            id,
+            stream: writer,
+            local,
+        })
+        .is_err()
+    {
+        // `cc-net` is gone: close the stream rather than leave it open.
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
+    let mut reader = stream;
+    let mut buf = vec![0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => {
+                let _ = out.send(NetIn::StreamDown { id });
+                return;
+            }
+            Ok(n) => {
+                if out
+                    .send(NetIn::StreamData {
+                        id,
+                        data: buf[..n].to_vec(),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// One TURN server's allocation as `cc-net` runs it.
+struct Relay {
+    job: TurnJob,
+    alloc: Option<TurnAlloc>,
+    /// Local address the allocation was asked from (the relayed candidate's base).
+    local: Option<SocketAddr>,
+    writer: Option<StreamWriter>,
+    candidate: bool,
+}
+
+impl Relay {
+    /// Sends what the allocation queued for its server.
+    fn flush(&mut self, socket: &UdpSocket, shared: &NetShared) {
+        let Some(a) = &mut self.alloc else { return };
+        while let Some(bytes) = a.poll_out() {
+            if shared.block_all.load(Ordering::Relaxed) {
+                continue;
+            }
+            match &self.writer {
+                Some(w) => {
+                    if !w.send(bytes) {
+                        a.stream_closed();
+                        self.writer = None;
+                        return;
+                    }
+                }
+                None if a.transport() == TurnTransport::Udp
+                    && !shared.block_udp.load(Ordering::Relaxed) =>
+                {
+                    let _ = socket.send_to(&bytes, a.server());
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Over a stream whose writes have backed up: relay nothing more until it drains.
+    fn congested(&self) -> bool {
+        self.writer.as_ref().is_some_and(StreamWriter::congested)
+    }
+
+    fn path(&self) -> u8 {
+        match self.job.url.transport {
+            TurnTransport::Udp => PATH_RELAY_UDP,
+            TurnTransport::Tcp => PATH_RELAY_TCP,
+            TurnTransport::Tls => PATH_RELAY_TLS,
+        }
+    }
+}
+
+/// A DTLS record (RFC 7983: first byte 20..=63).
+fn is_dtls(d: &[u8]) -> bool {
+    d.first().is_some_and(|b| (20..=63).contains(b))
+}
+
+/// RTP or RTCP (first byte 0b10xxxxxx), not STUN or DTLS.
+fn is_media(d: &[u8]) -> bool {
+    d.len() >= 12 && (128..=191).contains(&d[0])
+}
+
+/// Hands peer datagrams the relay delivered to str0m, as received on the relayed address.
+fn deliver(rtc: &mut Rtc, relayed: Option<SocketAddr>, peer: Vec<(SocketAddr, Vec<u8>)>) {
+    let Some(relayed) = relayed else { return };
+    let now = Instant::now();
+    for (source, data) in peer {
+        if let Ok(contents) = data.as_slice().try_into() {
+            let _ = rtc.handle_input(Input::Receive(
+                now,
+                Receive {
+                    proto: Protocol::Udp,
+                    source,
+                    destination: relayed,
+                    contents,
+                },
+            ));
         }
     }
 }
@@ -236,7 +520,12 @@ pub(crate) struct NetJob {
     pub socket: UdpSocket,
     pub mid: Mid,
     pub shared: Arc<NetShared>,
-    pub dgrams: Receiver<Datagram>,
+    pub input: Receiver<NetIn>,
+    /// For the TURN stream threads `cc-net` starts.
+    pub input_tx: SyncSender<NetIn>,
+    pub turn: Vec<TurnJob>,
+    /// TLS for TURN over TLS (the session's config).
+    pub tls: Option<Arc<rustls::ClientConfig>>,
     pub frames: Receiver<UpFrame>,
     pub packets: Sender<DownPacket>,
     pub playout: Thread,
@@ -250,7 +539,10 @@ pub(crate) fn net(job: NetJob) {
         socket,
         mut mid,
         shared,
-        dgrams,
+        input,
+        input_tx,
+        turn,
+        tls,
         frames,
         packets,
         playout,
@@ -263,6 +555,53 @@ pub(crate) fn net(job: NetJob) {
     let mut pt: Option<Pt> = None;
     let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut last_media: Option<Instant> = None;
+    // Path of the last DTLS record sent (the handshake runs on the nominated pair).
+    let mut dtls_path = PATH_NONE;
+    // TURN: UDP allocations start now from the media socket; stream ones when connected.
+    let block_all = shared.block_all.load(Ordering::Relaxed);
+    let mut relays: Vec<Relay> = turn
+        .into_iter()
+        .map(|job| Relay {
+            job,
+            alloc: None,
+            local: None,
+            writer: None,
+            candidate: false,
+        })
+        .collect();
+    for (id, r) in relays.iter_mut().enumerate() {
+        match r.job.url.transport {
+            TurnTransport::Udp => {
+                let local = dest.for_source(r.job.server);
+                r.alloc = TurnAlloc::start(
+                    &r.job.url,
+                    r.job.server,
+                    local,
+                    &r.job.user,
+                    &r.job.pass,
+                    None,
+                    Instant::now(),
+                )
+                .ok();
+                r.local = Some(local);
+                r.flush(&socket, &shared);
+            }
+            TurnTransport::Tcp | TurnTransport::Tls if !block_all => {
+                let name = if r.job.url.transport == TurnTransport::Tls {
+                    "cc-turn-tls"
+                } else {
+                    "cc-turn-tcp"
+                };
+                let (server, out) = (r.job.server, input_tx.clone());
+                // Detached: it ends when its stream closes or `cc-net` shuts it down.
+                let _ = std::thread::Builder::new()
+                    .name(name.into())
+                    .spawn(move || turn_stream(id, server, out));
+            }
+            _ => {}
+        }
+    }
+    drop(input_tx);
     let lost = |shared: &NetShared| {
         if shared.closed.report() {
             let _ = events.send(SessionEvent::Closed(CloseReason::MediaLost));
@@ -303,10 +642,46 @@ pub(crate) fn net(job: NetJob) {
                         }
                         shared.sent.fetch_add(1, Ordering::Relaxed);
                     }
-                    let _ = socket.send_to(&t.contents, t.destination);
+                    let media = is_media(&t.contents) && shared.connected.load(Ordering::Relaxed);
+                    let dtls = is_dtls(&t.contents);
+                    let relay = relays
+                        .iter_mut()
+                        .find(|r| r.alloc.as_ref().and_then(TurnAlloc::relayed) == Some(t.source));
+                    match relay {
+                        Some(r) => {
+                            if media {
+                                shared.path.store(r.path(), Ordering::Relaxed);
+                            }
+                            if dtls {
+                                dtls_path = r.path();
+                            }
+                            if r.congested() {
+                                shared.turn_dropped.fetch_add(1, Ordering::Relaxed);
+                            } else if let Some(a) = &mut r.alloc {
+                                a.wrap(t.destination, &t.contents, Instant::now());
+                            }
+                            r.flush(&socket, &shared);
+                        }
+                        None => {
+                            if media {
+                                shared.path.store(PATH_DIRECT, Ordering::Relaxed);
+                            }
+                            if dtls {
+                                dtls_path = PATH_DIRECT;
+                            }
+                            if !shared.block_udp.load(Ordering::Relaxed) {
+                                let _ = socket.send_to(&t.contents, t.destination);
+                            }
+                        }
+                    }
                 }
                 Ok(Output::Event(e)) => match e {
                     Event::Connected => {
+                        // DTLS ran over the nominated pair: that is the path until media says
+                        // otherwise (a session that never talks sends little else).
+                        if shared.path.load(Ordering::Relaxed) == PATH_NONE {
+                            shared.path.store(dtls_path, Ordering::Relaxed);
+                        }
                         last_media = Some(Instant::now());
                         shared.connected.store(true, Ordering::Release);
                     }
@@ -344,16 +719,48 @@ pub(crate) fn net(job: NetJob) {
         {
             lost(&shared);
         }
-        // 3. Input or timeout.
+        // 3. TURN: timers, new relayed candidates, queued sends.
         let now = Instant::now();
-        let wait = timeout.saturating_duration_since(now).min(NET_TICK);
+        let mut next = timeout;
+        for r in &mut relays {
+            let Some(a) = &mut r.alloc else { continue };
+            if a.poll_timeout(now) <= now {
+                a.handle_timeout(now);
+            }
+            next = next.min(a.poll_timeout(now));
+            if !r.candidate
+                && let (Some(relayed), Some(local)) = (a.relayed(), r.local)
+            {
+                r.candidate = true;
+                if let Ok(c) = Candidate::relayed(relayed, local, "udp") {
+                    rtc.add_local_candidate(c);
+                }
+            }
+            r.flush(&socket, &shared);
+        }
+        // 4. Input or timeout.
+        let now = Instant::now();
+        let wait = next.saturating_duration_since(now).min(NET_TICK);
         if wait.is_zero() {
             let _ = rtc.handle_input(Input::Timeout(now));
             continue;
         }
-        match dgrams.recv_timeout(wait.max(Duration::from_millis(1))) {
-            Ok(d) => {
+        match input.recv_timeout(wait.max(Duration::from_millis(1))) {
+            Ok(NetIn::Dgram(d)) => {
                 if d.source == waker_addr {
+                    continue;
+                }
+                // From a TURN server over UDP: unwrap the relayed datagrams.
+                if let Some(r) = relays.iter_mut().find(|r| {
+                    r.job.url.transport == TurnTransport::Udp
+                        && r.alloc.as_ref().is_some_and(|a| a.server() == d.source)
+                }) {
+                    if let Some(a) = &mut r.alloc {
+                        let peer = a.unwrap(&d.data, d.at);
+                        let relayed = a.relayed();
+                        deliver(&mut rtc, relayed, peer);
+                    }
+                    r.flush(&socket, &shared);
                     continue;
                 }
                 if let Ok(contents) = d.data.as_slice().try_into() {
@@ -368,10 +775,63 @@ pub(crate) fn net(job: NetJob) {
                     ));
                 }
             }
+            Ok(NetIn::StreamUp { id, stream, local }) => {
+                if let Some(r) = relays.get_mut(id) {
+                    let tls = (r.job.url.transport == TurnTransport::Tls)
+                        .then(|| tls.clone())
+                        .flatten();
+                    r.alloc = TurnAlloc::start(
+                        &r.job.url,
+                        r.job.server,
+                        local,
+                        &r.job.user,
+                        &r.job.pass,
+                        tls,
+                        Instant::now(),
+                    )
+                    .ok();
+                    r.local = Some(local);
+                    match StreamWriter::start(stream) {
+                        Ok(w) => r.writer = Some(w),
+                        Err(_) => {
+                            if let Some(a) = &mut r.alloc {
+                                a.stream_closed();
+                            }
+                        }
+                    }
+                    r.flush(&socket, &shared);
+                }
+            }
+            Ok(NetIn::StreamData { id, data }) => {
+                if let Some(r) = relays.get_mut(id) {
+                    if let Some(a) = &mut r.alloc {
+                        let peer = a.unwrap(&data, Instant::now());
+                        let relayed = a.relayed();
+                        deliver(&mut rtc, relayed, peer);
+                    }
+                    r.flush(&socket, &shared);
+                }
+            }
+            Ok(NetIn::StreamDown { id }) => {
+                if let Some(r) = relays.get_mut(id) {
+                    if let Some(a) = &mut r.alloc {
+                        a.stream_closed();
+                    }
+                    if let Some(w) = r.writer.take() {
+                        w.shutdown();
+                    }
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
             Err(RecvTimeoutError::Disconnected) => break 'run,
+        }
+    }
+    // End the TURN stream readers and writers.
+    for r in &relays {
+        if let Some(w) = &r.writer {
+            w.shutdown();
         }
     }
     // The peer failed while the session still runs: media is lost.
@@ -495,7 +955,7 @@ mod tests {
     fn failing_socket_backs_off_instead_of_spinning() {
         let calls = Arc::new(AtomicUsize::new(0));
         let shared = Arc::new(NetShared::new(Arc::new(CloseGate::new())));
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(NET_IN_BOUND);
         let sock = Failing {
             calls: calls.clone(),
             kind: std::io::ErrorKind::NetworkDown,
@@ -509,6 +969,65 @@ mod tests {
         // One try per RECV_BACKOFF (20 ms): about 15 in 300 ms, never a spin.
         assert!(n <= 30, "{n} receives in 300 ms on a dead socket");
         assert!(n >= 2, "{n}: it keeps trying");
+    }
+
+    /// A TURN server that accepts and never reads: the stream backs up. Writing to it must never
+    /// block the caller (`cc-net`); it reports congestion instead, and shutdown frees the writer.
+    #[test]
+    fn stalled_stream_never_blocks_the_writer_caller() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = std::thread::spawn(move || listener.accept().unwrap().0);
+        let stream = TcpStream::connect(addr).unwrap();
+        let _peer = held.join().unwrap(); // never read
+        let w = StreamWriter::start(stream).unwrap();
+        let t0 = Instant::now();
+        let mut slowest = Duration::ZERO;
+        for _ in 0..4_000 {
+            let t = Instant::now();
+            assert!(w.send(vec![0u8; 1024]));
+            slowest = slowest.max(t.elapsed());
+        }
+        let took = t0.elapsed();
+        assert!(
+            w.congested(),
+            "4 MB to a peer that never reads is congestion"
+        );
+        assert!(
+            slowest < Duration::from_millis(5) && took < Duration::from_millis(500),
+            "send blocked: slowest {slowest:?}, total {took:?}"
+        );
+        // Mid-write to a peer that never reads: shutting the socket down unblocks the write and
+        // the thread ends.
+        assert!(!w.finished(), "the writer is blocked in a write");
+        w.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !w.finished() {
+            assert!(
+                Instant::now() < deadline,
+                "cc-turn-tx still running 2 s after shutdown"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!w.send(vec![0u8; 1]));
+
+        // An idle writer (nothing queued) ends on shutdown too.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = std::thread::spawn(move || listener.accept().unwrap().0);
+        let idle = StreamWriter::start(TcpStream::connect(addr).unwrap()).unwrap();
+        let _peer = held.join().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!idle.finished());
+        idle.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !idle.finished() {
+            assert!(
+                Instant::now() < deadline,
+                "idle cc-turn-tx still running after shutdown"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

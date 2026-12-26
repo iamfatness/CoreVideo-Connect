@@ -1,0 +1,36 @@
+# coturn for tests/turn_e2e.rs (CI job `core turn`), from infra/node/turnserver.conf with test
+# values: loopback only, the node under test is the only peer, a self-signed certificate the test
+# trusts through the `test-roots` feature, and a 600 s allocation lifetime (the shortest
+# turn-client-proto accepts in a Refresh answer) so a 660 s session crosses a refresh at 540 s.
+# turn_e2e.rs fills @SECRET@ per run.
+listening-port=3478
+tls-listening-port=5349
+listening-ip=127.0.0.1
+relay-ip=127.0.0.1
+min-port=49152
+max-port=49999
+
+realm=connect-test
+use-auth-secret
+static-auth-secret=@SECRET@
+fingerprint
+stale-nonce=600
+max-allocate-lifetime=600
+
+cert=/etc/coturn-test/cert.pem
+pkey=/etc/coturn-test/key.pem
+
+no-tcp-relay
+no-multicast-peers
+allow-loopback-peers
+denied-peer-ip=0.0.0.0-255.255.255.255
+allowed-peer-ip=127.0.0.1
+
+user-quota=48
+total-quota=1200
+no-cli
+no-software-attribute
+no-rfc5780
+log-file=stdout
+simple-log
+pidfile=/tmp/turnserver.pid

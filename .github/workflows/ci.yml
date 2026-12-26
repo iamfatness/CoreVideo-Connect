@@ -61,6 +61,14 @@ jobs:
           out=$(cargo tree -p connect-server -e normal,build -f '{p} {f}' | grep '^.*connect-auth ' || true)
           echo "$out"
           if echo "$out" | grep -q 'insecure'; then echo "insecure feature enabled in node build"; exit 1; fi
+      # connect-core's product build (the Apple XCFramework, later the client apps) never trusts the
+      # test-only TLS roots: `test-roots` is on only in the `core turn` job's test run.
+      - name: core build has no test-roots feature
+        shell: bash
+        run: |
+          out=$(cargo tree -p connect-core -e normal,build -f '{p} {f}' | grep '^connect-core ' || true)
+          echo "$out"
+          if echo "$out" | grep -q 'test-roots'; then echo "test-roots enabled in the core build"; exit 1; fi
 
   # Connect Worker (services/connect): Cloudflare Worker + D1, tested in the Workers runtime
   # (@cloudflare/vitest-plugin) against the shared join-token fixtures in tests/fixtures/.
@@ -189,3 +197,21 @@ jobs:
       - name: Node log
         if: always()
         run: cat load-node.log || true
+
+  # connect-core over TURN (phase 2 plan Task 3): a real coturn (the node AMI's pinned image) with
+  # host networking, relay-only UDP, TCP and TLS 5349 joins, MediaBlocked after one 10 s window,
+  # and a 150 s session across an allocation refresh. Gates merges.
+  core-turn:
+    name: core turn
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Pull the pinned coturn image
+        run: docker pull "$(grep '^COTURN_IMAGE=' infra/node/images.env | cut -d= -f2)"
+      - name: TURN e2e
+        env:
+          CONNECT_TURN_TEST: "1"
+        run: cargo test --locked -p connect-core --features test-roots --test turn_e2e -- --show-output
