@@ -48,7 +48,8 @@ and CoreVideoPro `docs/superpowers/specs/2026-12-24-platform-sso-connect-addendu
   stops for the owner.
 - **TURN is in phase 2 (owner 2026-12-25):** the core uses every server in `Placement.ice`
   (`turn:host:3478?transport=udp`, `turn:host:3478?transport=tcp`, `turns:host:5349?transport=tcp`,
-  from `services/connect/src/turn.ts`) alongside direct host candidates. Media that cannot connect
+  and `turns:host:443?transport=tcp` last for a node whose image serves it (Task 3b), from
+  `services/connect/src/turn.ts`) alongside direct host candidates. Media that cannot connect
   by any of them within one 10 s connect window stops with `StopReason::MediaBlocked` (no retry storm).
 - **Apple platforms (owner 2026-12-25):** iOS 17.4+; macOS slices Apple Silicon only (phase 3 Mac is
   Apple Silicon only).
@@ -380,6 +381,19 @@ it needs an AMI roll and the owner's yes.**
   (`turns:` URLs with any port).
 - [ ] **Step 3: Run** the `node image` and `core turn` jobs — PASS. Commit
   `feat(node): TURN over TLS on 443`. **Owner yes and an AMI roll before any deploy.**
+
+  As built (PR `feat/p2-t3b-turn443`): Caddy keeps 443 and terminates TLS; the caddy-l4 listener
+  wrapper sends a connection whose first decrypted byte is a STUN message (0x00-0x3f) to coturn's
+  3478 TCP listener and lets the rest fall through to the HTTP server, so WSS, HTTPS and ACME
+  TLS-ALPN-01 are unchanged (Caddy built with caddy-l4 v0.1.3 by `infra/node/caddy/Dockerfile`; the
+  node image test proves a real TLS-ALPN-01 issuance from Pebble through the front). Guard: the image
+  declares `caps: ["turns_443"]` in its bootstrap request (`node.conf`), the Worker records
+  `nodes.turns_443` (migration 0008) and advertises the fourth URL only for such nodes. The core e2e
+  runs the front on 8443 (443 needs root on a developer machine). connect-core adds relayed candidates in the
+  Worker's URL order (a ready relay waits for those before it until one deadline 2 s after media
+  start; holds never stack), so a late UDP Allocate still outranks TCP and TLS; on silently dropped
+  UDP a TCP/TLS join costs those 2 s once. A failed `turns_443` read (migration not applied) falls back to three URLs. Deploy order: Worker and migration,
+  then AMI build, launch template roll, node replacement.
 
 ### Task 4: connect-core panel model (port of the web reducer)
 

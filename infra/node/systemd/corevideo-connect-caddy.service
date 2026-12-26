@@ -1,4 +1,5 @@
-# TLS on 443 for n-<id>.connect.corevideo.io; certificate and ACME account in /var/lib/caddy
+# TLS on 443 for n-<id>.connect.corevideo.io (WSS, /internal/*, and TURN over TLS proxied to coturn);
+# certificate and ACME account in /var/lib/caddy
 # (instance disk: kept across stop and start). infra/node/Caddyfile.
 [Unit]
 Description=CoreVideo Connect TLS front (Caddy)

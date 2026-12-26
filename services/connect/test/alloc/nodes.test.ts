@@ -69,6 +69,24 @@ describe("nodes", () => {
     expect((await nodeRow(a.node)).state).toBe("running");
   });
 
+  it("bootstrap_records_the_images_caps", async () => {
+    const h = harness();
+    const deps = capDeps(h);
+    const turns443 = async (node: string) => (await env.DB.prepare("SELECT turns_443 FROM nodes WHERE id = ?1").bind(node).first<{ turns_443: number }>())!.turns_443;
+    // An AMI with the 443 front says so once, at bootstrap; a capability this Worker does not know is ignored.
+    const a = await launched(h);
+    // Malformed caps are refused before the code is claimed (the node can retry without them).
+    for (const bad of [{ caps: "turns_443" }, { caps: [1] }, { caps: ["Bad Cap"] }, { caps: Array.from({ length: 17 }, (_, i) => `c${i}`) }]) {
+      expect((await req(deps, "POST", "/internal/nodes/bootstrap", { code: a.code, ...bad })).status).toBe(400);
+    }
+    expect((await req(deps, "POST", "/internal/nodes/bootstrap", { code: a.code, caps: ["turns_443", "from_the_future"] })).status).toBe(200);
+    expect(await turns443(a.node)).toBe(1);
+    // An older AMI sends no caps.
+    const b = await launched(h, 80);
+    expect((await req(deps, "POST", "/internal/nodes/bootstrap", { code: b.code })).status).toBe(200);
+    expect(await turns443(b.node)).toBe(0);
+  });
+
   it("node_secret_reads_only_its_own_shows", async () => {
     const h = harness();
     const deps = capDeps(h);

@@ -229,6 +229,16 @@ describe("ice servers", () => {
     ]);
   });
 
+  it("tls_443_reaches_the_peer_connection_last_and_unchanged", async () => {
+    // A node with the 443 front (services/connect src/turn.ts): four URLs, 443 last. The browser
+    // tries every URL in parallel and ranks relays UDP, then TCP, then TLS, then by list order, so
+    // 443 carries media only when nothing else connects. Nothing here may reorder or drop it.
+    const four = { ...TURN, urls: [...TURN.urls, "turns:n-a.connect.test:443?transport=tcp"] };
+    const w = fakeWorker([{ status: 200, body: { node: "wss://n-1.example", token: "tok", ice: [four], rejoin: "r".repeat(26) } }]);
+    const p = await placeGuest("abc", "Sam", w.deps);
+    expect(peerConfig(p.ice).iceServers).toEqual([four]);
+  });
+
   it("malformed_ice_is_dropped_not_fatal", () => {
     expect(parseIce(undefined)).toEqual([]);
     expect(parseIce("turn:x")).toEqual([]);

@@ -173,10 +173,23 @@ export async function requireShowReader(req: Request, c: Ctx, show: string): Pro
 
 // ---- bootstrap ----
 
-/** POST /internal/nodes/bootstrap {code} -> {node_id, secret, turn_secret}. */
+/** Capabilities a node image may declare at bootstrap that this Worker acts on. */
+export const NODE_CAPS = { turns443: "turns_443" } as const;
+const CAP = /^[a-z0-9_]{1,32}$/;
+const MAX_CAPS = 16;
+
+/**
+ * POST /internal/nodes/bootstrap {code, caps?} -> {node_id, secret, turn_secret}. `caps` lists what
+ * the node's image serves beyond the base (infra/node/boot.sh): `turns_443` = TURN over TLS on its
+ * 443 front. Unknown names are ignored (a newer image on this Worker); a malformed list is 400
+ * before the code is claimed, so the node can retry without it.
+ */
 export async function bootstrapNode(req: Request, c: Ctx): Promise<Response> {
   const body = await readJson(req, 1024);
-  if (!isObjectWith(body, ["code"]) || typeof body.code !== "string") throw new HttpError(400, "body");
+  if (!isObjectWith(body, ["code", "caps"]) || typeof body.code !== "string") throw new HttpError(400, "body");
+  const caps = body.caps ?? [];
+  if (!Array.isArray(caps) || caps.length > MAX_CAPS || !caps.every((x) => typeof x === "string" && CAP.test(x))) throw new HttpError(400, "body");
+  const turns443 = caps.includes(NODE_CAPS.turns443) ? 1 : 0;
   const code = body.code.toLowerCase();
   if (!GUEST_CODE.test(code)) return fail(401, "invalid_code");
   const now = c.deps.now();
@@ -195,8 +208,8 @@ export async function bootstrapNode(req: Request, c: Ctx): Promise<Response> {
     .first<{ node_id: string }>();
   if (!claimed) return fail(401, "invalid_code");
   const secret = await nodeSecret(c.env.NODE_SECRET_KEY, claimed.node_id);
-  const set = await c.env.DB.prepare("UPDATE nodes SET secret_hash = ?2 WHERE id = ?1 AND secret_hash IS NULL AND state != 'terminated'")
-    .bind(claimed.node_id, await secretHash(secret))
+  const set = await c.env.DB.prepare("UPDATE nodes SET secret_hash = ?2, turns_443 = ?3 WHERE id = ?1 AND secret_hash IS NULL AND state != 'terminated'")
+    .bind(claimed.node_id, await secretHash(secret), turns443)
     .run();
   if (set.meta.changes !== 1) return fail(401, "invalid_code");
   return json(200, { node_id: claimed.node_id, secret, turn_secret: await turnSecret(key, claimed.node_id) });

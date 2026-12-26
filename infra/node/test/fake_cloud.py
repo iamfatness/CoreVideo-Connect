@@ -4,6 +4,7 @@ IMDS on 127.0.0.1:8169, Worker on 127.0.0.1:8787. State in the directory given a
   public-ip, private-ip   the addresses IMDS reports (the test changes them between boots)
   bootstrap-status        HTTP status the Worker answers bootstrap with (200 or e.g. 401)
   bootstrap-calls         one line per bootstrap request body received
+  bootstrap-refuses-caps  when present, a body with `caps` is refused 400 (a Worker from before caps)
 """
 
 import json
@@ -63,13 +64,20 @@ class Worker(BaseHTTPRequestHandler):
         with open(os.path.join(STATE, "bootstrap-calls"), "a") as f:
             f.write(body + "\n")
         status = int(read("bootstrap-status", "200"))
-        ok = self.path == "/internal/nodes/bootstrap" and json.loads(body) == {"code": CODE}
+        req = json.loads(body)
+        caps = req.pop("caps", None)
+        ok = self.path == "/internal/nodes/bootstrap" and req == {"code": CODE}
+        ok = ok and (caps is None or (isinstance(caps, list) and all(isinstance(c, str) for c in caps)))
+        if caps is not None and os.path.exists(os.path.join(STATE, "bootstrap-refuses-caps")):
+            status, ok = 400, False
         if status == 200 and ok:
             out = json.dumps({
                 "node_id": "abcdefghijklmnop",
                 "secret": "S" * 43,
                 "turn_secret": "T" * 42 + "_",
             }).encode()
+        elif status == 400:
+            out = b'{"error":"body"}'
         else:
             status = 401 if status == 200 else status
             out = b'{"error":"invalid_code"}'
