@@ -92,8 +92,10 @@ declares it in its one bootstrap request, the Worker records `nodes.turns_443` (
 adds `turns:<node>:443?transport=tcp` last to `ice` for those nodes only. Nodes from an older image
 never declared it and keep three URLs. Clients try every URL at once: the browser ranks relays UDP,
 then TCP, then TLS, then by list order; connect-core adds its relayed candidates in the same list
-order (a relay waits up to 2 s for the ones before it to come up or fail), so a UDP Allocate that
-lost a packet still outranks TCP and TLS. On an open network the 443 path is never the one that carries media unless
+order (a ready relay waits for the ones before it to come up or fail, until one deadline 2 s after
+the join's media start; holds never stack), so a UDP Allocate that lost a packet still outranks TCP
+and TLS. Cost: where UDP is silently dropped (the UDP Allocate is not failed for ~39 s), a join
+that relays over TCP or TLS, 443 included, comes up about 2 s later, once. On an open network the 443 path is never the one that carries media unless
 everything else fails.
 
 ### Real time

@@ -627,6 +627,35 @@ async fn tls_443_only_when_everything_else_blocked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn silently_dropped_udp_costs_the_join_one_hold_at_most() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let turn = start_coturn_on(3480, 5351);
+    let _front = start_front(&turn, 3480);
+    let node = node().await;
+    // UDP silently dropped (its Allocate never fails in time): the TCP, TLS 5349 and TLS 443 relays
+    // wait one 2 s hold, counted once from the start, never one hold each. Here only the 443 front
+    // answers (the last URL), the worst place in the list.
+    let (r, took) = try_core(
+        node.ws,
+        ice(&turn, C1, &[UDP, TCP, TLS, FRONT]),
+        TestNet::BlockUdp,
+        silence(),
+    )
+    .await;
+    println!("UDP silently dropped, only the 443 front: live after {took:?}");
+    let core = r.unwrap_or_else(|e| panic!("joins: {e:?}"));
+    assert_eq!(core.session.media_path(), Some(MediaPath::RelayTls));
+    assert!(
+        took <= Duration::from_millis(3000),
+        "join to media up took {took:?}: more than one 2 s hold plus 1 s"
+    );
+    let _ = core.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn media_connect_timeout_stops_fast() {
     if !enabled() {
         return;

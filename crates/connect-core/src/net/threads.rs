@@ -441,7 +441,9 @@ struct Relay {
     dead: bool,
 }
 
-/// How long a relayed candidate that is ready waits for the relays listed before it.
+/// How long after `cc-net` starts a ready relayed candidate may wait for the relays listed before
+/// it. One deadline for all relays (holds never stack): on a network that silently drops UDP the
+/// UDP Allocate is not `failed` for ~39 s, so TCP and TLS relays cost the join this once, at most.
 const RELAY_HOLD: Duration = Duration::from_secs(2);
 
 /// One relay as the candidate order sees it.
@@ -456,18 +458,18 @@ struct RelayGate {
 ///
 /// The Worker lists TURN URLs in preference order (UDP, TCP, TLS 5349, TLS 443), and str0m ranks
 /// relayed candidates by the order they are added (the first gets the highest local preference).
-/// So a relay is added only once every relay before it has been added or is dead, or after it has
-/// waited [`RELAY_HOLD`]: a UDP Allocate that lost one packet still outranks TCP and TLS, and a
-/// relay whose server never answers delays the others by at most the hold.
-fn relays_to_add(g: &[RelayGate], now: Instant) -> (Vec<usize>, Option<Instant>) {
+/// So a relay is added only once every relay before it has been added or is dead, or from
+/// `start` + [`RELAY_HOLD`] on: a UDP Allocate that lost one packet still outranks TCP and TLS, and
+/// relays whose servers never answer delay the others by at most the hold, counted once from start.
+fn relays_to_add(g: &[RelayGate], start: Instant, now: Instant) -> (Vec<usize>, Option<Instant>) {
+    let until = start + RELAY_HOLD;
     let mut add = Vec::new();
     let mut wake: Option<Instant> = None;
     let mut ahead_settled = true;
     for (i, r) in g.iter().enumerate() {
         let settled = if r.added || r.dead {
             true
-        } else if let Some(t) = r.ready_since {
-            let until = t + RELAY_HOLD;
+        } else if r.ready_since.is_some() {
             if ahead_settled || now >= until {
                 add.push(i);
                 true
@@ -614,6 +616,7 @@ pub(crate) fn net(job: NetJob) {
     let mut dtls_path = PATH_NONE;
     // TURN: UDP allocations start now from the media socket; stream ones when connected.
     let block_all = shared.block_all.load(Ordering::Relaxed);
+    let net_start = Instant::now();
     let mut relays: Vec<Relay> = turn
         .into_iter()
         .map(|job| Relay {
@@ -804,7 +807,7 @@ pub(crate) fn net(job: NetJob) {
                 dead: r.dead,
             })
             .collect();
-        let (add, wake) = relays_to_add(&gates, now);
+        let (add, wake) = relays_to_add(&gates, net_start, now);
         if let Some(w) = wake {
             next = next.min(w);
         }
@@ -1030,46 +1033,50 @@ mod tests {
     fn relayed_candidates_follow_the_worker_url_order() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        // UDP still allocating, TCP and TLS ready: nothing yet; look again when TCP's hold ends.
+        let add = |g: &[RelayGate], now| relays_to_add(g, t0, now);
+        // UDP still allocating, TCP and TLS ready: nothing yet; look again at start + hold.
         let g = [
             gate(None, false, false),
             gate(Some(ms(50)), false, false),
             gate(Some(ms(60)), false, false),
         ];
-        assert_eq!(relays_to_add(&g, ms(100)), (vec![], Some(ms(2050))));
+        assert_eq!(add(&g, ms(100)), (vec![], Some(ms(2000))));
         // UDP comes up a packet late: UDP first, then TCP and TLS, in one pass.
         let g = [
             gate(Some(ms(1500)), false, false),
             gate(Some(ms(50)), false, false),
             gate(Some(ms(60)), false, false),
         ];
-        assert_eq!(relays_to_add(&g, ms(1500)).0, vec![0, 1, 2]);
+        assert_eq!(add(&g, ms(1500)).0, vec![0, 1, 2]);
         // UDP dead (its server refused): TCP goes at once.
         let g = [gate(None, false, true), gate(Some(ms(50)), false, false)];
-        assert_eq!(relays_to_add(&g, ms(50)).0, vec![1]);
-        // UDP never answers: TCP waits only its hold; TLS behind TCP then follows it.
+        assert_eq!(add(&g, ms(50)).0, vec![1]);
+        // UDP silently dropped (never fails in time): at start + hold every ready relay goes at
+        // once, in order. Holds never stack: TLS 443 does not wait a second hold after TCP's.
         let g = [
             gate(None, false, false),
             gate(Some(ms(50)), false, false),
             gate(Some(ms(60)), false, false),
+            gate(Some(ms(400)), false, false),
         ];
-        assert_eq!(relays_to_add(&g, ms(2050)).0, vec![1]);
+        assert_eq!(add(&g, ms(2000)).0, vec![1, 2, 3]);
+        // A relay ready only after the deadline goes as soon as it is ready.
         let g = [
             gate(None, false, false),
             gate(Some(ms(50)), true, false),
-            gate(Some(ms(60)), false, false),
+            gate(Some(ms(2500)), false, false),
         ];
-        assert_eq!(relays_to_add(&g, ms(2060)).0, vec![2]);
-        // Already added relays are never added again; a 443 relay last in line goes once all ahead settled.
+        assert_eq!(add(&g, ms(2500)), (vec![2], None));
+        // Already added relays are never added again; the last relay goes once all ahead settled.
         let g = [
             gate(Some(ms(10)), true, false),
             gate(None, false, true),
             gate(None, false, true),
             gate(Some(ms(900)), false, false),
         ];
-        assert_eq!(relays_to_add(&g, ms(900)), (vec![3], None));
+        assert_eq!(add(&g, ms(900)), (vec![3], None));
         assert_eq!(
-            relays_to_add(&[gate(Some(ms(10)), true, false)], ms(20)),
+            add(&[gate(Some(ms(10)), true, false)], ms(20)),
             (vec![], None)
         );
     }

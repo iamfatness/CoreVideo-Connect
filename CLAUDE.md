@@ -239,7 +239,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   Tls 5349 by default, any port, so the node's `turns:host:443` needs nothing here) is resolved before `Hello` and gets one allocation, all in parallel with the direct
   path. Relayed candidates go to str0m in the Worker's URL order (= preference: UDP, TCP, TLS 5349,
   TLS 443; str0m ranks by add order): a ready relay waits until every relay before it was added or
-  died, or 2 s (`RELAY_HOLD`, `relays_to_add`); e2e `late_udp_allocate_still_nominates_the_udp_relay`
+  died, or until one deadline 2 s after `cc-net` starts (`RELAY_HOLD`, `relays_to_add`; holds never
+  stack). Cost: on a network that silently drops UDP (its Allocate is not failed for ~39 s) every join
+  that relays over TCP/TLS waits that 2 s once (e2e `silently_dropped_udp_costs_the_join_one_hold_at_most`:
+  only the 443 front answers, live within 3 s; 2.3 s locally); e2e `late_udp_allocate_still_nominates_the_udp_relay`
   (`TestNet::RelayOnlyLateUdpTurn`, UDP Allocate dropped for 1.2 s) -> `RelayUdp`; media that connects by none of them within the 10 s connect window is
   `JoinError::MediaTimeout` (the client maps it to `MediaBlocked`, no retry). `TurnAlloc` is sans-IO
   over `turn-client-proto =0.8.0` (checked against decision 3: RFC 8656 long-term credentials,
