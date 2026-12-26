@@ -8,6 +8,9 @@
 // 60 s of the last refresh while every cached token has >= 120 s left; when Manage is down the cached
 // tokens with at least 60 s left answer instead. A grant Manage no longer knows
 // (`invalid_grant`) ends the session: signed out. Nothing here touches a node or a show config.
+// The session is the cookie's (no Authorization header) or the native app's
+// (`Authorization: ConnectApp <id>`, phase 2 Task 5; never a cookie fallback); any other
+// Authorization header is 401 `unauthorized`. The app path's 401 sets no cookie.
 
 import { myShowRows, type MyShowRow as ShowRow } from "../db";
 import { fail, json } from "../http";
@@ -18,7 +21,7 @@ import type { SsoOrgToken } from "../ssoApi";
 import { errorLabel } from "./errors";
 import { platformIssuer } from "./platform";
 import { orgTokens } from "./seal";
-import { clearCookie, endWebSession, loadWebSession, saveOrgs, type WebSession } from "./session";
+import { authHeader, clearCookie, endWebSession, loadAppSession, loadWebSession, saveOrgs, type WebSession } from "./session";
 
 export type { ShowRow };
 
@@ -161,9 +164,9 @@ export function hasConnect(claims: AccessClaims): boolean {
   return products.includes(CONNECT_PRODUCT);
 }
 
-/** 401 signed_out, clearing the session cookie. */
-export function signedOut(): Response {
-  return json(401, { error: "signed_out" }, { "set-cookie": clearCookie() });
+/** 401 signed_out, clearing the session cookie (`cookie` false: the ConnectApp path, no cookie touched). */
+export function signedOut(cookie = true): Response {
+  return cookie ? json(401, { error: "signed_out" }, { "set-cookie": clearCookie() }) : json(401, { error: "signed_out" });
 }
 
 const byName = (a: ShowRow, b: ShowRow) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -171,12 +174,16 @@ const byName = (a: ShowRow, b: ShowRow) => (a.name < b.name ? -1 : a.name > b.na
 export async function me(req: Request, c: Ctx): Promise<Response> {
   const db = c.env.DB;
   const now = c.deps.now();
-  const s = await loadWebSession(req, db, now);
-  if (!s) return signedOut();
+  const auth = authHeader(req);
+  if (auth.kind === "bearer" || auth.kind === "other") return fail(401, "unauthorized");
+  const viaCookie = auth.kind === "none";
+  const signedOut_ = () => signedOut(viaCookie);
+  const s = viaCookie ? await loadWebSession(req, db, now) : await loadAppSession(req, db, now);
+  if (!s) return signedOut_();
   // Asked again at most once a minute while every cached token has >= 120 s left.
   const recent = now - s.refreshedAt < ME_REFRESH_S && s.payload.orgs.every((t) => t.exp - now >= CACHED_OK_S);
   const tokens = recent ? s.payload.orgs : await sessionTokens(c, s, "refresh");
-  if (tokens === "signed_out") return signedOut();
+  if (tokens === "signed_out") return signedOut_();
   if (tokens === "unavailable") return fail(503, "platform_unavailable");
   let claims: AccessClaims[];
   try {

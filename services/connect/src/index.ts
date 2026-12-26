@@ -3,9 +3,9 @@
 //   GET    /.well-known/jwks.json                     public
 //   POST   /api/guest {code, name} | {code, rejoin}  guest code (in the body: request URLs are logged); rate limited per IP;
 //                                                     a 200 to {code, name} also returns a 12 h rejoin credential
-//   POST   /api/join                                  platform person access token, or the web session cookie
-//                                                     (Origin = PUBLIC_ORIGIN); rate limited per IP
-//   GET    /api/me                                    the session's shows (src/web/me.ts); rate limited per IP
+//   POST   /api/join                                  platform person access token, a ConnectApp app session, or
+//                                                     the web session cookie (Origin = PUBLIC_ORIGIN); rate limited per IP
+//   GET    /api/me                                    the session's shows (cookie or ConnectApp; src/web/me.ts); rate limited per IP
 //   POST   /internal/nodes/bootstrap {code}           single-use bootstrap code -> {node_id, secret}; rate limited per IP
 //   POST   /internal/nodes/:id/report                 that node's secret
 //   GET    /internal/shows/:id/config | /version      a node secret, only for shows placed on that node
@@ -14,6 +14,10 @@
 //   GET    /auth/callback?code&state                 303 / with __Host-cc_session, or /signin/failed; rate limited per IP
 //   POST   /auth/signout                             204, session ended, grant revoked (Origin = PUBLIC_ORIGIN); rate limited per IP
 //                                                     (src/web/auth.ts; every /auth/* answer is no-store, no-referrer)
+//   POST   /api/app/token {code, verifier}           native app: app code + PKCE verifier -> app session (src/web/app.ts); AUTH_LIMIT
+//   POST   /api/app/signout                          `Authorization: ConnectApp <session>`; 204; AUTH_LIMIT
+//   GET    /app/signed-in                            static page (the app's sign-in callback; no-store, never echoes the query)
+//   GET    /.well-known/apple-app-site-association   universal links + webcredentials from APPLE_APP_ID (404 when empty)
 //   GET    /internal/shows/:id/tally                  same secret; WebSocket relay of the CVP tally
 //                                                     service's stream for the show's slug (src/tally.ts)
 // There is no admin route: Manage administers Connect through the ConnectAdmin entrypoint
@@ -38,6 +42,8 @@ import { PlacerConfigError, StaticPlacer, type Placer } from "./placer";
 import { TallyConfigError, tallyRelay } from "./tally";
 import type { Jwks } from "./platform-verify";
 import { loadSigningKey, SigningKeyError, type SigningKey } from "./sign";
+import { aasaResponse } from "./web/aasa";
+import { appSignedInPage, appSignOut, appToken } from "./web/app";
 import { AUTH_HEADERS, callback, signIn, signOut } from "./web/auth";
 import { me } from "./web/me";
 import { PlatformConfigError, platformDevOrigin, platformFromEnv, platformJwksSource, type PlatformSso } from "./web/platform";
@@ -147,12 +153,23 @@ async function route(req: Request, c: Ctx): Promise<Response> {
   if (path === "/.well-known/jwks.json") {
     return m === "GET" || m === "HEAD" ? connectJwksResponse(c.key) : methodNotAllowed("GET, HEAD");
   }
+  if (path === "/.well-known/apple-app-site-association") {
+    if (m !== "GET" && m !== "HEAD") return methodNotAllowed("GET, HEAD");
+    return aasaResponse(c.env, m) ?? fail(404, "not_found");
+  }
+  if (path === "/app/signed-in") {
+    return m === "GET" || m === "HEAD" ? appSignedInPage(m) : methodNotAllowed("GET, HEAD");
+  }
   if (path === "/api/guest") {
     if (m !== "POST") return methodNotAllowed("POST");
     return (await rateLimited(req, c, "guest")) ?? guestJoin(req, c);
   }
   // Every route that uses the platform refuses a PLATFORM_DEV_URL it may not honour (500).
-  if (path === "/api/join" || path === "/api/me" || path.startsWith("/auth/")) platformDevOrigin(c.env);
+  if (path === "/api/join" || path === "/api/me" || path.startsWith("/auth/") || path.startsWith("/api/app/")) platformDevOrigin(c.env);
+  if (path === "/api/app/token" || path === "/api/app/signout") {
+    if (m !== "POST") return methodNotAllowed("POST");
+    return (await rateLimited(req, c, "auth")) ?? (path === "/api/app/token" ? appToken(req, c) : appSignOut(req, c));
+  }
   if (path === "/api/join") {
     if (m !== "POST") return methodNotAllowed("POST");
     return (await rateLimited(req, c, "join")) ?? signedInJoin(req, c);
@@ -199,8 +216,10 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     return fail(500, "misconfigured");
   }
   const res = await routeOrFail(req, { env, deps, key });
-  // Nothing under /auth/ is cached or passes a referrer on (the callback URL carries the code).
-  if (new URL(req.url).pathname.startsWith("/auth/")) for (const [k, v] of Object.entries(AUTH_HEADERS)) res.headers.set(k, v);
+  // Nothing under /auth/ or the app sign-in routes is cached or passes a referrer on (the callback
+  // URL carries Manage's code, /app/signed-in the app code, /api/app/token answers a session).
+  const p = new URL(req.url).pathname;
+  if (p.startsWith("/auth/") || p.startsWith("/api/app/") || p.startsWith("/app/")) for (const [k, v] of Object.entries(AUTH_HEADERS)) res.headers.set(k, v);
   return res;
 }
 

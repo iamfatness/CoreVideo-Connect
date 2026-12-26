@@ -10,6 +10,12 @@
 // the platform JWKS (none: 503 platform_unavailable, the session path's one 503 code) and must name the session's person. A
 // member who may join but whose show is not open by owner ruling 1 (src/web/me.ts joinable) gets 409
 // not_open, before any placement is asked. Then personJoin, unchanged.
+//
+// App session path (phase 2 plan Task 5): `Authorization: ConnectApp <id>` is the native app's
+// session (`kind = 'app'` rows only, never the cookie), checked exactly as the session path but
+// without the Origin check: a header is not a browser-ambient credential, so it cannot be forged
+// cross-site. No live app session: 401 signed_out (no cookie set). Any other scheme stays on the
+// bearer path (401 unless a valid platform token).
 
 import { findJoinTarget, type MyShowRow } from "./db";
 import { bearer, fail, HttpError, isObjectWith, json, readJson } from "./http";
@@ -21,7 +27,7 @@ import { iceServers, type IceServer } from "./turn";
 import type { Ctx } from "./index";
 import { hasConnect, joinable, PlatformKeysError, sessionTokensInfo, signedOut, verifiedClaims } from "./web/me";
 import { platformIssuer } from "./web/platform";
-import { loadWebSession } from "./web/session";
+import { authHeader, loadAppSession, loadWebSession, type WebSession } from "./web/session";
 
 /** Name used when a stored member name normalizes to nothing (never from admin writes). */
 const FALLBACK_NAME = "Member";
@@ -54,7 +60,9 @@ export function placementResponse(p: Placement, token?: string, ice?: IceServer[
 }
 
 export async function signedInJoin(req: Request, c: Ctx): Promise<Response> {
-  if (req.headers.get("authorization") === null) return sessionJoin(req, c);
+  const auth = authHeader(req);
+  if (auth.kind === "none") return sessionJoin(req, c, "web");
+  if (auth.kind === "app") return sessionJoin(req, c, "app");
   const token = bearer(req);
   if (token === null) return fail(401, "unauthorized");
   let jwks;
@@ -109,13 +117,18 @@ export async function personJoin(c: Ctx, claims: AccessClaims, show: string): Pr
   return placementResponse(placement, joinToken, await iceServers(c.env, placement.node, t.member, now));
 }
 
-/** POST /api/join with the Connect web session (no Authorization header). */
-async function sessionJoin(req: Request, c: Ctx): Promise<Response> {
+/**
+ * POST /api/join with a Connect session: the web session cookie (no Authorization header; Origin must
+ * be PUBLIC_ORIGIN) or the app session (`Authorization: ConnectApp`; no Origin check, no cookie).
+ */
+async function sessionJoin(req: Request, c: Ctx, kind: "web" | "app"): Promise<Response> {
   const db = c.env.DB;
   const now = c.deps.now();
-  const s = await loadWebSession(req, db, now);
-  if (!s) return signedOut();
-  if (!c.env.PUBLIC_ORIGIN || req.headers.get("origin") !== c.env.PUBLIC_ORIGIN) return fail(403, "forbidden");
+  const viaCookie = kind === "web";
+  const signedOut_ = () => signedOut(viaCookie);
+  const s: WebSession | null = viaCookie ? await loadWebSession(req, db, now) : await loadAppSession(req, db, now);
+  if (!s) return signedOut_();
+  if (viaCookie && (!c.env.PUBLIC_ORIGIN || req.headers.get("origin") !== c.env.PUBLIC_ORIGIN)) return fail(403, "forbidden");
   const body = await readJson(req, 1024);
   if (!isObjectWith(body, ["show"]) || typeof body.show !== "string" || !SHOW_ID.test(body.show)) throw new HttpError(400, "body");
   const show = body.show;
@@ -130,13 +143,13 @@ async function sessionJoin(req: Request, c: Ctx): Promise<Response> {
   if (!row) return fail(403, "forbidden");
 
   let got = await sessionTokensInfo(c, s, "cached-ok");
-  if (got === "signed_out") return signedOut();
+  if (got === "signed_out") return signedOut_();
   if (got === "unavailable") return fail(503, "platform_unavailable");
   let tok = got.tokens.find((t) => t.org_id === row.org);
   if (!tok && !got.refreshed) {
     // Added to this org after sign-in (Review Focus 4): ask Manage once.
     got = await sessionTokensInfo(c, s, "refresh");
-    if (got === "signed_out") return signedOut();
+    if (got === "signed_out") return signedOut_();
     if (got === "unavailable") return fail(503, "platform_unavailable");
     tok = got.tokens.find((t) => t.org_id === row.org);
   }

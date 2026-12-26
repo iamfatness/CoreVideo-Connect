@@ -69,6 +69,11 @@ and CoreVideoPro `docs/superpowers/specs/2026-12-24-platform-sso-connect-addendu
   `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` or `ci.yml`; otherwise it is skipped (a skipped
   required job passes). Everything else on macOS (the Rust matrix leg, audio e2e, simulator unit and UI
   tests, Swift FFI e2e) stays advisory. ubuntu, windows, worker and web keep gating.
+- **iPad (owner 2026-12-26): one app, two layouts.** The iPhone app is universal
+  (`TARGETED_DEVICE_FAMILY = 1,2`, one bundle `io.corevideo.connect`) with a dedicated iPad layout in
+  landscape and portrait beside the iPhone layout; same core, panel model, sign-in and audio engine,
+  only the views differ (`horizontalSizeClass == .regular` picks the iPad layout). Approved mockup:
+  https://claude.ai/artifact/M3KfWcKX3aXcpMyH6X564d (spec 8).
 - Phase 3 (Mac app) is a separate plan. `connect-core`, the XCFramework and `ConnectKit` carry a
   `macos-arm64` slice so it reuses them; no Mac UI here.
 - Real-time rules (merged PR #30, server PR #19): no timed socket reads on any platform (one blocking
@@ -168,7 +173,7 @@ tests/fixtures/panel-parity.json        event scripts + expected outbound/tx/sta
 tests/latency-budget.toml               + core_path_p95_ms
 web/src/state/parity.test.ts            writes/checks the parity fixture
 services/connect/
-  migrations/0008_app_sessions.sql      web_logins.app, web_sessions.kind, app_codes
+  migrations/0009_app_sessions.sql      web_logins.app, web_sessions.kind, app_codes (0008 went to Task 3b)
   src/web/{app,aasa}.ts, test/{appAuth,aasa}.test.ts
 apple/
   scripts/build-core.sh                 cargo builds -> build/ConnectCoreFFI.xcframework + generated Swift
@@ -266,7 +271,7 @@ pub enum CloseReason { WsClosed, MediaLost }
 |---|---|---|
 | `GET /auth/signin?app=1&app_challenge=C&app_state=S[&provider=]` | C, S: exactly 43 chars `[A-Za-z0-9_-]` | as today (302 to Manage), login row carries `{C,S}`; without `app` = the web flow, byte for byte |
 | `GET /auth/callback` (app login) | unchanged checks | 303 `/app/signed-in?code=<256-bit>&state=S`; failure 303 `/app/signed-in?error=failed&state=S`; never loads, ends or revokes a web session; sets no session cookie |
-| `POST /api/app/token` | `{code, verifier}` | 200 `{session, person:{id,name}, expires_at}`; 400 `invalid_grant` |
+| `POST /api/app/token` | `{code, verifier}`; verifier = 43 base64url chars (32 random bytes), code the 43-char app code | 200 `{session, person:{id,name}, expires_at}`; 400 `invalid_grant` |
 | `GET /api/me`, `POST /api/join {show}` | `Authorization: ConnectApp <session>` | as the session path, no Origin check, `kind='app'` rows only, `last_seen_at` touched as for web |
 | `POST /api/app/signout` | `Authorization: ConnectApp <session>` | 204 always; grant revoked best effort |
 | `GET /app/signed-in` | — | 200 minimal static page (title "Connect", no script, never echoes the query) |
@@ -418,7 +423,7 @@ it needs an AMI roll and the owner's yes.**
 ### Task 5: Worker app sign-in and Apple app site association
 
 **Files:**
-- Create: `services/connect/migrations/0008_app_sessions.sql`, `services/connect/src/web/{app.ts,aasa.ts}`, `services/connect/test/{appAuth.test.ts,aasa.test.ts}`
+- Create: `services/connect/migrations/0009_app_sessions.sql` (0008 is Task 3b's `node_turns_443`), `services/connect/src/web/{app.ts,aasa.ts}`, `services/connect/test/{appAuth.test.ts,aasa.test.ts}`
 - Modify: `services/connect/src/web/{auth.ts,session.ts,me.ts}`, `src/join.ts`, `src/index.ts`, `wrangler.jsonc` (`APPLE_APP_ID: "42394L3353.io.corevideo.connect"`; vitest sets it empty for the 404 case; `run_worker_first` + `"/app/*"`), `worker-configuration.d.ts`, `CLAUDE.md`
 
 **Interfaces:**
@@ -491,6 +496,16 @@ it needs an AMI roll and the owner's yes.**
 
 ### Task 8: iPhone panel mockup (owner gate)
 
+> **Gate satisfied (owner 2026-12-26).** The owner approved all seven native screens on
+> https://claude.ai/artifact/M3KfWcKX3aXcpMyH6X564d. iPhone: **Panel on air**; **Your shows**;
+> **Sign in** (Google, Microsoft, Guest link + JOIN); **Incoming call** (sheet with DECLINE / ANSWER);
+> **Mic killed** ("MIC OFF · <who>" bar; keys released; any key reopens). iPad (owner ruling: one
+> app, a dedicated iPad layout): **landscape** (channel tile grid + sidebar with IFB, crew calls,
+> REPLY, ALL-TALK) and **portrait** (two-column tiles, IFB + CALL strip, REPLY / ALL-TALK). No screen
+> remains unmocked. What is left of this task is recording the approval and the artifact link in
+> `docs/design/iphone-panel.md` (with the comms-domain check and the VoiceOver plan of Step 3 for
+> both layouts), done in Task 9's PR; the PNG set below is no longer a gate.
+
 **Files:**
 - Create: `docs/design/iphone-panel.md`, `docs/design/mockups/iphone-panel.html`, `docs/design/mockups/iphone-*.png` (idle, talking, call, keys row + IFB, tally program, killed, reconnecting, media blocked, Your shows, sign-in; dark and light; 390×844 and 375×667)
 
@@ -499,14 +514,20 @@ it needs an AMI roll and the owner's yes.**
 - [ ] **Step 3:** Comms-domain check (one-handed with a headset on; latched vs momentary without colour; tally never colour-only) and a VoiceOver plan per control (label, value, traits, a latch action for momentary keys).
 - [ ] **Step 4:** Commit `docs(design): iPhone panel mockup`, ask the owner to review the PNGs. **No SwiftUI panel work starts before the owner approves**; record the approval in `iphone-panel.md`.
 
-### Task 9: iPhone app: shell, audio engine, background, guest join, channel panel, owner install guide
+### Task 9: iPhone and iPad app: shell, audio engine, background, guest join, channel panel, owner install guide
 
 **Files:**
 - Create: `apple/ConnectiPhone/{project.yml,ConnectiPhone.xcodeproj,Config/Base.xcconfig,Config/Local.xcconfig.example,Info.plist,ConnectiPhone.entitlements,PrivacyInfo.xcprivacy}`, `Sources/App/{ConnectApp,AppModel}.swift`, `Sources/Audio/{AudioEngine,AudioSessionController}.swift`, `Sources/Views/{JoinView,PanelView,StripRow,StatusBars}.swift`, `apple/ConnectKit/Sources/ConnectKit/AudioRoutePolicy.swift`, `apple/ConnectKit/Tests/ConnectKitTests/{RoutePolicyTests,InterruptionTests}.swift`, `apple/ConnectiPhone/Tests/AudioEngineSmokeTests.swift`, `apple/ConnectiPhone/UITests/PanelUITests.swift`, `docs/apple/iphone-build-sign-install.md`
 - Modify: `.github/workflows/ci.yml` (`iPhone app compiles` adds `xcodebuild build -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO`; `apple` adds the xcodegen diff check and simulator tests), `CLAUDE.md`, `README.md`
 
 **Interfaces:**
-- Consumes: Task 7 modules; Task 8 approved mockup.
+- Consumes: Task 7 modules; Task 8 approved mockup (iPhone and iPad screens, owner 2026-12-26).
+- **Both layouts (owner 2026-12-26):** universal app (`TARGETED_DEVICE_FAMILY = 1,2`), iPhone
+  portrait; iPad all four orientations. `PanelView` picks the iPhone layout (full-width strips) or the
+  iPad layout (landscape: channel tile grid + sidebar; portrait: two-column tiles + IFB/call strip) by
+  `horizontalSizeClass`; the same `PanelStore` drives both. `PanelUITests` and the accessibility audit
+  also run on an iPad simulator in landscape and portrait; the owner check includes an iPad if the
+  owner has one (best effort, not a gate).
 - Produces: `AudioRoutePolicy.decide(outputs: [AVAudioSession.Port], inputs: [AVAudioSession.Port]) -> RouteDecision { route: Route; voiceProcessing: Bool; mode: AVAudioSession.Mode }` (built-in receiver/speaker → `.speaker`, VPIO, `.voiceChat`; headphones/headsetMic/usbAudio/lineOut → `.headset`, no VPIO, `.default`; bluetoothHFP/LE → `.bluetooth`, no VPIO, `.default`); `AudioEngine.start(port: AudioPort) throws`, `.stop()`, `.rebuild(for: RouteDecision) throws` (tears down and recreates the unit, keeps the same `AudioPort`); `AudioSessionController` (activates the session, observes route change, interruption and media-services reset, calls `route_changed`/`audio_interrupted`/`set_mic`, exposes `resumeNeeded`, retries on `scenePhase == .active`); `AppModel` (one `ConnectClient`, the `GuestLink`, rejoin via `on_rejoin`, `NWPathMonitor` → `set_network` (`.wiredEthernet` → `Wired`, `.wifi` → `WiFi`, `.cellular` → `Cellular`)).
 - Bundle id `io.corevideo.connect`, `DEVELOPMENT_TEAM = 42394L3353` in `Base.xcconfig` (CI builds with `CODE_SIGNING_ALLOWED=NO`, so the team is never used there); deployment 17.4; `UIBackgroundModes = [audio]`; `NSMicrophoneUsageDescription` "Talk on your intercom channels."; `NSLocalNetworkUsageDescription` "Connect to an intercom on this network."; associated domains `applinks:connect.corevideo.io`, `webcredentials:connect.corevideo.io`; `PrivacyInfo.xcprivacy` UserDefaults reason `CA92.1`, no tracking, no collected data. Session `.playAndRecord`, options per decision 13, `setPreferredSampleRate(48_000)`, `setPreferredIOBufferDuration(0.005)`; actual values go to `cc_audio_set_latency` after each activation and route change.
 
@@ -523,7 +544,7 @@ it needs an AMI roll and the owner's yes.**
 - [ ] **Step 6: Owner checks on iPhone** (results recorded in the PR): join a cloud show by guest link with a wired headset, talk and hear a browser panel; lock 10 minutes and keep hearing; unplug the headset while latched (key releases, audio to the speaker); **phone call while locked, then hang up** (listening resumes, or "Resume" is shown on unlock — the known gap is then recorded in `iphone-panel.md` and `CLAUDE.md`); **reboot, unlock once, lock, toggle Wi-Fi off and on in Control Center while locked** (a guest rejoin reconnects with the Keychain rejoin), and after a reboot a guest link opens and joins on first unlock.
 - [ ] **Step 7: Commit** `feat(iphone): app shell, audio engine, background audio, guest join, channel panel`.
 
-### Task 10: iPhone pro panel: keys row, calls, feeds, tally, crew, comms ear
+### Task 10: iPhone and iPad pro panel: keys row, calls, feeds, tally, crew, comms ear
 
 **Files:**
 - Create: `apple/ConnectiPhone/Sources/Views/{KeysRow,CallBar,FeedsSection,TallyEdge,CrewRow,SettingsSheet}.swift`, `Sources/App/Torch.swift`, `UITests/ProPanelUITests.swift`
@@ -535,11 +556,14 @@ it needs an AMI roll and the owner's yes.**
 
 - [ ] **Step 1: Write the failing UI tests** (fixtures `panel-pro`, `panel-tally-program`, `panel-killed`, `panel-ringing`): `testReplyBindsAtPressAndReleasesSameKey`, `testAllTalkHoldOnlyAndLatchByLongPress`, `testIfbKeyNamedByTalent`, `testIncomingCallRingsAndAnswers`, `testCallSignalFlashThenHeldUntilTapped` (Reduce Motion → static highlight), `testFeedListenLevelAndNoSource`, `testTallyProgramEdgeAndChip` ("Program"; "No signal" dashed; never a colour on `NoSignal`), `testTorchOnlyWhenEnabled`, `testControllerMicKillFromCrewRow`, `testKilledBarClearsOnNextPress`, `testEarPersistsAndReachesCore` (Left survives relaunch, `set_ear(.left)` before join), `testAccessibilityAuditProPanel` (every fixture, dark and light, Dynamic Type XL).
 - [ ] **Step 2: Run** the simulator `xcodebuild test` — FAIL.
-- [ ] **Step 3: Implement** per the mockup; views send `PanelInput` only; ring and call-signal tones are the core's.
+- [ ] **Step 3: Implement** per the mockup, both layouts: on iPhone the keys row and calls dock at the foot; on iPad
+  landscape they live in the sidebar (IFB, crew calls, REPLY, ALL-TALK), on iPad portrait in the IFB + CALL strip
+  with REPLY / ALL-TALK; the incoming-call sheet and the mic-killed bar as approved. Views send `PanelInput` only; ring
+  and call-signal tones are the core's. Every UI test above also runs on the iPad simulator (landscape and portrait).
 - [ ] **Step 4: Run** — PASS. Owner check on iPhone: IFB from a browser producer with the feed ducked; tally program lights the edge; Left ear puts all Connect audio in the left earcup.
 - [ ] **Step 5: Commit** `feat(iphone): keys row, calls, feeds, tally, crew and comms ear`.
 
-### Task 11: iPhone sign-in and Your shows
+### Task 11: iPhone and iPad sign-in and Your shows
 
 **Files:**
 - Create: `apple/ConnectKit/Sources/ConnectKit/AppSignIn.swift`, `apple/ConnectKit/Tests/ConnectKitTests/AppSignInTests.swift`, `apple/ConnectiPhone/Sources/Views/{SignInView,ShowsView}.swift`, `UITests/ShowsUITests.swift`
@@ -551,7 +575,7 @@ it needs an AMI roll and the owner's yes.**
 
 - [ ] **Step 1: Write the failing tests.** `AppSignInTests`: `testChallengeIsS256OfVerifier`, `testStateMismatchNeverRedeems`, `testErrorCallbackFails`, `testSessionStoredInKeychainAfterRedeem`. `ShowsUITests` (`shows-mixed`): live first with the large Join, scheduled with time, org names only when multi-org, "No shows", refresh every 10 s while visible. `ExpiredSessionShowsSignIn`: `fetch_me` → `SignedOut` → Keychain item deleted, sign-in card; `Stopped{SignedOut}` mid-reconnect → "Signed out" bar with "Sign in". `testSignOutKeepsNothing`: `sign_out` called, Keychain session gone, guest rejoins kept.
 - [ ] **Step 2: Run** — FAIL.
-- [ ] **Step 3: Implement** Sign-in card ("Google" / "Microsoft"), Your shows (as web `Shows.tsx`), signed-in Join, the person's name in the top bar, Sign out in settings.
+- [ ] **Step 3: Implement** per the approved mockup, iPhone and iPad layouts: Sign-in card ("Google" / "Microsoft", Guest link + JOIN), Your shows (as web `Shows.tsx`), signed-in Join, the person's name in the top bar, Sign out in settings. `ShowsUITests` also run on the iPad simulator. Ignore any `/app/signed-in` URL that does not complete the app's own `ASWebAuthenticationSession` (state check); `/app/signed-in` is not an applink in the AASA (Task 5), so it reaches the app only through that session.
 - [ ] **Step 4: Run** — PASS. Owner check (after Task 5 is deployed): sign in with Google and with Microsoft; live show first; join in one tap; lock 10 minutes and keep hearing; sign out of Manage in Safari and stay connected; **after signing in on the iPhone, the Safari Connect panel on the same phone is still signed in**.
 - [ ] **Step 5: Commit** `feat(iphone): sign-in and Your shows`.
 
@@ -597,7 +621,7 @@ it needs an AMI roll and the owner's yes.**
 | 5 Worker app sign-in | `feat/worker-app-signin` | subagent | **adversarial security reviewer** | CI gating (worker); deploy on owner's yes |
 | 6 client facade | `feat/core-client` | subagent | code reviewer | CI gating |
 | 7 Apple packaging | `feat/apple-packaging` | subagent | code reviewer | **required** `iPhone app compiles`; advisory `apple`; `build-core.sh` on owner's Mac |
-| 8 iPhone mockup | `docs/iphone-mockup` | subagent (`impeccable`) | **owner approval** | owner |
+| 8 iPhone + iPad mockup | — | done (artifact M3KfWcKX3aXcpMyH6X564d) | **owner approved 2026-12-26** (all 7 screens) | owner |
 | 9 iPhone shell + audio | `feat/iphone-shell` | subagent | code reviewer + a11y audit | required compile job; advisory sim tests; **owner iPhone** |
 | 10 iPhone pro panel | `feat/iphone-pro-panel` | subagent | code reviewer + comms-domain check | required compile job; advisory sim tests; **owner iPhone** |
 | 11 iPhone sign-in | `feat/iphone-signin` | subagent | adversarial reviewer (sign-in) | required compile job; **owner iPhone** (needs Task 5 deployed) |
@@ -610,8 +634,15 @@ Order: 1 → 2 → 3 → 4 → 5 → 6 → 7, with Task 3b (TURN TLS on 443) any
 
 - App ID `io.corevideo.connect` under team 42394L3353 (Xcode creates it with automatic signing), App Store Connect record before TestFlight, export-compliance answer.
 - Yes to deploy Task 5 (universal links and sign-in on the device need its AASA).
+  After that deploy, Apple's AASA CDN (`app-site-association.cdn-apple.com`) can take hours to pick the file
+  up; until then universal links and the https sign-in callback do not reach a release build
+  (`/app/signed-in` answers a minimal page meanwhile, never 404). For a Debug build on the owner's
+  iPhone, `Local.xcconfig` sets `CONNECT_ASSOCIATED_DOMAIN_MODE = ?mode=developer` and Settings →
+  Developer → Associated Domains Development is on: the device then fetches the AASA straight from
+  `connect.corevideo.io`, bypassing the CDN. Signed-in app sessions end after 12 h unused or 7 days
+  (as web sessions), then sign in again.
 - Mark `iPhone app compiles` as a required check if the agent cannot.
-- Approve the Task 8 mockup.
+- ~~Approve the Task 8 mockup.~~ Done 2026-12-26 (all seven iPhone and iPad screens).
 - The Task 13 rig: a USB-C hub with Gigabit Ethernet (RTL8153 or AX88179), power pass-through and a USB-C data port; Apple's USB-C to 3.5 mm Headphone Jack Adapter; a wired TRRS headset (Lightning iPhone: Lightning to USB 3 Camera Adapter + USB Ethernet hub + USB headset). Install, and later remove, the lab's Caddy root on the iPhone.
 
 ## Self-review

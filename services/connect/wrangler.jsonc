@@ -12,11 +12,12 @@
 
   // The web client (web/, built with `npm run build -w web`). Paths that are not files get
   // index.html (the SPA routes itself, e.g. /j#<code>); the API, sign-in (/auth/*), node and key
-  // routes always run the Worker first, so a missing asset can never answer for them.
+  // routes always run the Worker first, so a missing asset can never answer for them (/app/* is the
+  // native app's sign-in landing page; /.well-known/* includes apple-app-site-association).
   "assets": {
     "directory": "../../web/dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/auth/*", "/internal/*", "/.well-known/*"]
+    "run_worker_first": ["/api/*", "/auth/*", "/app/*", "/internal/*", "/.well-known/*"]
   },
 
   // Shows, channels, members, assigns, guest links. The id is a placeholder until the owner creates
@@ -62,7 +63,11 @@
     // Local dev and Playwright only: the dev harness's fake Manage SSO (tests/dev-harness, a loopback
     // origin), used instead of the PLATFORM_SSO binding, Manage's authorize page and its JWKS.
     // Honoured only with ALLOW_TEST_KEY = "1"; always empty here (test/harness.test.ts).
-    "PLATFORM_DEV_URL": ""
+    "PLATFORM_DEV_URL": "",
+    // The iPhone app's App ID (<Team ID>.<bundle id>; the owner's team 42394L3353, public: Apple serves
+    // it in the AASA file). /.well-known/apple-app-site-association lists it for universal links
+    // (/j#code) and webcredentials (the sign-in callback); empty answers 404 there.
+    "APPLE_APP_ID": "42394L3353.io.corevideo.connect"
   },
 
   // The CVP tally service's internal, binding-only stream of a show's program/preview PINs

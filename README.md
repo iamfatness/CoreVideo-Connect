@@ -7,7 +7,7 @@ Zoom meeting, see [ZComms](https://github.com/iamfatness/ZComms).
 
 - [Approved design](docs/superpowers/specs/2026-12-19-corevideo-connect-design.md)
 - [Server and web implementation plan](docs/superpowers/plans/2026-12-19-connect-phase0-server-web.md)
-- [Phase 2 plan: connect-core and iPhone](docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md)
+- [Phase 2 plan: connect-core and iPhone (one app with iPhone and iPad layouts)](docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md)
 
 ## Build
 

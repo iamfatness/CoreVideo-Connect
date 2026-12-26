@@ -13,7 +13,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - Phase 0 plan (server + web): `docs/superpowers/plans/2026-12-19-connect-phase0-server-web.md`
 - Phase 1 plan (feeds, IFB, tally, pro keys, management in Manage): `docs/superpowers/plans/2026-12-24-connect-phase1-manage-features.md`
 - Signed-in joins plan (Manage SSO, Your shows): `docs/superpowers/plans/2026-12-24-connect-signed-in-joins.md`
-- Phase 2 plan (connect-core + iPhone): `docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md`
+- Phase 2 plan (connect-core + iPhone, with a dedicated iPad layout in the same app per owner 2026-12-26): `docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md`
 
 ## Layout
 
@@ -543,7 +543,35 @@ and its member is still that guest_link member; anything else is 404 like a bad 
   on the stored set (re-checked, at most 7 days old, its age logged). A grant revoked at Manage (or a
   suspended person) can still join on a cached token for up to its hour (plan decision 6): only the
   next refresh learns of it. Session end (sign-out, `invalid_grant`) never touches a
-  show, member or placement Config writes validate the whole new `ShowConfig`
+  show, member or placement. Native app sign-in (phase 2 plan Task 5, `src/web/app.ts`, `src/web/aasa.ts`,
+  `migrations/0009_app_sessions.sql`): `GET /auth/signin?app=1&app_challenge=C&app_state=S` (C = the app's
+  S256 challenge, S its state, each exactly 43 base64url chars; half an app sign-in or a malformed value
+  is 400) is the same Manage round trip with `{C,S}` in `web_logins.app`; without `app_challenge` and
+  `app_state` it is the web flow byte for byte. The callback picks the app branch from the login row,
+  never the query, and returns before the web-session block: it never loads, ends or revokes a web
+  session on the browser and sets no session cookie; it 303s `/app/signed-in?code=<256-bit>&state=S`
+  (failures after the login row is read, and a code-less return on the browser's own state, which
+  spends only an app row in one `DELETE ... AND app IS NOT NULL RETURNING`, 303
+  `/app/signed-in?error=failed&state=S`; a non-NULL `app` that will not parse fails closed to
+  `/signin/failed`, never completing as a web sign-in) after storing `app_codes` (SHA-256 of the code, C, the redeemed
+  grant sealed under HKDF(code) with AAD hash|C|expiry, 60 s; a store failure revokes the grant).
+  `POST /api/app/token {code, verifier}` (verifier = 43 base64url chars, 32 random bytes; code likewise 43) spends the code first (DELETE ... RETURNING), then needs
+  S256(verifier) = C (constant time) and an unexpired code, else 400 `invalid_grant` and the grant is
+  revoked; success stores a fresh app session (`web_sessions.kind = 'app'`, same 12 h idle / 7 day
+  life) and answers `{session, person:{id,name}, expires_at}`. `Authorization: ConnectApp <id>` is the
+  app session on `/api/me` and `/api/join` (no Origin check: a header is not browser-ambient; 401
+  `signed_out` without a cookie when not live); the cookie path loads only `kind='web'` rows and the
+  header only `kind='app'`, so a credential never crosses; on `/api/me` any other Authorization header
+  is 401 `unauthorized`; `/api/join` keeps every non-ConnectApp header on the bearer path.
+  `POST /api/app/signout` (ConnectApp) ends the row and revokes the grant, 204 always. `/api/app/*` is
+  on `AUTH_LIMIT` (`auth:<ip>`); `/api/app/*` and `/app/*` answers are `no-store`, `no-referrer`.
+  `GET /app/signed-in` is a static page (title "Connect", no script, CSP `default-src 'none'`, never
+  echoes the query): never 404, because Apple's AASA CDN can lag a deploy by hours. `GET
+  /.well-known/apple-app-site-association` serves `applinks` (`/j` with a fragment) and `webcredentials`
+  for `APPLE_APP_ID` (`42394L3353.io.corevideo.connect` in `wrangler.jsonc`; empty or malformed: 404);
+  `/app/signed-in` is deliberately not an applink. `run_worker_first` includes `/app/*`. Expired app
+  codes are swept by the minute cron (their grants are not revoked: the code that unseals them is
+  gone; Manage expires them). Config writes validate the whole new `ShowConfig`
   (connect-proto `validate` rules plus Worker-only rules in `src/validate.ts`) and land as one
   version-guarded D1 batch that bumps `shows.version`. Capacity manager (`src/alloc/`, spec 5): one
   `Allocator` Durable Object per region (`alloc:<region>`) serializes every placement and node change; state
