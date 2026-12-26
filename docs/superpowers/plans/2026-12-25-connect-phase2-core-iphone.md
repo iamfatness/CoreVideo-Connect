@@ -358,6 +358,29 @@ pub enum CloseReason { WsClosed, MediaLost }
 - [ ] **Step 4: CI.** New gating job `core turn` (ubuntu-latest): toolchain, `docker pull` the pinned coturn image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features test-roots --test turn_e2e -- --show-output`. Run — PASS.
 - [ ] **Step 5: Commit** `feat(core): TURN relay over UDP, TCP and TLS; MediaBlocked after one connect window`; `CLAUDE.md` gets the TURN layout and the new job.
 
+### Task 3b: TURN over TLS on port 443 (follow-up, owner ruling 2026-12-25)
+
+Owner 2026-12-25: venue and corporate networks that allow only 443 must still relay, so nodes also
+serve TURN over TLS on 443. Its own small PR after Task 3, before Task 13's acceptance. **Deploying
+it needs an AMI roll and the owner's yes.**
+
+**Files:**
+- Modify: `infra/node/Caddyfile` (or the node's 443 front: route by SNI/ALPN so WSS and the ACME
+  TLS-ALPN-01 challenge stay with Caddy and TURN-over-TLS reaches coturn; or coturn on a second
+  public address; the PR picks one and says why), `infra/node/turnserver.conf`,
+  `infra/node/test/boot-test.sh`, `services/connect/src/turn.ts` (+ `turns:host:443?transport=tcp`)
+  and its tests, `crates/connect-core/tests/turn_e2e.rs`, `infra/node/README.md`, `CLAUDE.md`
+
+- [ ] **Step 1: Failing tests.** Worker: `ice` lists four URLs, the 443 one last. Node image
+  (`boot-test.sh`): a TLS client with SNI `n-<id>.<domain>` on 443 completes a TURN Allocate,
+  while a WSS upgrade and an HTTPS request on 443 still reach Caddy. Core e2e:
+  `tls_443_only_when_everything_else_blocked` (only the 443 URL reachable) -> `RelayTls`, >= 90%
+  detection both ways.
+- [ ] **Step 2: Implement** the 443 split on the node and the fourth URL; the core needs no change
+  (`turns:` URLs with any port).
+- [ ] **Step 3: Run** the `node image` and `core turn` jobs — PASS. Commit
+  `feat(node): TURN over TLS on 443`. **Owner yes and an AMI roll before any deploy.**
+
 ### Task 4: connect-core panel model (port of the web reducer)
 
 **Files:**
@@ -429,6 +452,7 @@ pub enum CloseReason { WsClosed, MediaLost }
 - [ ] **Step 2: Run** `cargo test -p connect-core --test api --test client_e2e` — FAIL.
 - [ ] **Step 3: Implement.** `client.rs` owns one tokio runtime (2 workers), the `AudioPipe` (decision 16) and one client task that holds `PanelState`, applies `PanelInput` and `SessionEvent`s through `reduce`, sends `outbound`, calls `set_tx(tx_enabled)`, and snapshots to the listener at most every 33 ms (listener calls only from this task). Reconnect: on `Closed(WsClosed|MediaLost)` or a debounced network change (1 s window, ignored while `Reconnecting`), re-place through the same path, backoff 0.5, 1, 2, 4, 5 s, give up after 180 s → `GaveUp`; `MediaTimeout` → `MediaBlocked`, never retried; after `Welcome` re-send the listen on/level and feed listens the panel held, never keys. Plain `http`/`ws` only for loopback origins and nodes. `bin/uniffi-bindgen.rs` = `uniffi::uniffi_bindgen_main()`.
 - [ ] **Step 4: Run** `cargo test -p connect-core && cargo clippy --workspace --all-targets -- -D warnings` — PASS.
+- [ ] **Step 4b (Task 3 review):** the CI step `core build has no test-roots feature` also checks every crate this task adds that depends on connect-core.
 - [ ] **Step 5: Commit** `feat(core): ConnectClient facade, Worker client, reconnect`.
 
 ### Task 7: Apple packaging, ConnectKit, the required `iPhone app compiles` job
@@ -448,6 +472,7 @@ pub enum CloseReason { WsClosed, MediaLost }
 - [ ] **Step 2: Run** `apple/scripts/build-core.sh && swift test --package-path apple/ConnectKit` on a Mac — FAIL.
 - [ ] **Step 3: Implement.** `build-core.sh` (`set -euo pipefail`; sources `~/.cargo/env` so Xcode build phases find cargo): adds the three targets if missing; `cargo build -p connect-core --release --target <each>` with `IPHONEOS_DEPLOYMENT_TARGET=17.4`, `MACOSX_DEPLOYMENT_TARGET=14.0`; aws-lc-sys ships no pregenerated bindings for `aarch64-apple-ios-sim`, so for that target the script sets `AWS_LC_SYS_EXTERNAL_BINDGEN=1` with `LIBCLANG_PATH` from `xcrun --find clang`'s toolchain (or enables aws-lc-sys `bindgen`, whichever the pinned aws-lc-sys documents; the PR records which); generates Swift with the pinned `uniffi-bindgen`; `xcodebuild -create-xcframework`. `io_callbacks.c` calls `AudioUnitRender` into the scratch then `cc_audio_capture`, and `cc_audio_render` straight into `ioData`.
 - [ ] **Step 4: CI.** `changes` (ubuntu): `git diff --name-only origin/main...HEAD` (push: `${{ github.event.before }}..HEAD` when not a new branch) → output `apple=true` when a path matches the Global Constraints list. `iPhone app compiles` (macos-latest, `needs: changes`, `if: needs.changes.outputs.apple == 'true'`, **not** `continue-on-error`): toolchain, `cargo build -p connect-core --target aarch64-apple-ios` and `--target aarch64-apple-ios-sim`, `apple/scripts/build-core.sh`, `swift build --package-path apple/ConnectKit`. `apple` (advisory): `cargo build -p connect-core --example core-testnode`, `swift test --package-path apple/ConnectKit`, upload the XCFramework artifact. Mark `iPhone app compiles` required in branch protection (owner step if the agent lacks admin). Run — PASS.
+- [ ] **Step 4b (Task 3 review):** `build-core.sh` and the `iPhone app compiles` job fail if `cargo tree -p connect-core -e normal,build` for the Apple targets shows `test-roots`.
 - [ ] **Step 5: Commit** `feat(apple): XCFramework build, ConnectKit, required iPhone compile job`.
 
 ### Task 8: iPhone panel mockup (owner gate)
@@ -553,6 +578,7 @@ pub enum CloseReason { WsClosed, MediaLost }
 | 1 connect-rt + core audio | `feat/core-audio` | subagent | spec + code reviewer | CI gating (ubuntu, windows); macOS advisory |
 | 2 core session | `feat/core-session` | subagent | code reviewer + real-time check | CI gating; macOS advisory |
 | 3 TURN in core | `feat/core-turn` | subagent | code reviewer + security reviewer (TLS, credentials) | CI gating (`core turn`, ubuntu + coturn) |
+| 3b TURN TLS on 443 | `feat/node-turn-443` | subagent | code reviewer + security reviewer | CI gating (`node image`, `core turn`); **AMI roll + owner yes to deploy** |
 | 4 panel port | `feat/core-panel` | subagent | code reviewer (parity) | CI gating (rust + web) |
 | 5 Worker app sign-in | `feat/worker-app-signin` | subagent | **adversarial security reviewer** | CI gating (worker); deploy on owner's yes |
 | 6 client facade | `feat/core-client` | subagent | code reviewer | CI gating |
@@ -564,7 +590,7 @@ pub enum CloseReason { WsClosed, MediaLost }
 | 12 probe + lab | `feat/core-probe` | subagent | code reviewer | CI gating (probe e2e); **owner Mac** (lab) |
 | 13 acceptance | `docs/iphone-proof` | owner runs, agent writes up | owner | **owner Mac + iPhone** |
 
-Order: 1 → 2 → 3 → 4 → 5 → 6 → 7, with Task 8 drawn in parallel (doc-only) and approved before 9; then 9 → 10 → 11 → 12 → 13. Each PR merges before the next branches.
+Order: 1 → 2 → 3 → 4 → 5 → 6 → 7, with Task 3b (TURN TLS on 443) any time after 3 and merged and deployed before 13, with Task 8 drawn in parallel (doc-only) and approved before 9; then 9 → 10 → 11 → 12 → 13. Each PR merges before the next branches.
 
 ## Owner steps
 

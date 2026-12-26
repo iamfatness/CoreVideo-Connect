@@ -19,7 +19,9 @@
 //! [`TurnAlloc::poll_timeout`] / [`TurnAlloc::handle_timeout`].
 //!
 //! Credentials never leave this module in any printable form: no `Debug` here shows them, and
-//! nothing logs.
+//! nothing logs. The crate's own `tracing` events are silent unless the app installs a
+//! subscriber; an app that does must filter `turn_client_proto=warn` and `stun_proto=warn` (their
+//! TRACE level prints STUN messages, the USERNAME attribute included).
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};

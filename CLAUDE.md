@@ -246,14 +246,20 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `cc-net` owns every allocation: TURN over UDP shares the media socket and `cc-sock-rx` (datagrams
   from a TURN server's address are unwrapped), TCP and TLS servers get a detached `cc-turn-tcp` /
   `cc-turn-tls` thread each that connects (5 s) and reads the stream blocking, no timeout, handing
-  raw bytes to `cc-net`, which owns TLS, framing and every write. A relayed address becomes a str0m
+  raw bytes to `cc-net`, which owns TLS and framing; each stream's writes go through a `cc-turn-tx`
+  thread (`StreamWriter`: `cc-net` only queues, never blocks; over 16 KiB unwritten the stream is
+  congested and `cc-net` drops what it would relay on it, before TLS, until it drains). The channel
+  into `cc-net` is bounded (1024: a reader that outruns it waits). A relayed address becomes a str0m
   relayed candidate as the allocation comes up; a transmit from it is wrapped (first send to a peer
   asks for its permission and channel), and the relay's peer data is fed to str0m as received on the
   relayed address. `Session::media_path()` (`MediaPath { Direct, RelayUdp, RelayTcp, RelayTls }`,
   from the source of the media actually sent) feeds `ClientState::Live { path }` (Task 6). An
   IPv6-only network (cellular NAT64) has no IPv4 host candidate and works through TURN alone.
   Credentials never print: `IceServer` and `TurnAlloc` have redacted `Debug`, nothing logs (the
-  crate's `tracing` events stay silent unless an app installs a subscriber). `TestNet`
+  crate's `tracing` events stay silent unless an app installs a subscriber; an app that does must
+  filter `turn_client_proto=warn`, `stun_proto=warn`: their TRACE events print the TURN username).
+  CI step `core build has no test-roots feature` (`cargo tree -p connect-core -e normal,build`)
+  keeps the test roots out of product builds; Tasks 6/7 extend it to the client and FFI builds. `TestNet`
   (`#[doc(hidden)]`): `RelayOnly` (no host candidate), `BlockUdp` (every UDP send dropped),
   `BlockAll` (nothing sent, no stream opened). Feature `test-roots` (`net::add_test_root`) trusts
   extra roots for TLS; only `tests/turn_e2e.rs` enables it, never `build-core.sh` or a product build.
@@ -650,7 +656,7 @@ pushed, and runs `infra/node/test/boot-test.sh`), and the `node capacity smoke` 
 `load-node` pinned to 2 CPUs, `connect-load --step 100 --max 100 --limit-pct 1 --require 100`; the code
 before shared encoders failed it; then 60 clients with `--distinct-mixes --require 60`), and the `core turn` job
 (ubuntu, gating: pulls the pinned coturn image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features
-test-roots --test turn_e2e -- --show-output`). ubuntu, windows, worker, web and core turn gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker and web
+test-roots --test turn_e2e -- --show-output`). ubuntu, windows, worker, web and core turn gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker, web and core turn
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.
 

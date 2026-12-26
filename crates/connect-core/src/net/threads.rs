@@ -10,7 +10,12 @@
 //!   a loopback waker socket (never a socket timeout).
 //! - `cc-turn-tcp` / `cc-turn-tls`: one per TURN server reached over a stream; connects, then
 //!   reads the stream with a blocking read (no timeout) and hands the raw bytes to `cc-net`, which
-//!   owns the TLS connection, the TURN framing and every write.
+//!   owns the TLS connection and the TURN framing.
+//! - `cc-turn-tx`: one per TURN stream; does the stream's blocking writes, so `cc-net` never
+//!   blocks on a congested or stalled TURN server ([`StreamWriter`]).
+//!
+//! The channels into `cc-net` are bounded ([`NET_IN_BOUND`]): a reader that outruns it waits (the
+//! socket's own buffer then drops), memory never grows.
 //! - `cc-uplink`: unparked by the capture end per 10 ms frame; encodes it while tx is on.
 //! - `cc-playout`: unparked by the render end after every callback and by `cc-net` per packet;
 //!   feeds the jitter buffer and keeps the render ring filled.
@@ -18,8 +23,8 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
@@ -41,6 +46,72 @@ const NET_TICK: Duration = Duration::from_millis(50);
 const IDLE_PARK: Duration = Duration::from_millis(20);
 /// A TURN server over TCP or TLS must accept the connection within this long.
 const TURN_CONNECT: Duration = Duration::from_secs(5);
+/// Capacity of the channel into `cc-net` (datagrams and TURN stream events): about 3 s of a
+/// session's traffic.
+pub(crate) const NET_IN_BOUND: usize = 1024;
+/// A TURN stream with more than this many bytes not yet written is congested: `cc-net` drops what
+/// it would relay over it (before TLS, so the stream stays valid) until it drains. About 1 s of
+/// relayed audio.
+const MAX_INFLIGHT: usize = 16 * 1024;
+
+/// The write side of a TURN stream, on its own thread (`cc-turn-tx`). [`StreamWriter::send`] never
+/// blocks: bytes queue for the thread, which does the blocking writes in order.
+pub(crate) struct StreamWriter {
+    tx: Sender<Vec<u8>>,
+    inflight: Arc<AtomicUsize>,
+    dead: Arc<AtomicBool>,
+    stream: TcpStream,
+}
+
+impl StreamWriter {
+    pub fn start(stream: TcpStream) -> std::io::Result<StreamWriter> {
+        let mut out = stream.try_clone()?;
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let dead = Arc::new(AtomicBool::new(false));
+        let (fl, dd) = (inflight.clone(), dead.clone());
+        std::thread::Builder::new()
+            .name("cc-turn-tx".into())
+            .spawn(move || {
+                let _ = connect_rt::realtime_thread();
+                while let Ok(bytes) = rx.recv() {
+                    let n = bytes.len();
+                    let ok = out.write_all(&bytes).is_ok();
+                    fl.fetch_sub(n, Ordering::AcqRel);
+                    if !ok {
+                        dd.store(true, Ordering::Release);
+                        return;
+                    }
+                }
+            })?;
+        Ok(StreamWriter {
+            tx,
+            inflight,
+            dead,
+            stream,
+        })
+    }
+
+    /// Queues `bytes` for the stream; false once the stream has failed.
+    pub fn send(&self, bytes: Vec<u8>) -> bool {
+        if self.dead.load(Ordering::Acquire) {
+            return false;
+        }
+        self.inflight.fetch_add(bytes.len(), Ordering::AcqRel);
+        self.tx.send(bytes).is_ok()
+    }
+
+    /// More than [`MAX_INFLIGHT`] bytes wait to be written.
+    pub fn congested(&self) -> bool {
+        self.inflight.load(Ordering::Acquire) > MAX_INFLIGHT
+    }
+
+    /// Closes the stream both ways: the reader and the writer threads end.
+    pub fn shutdown(&self) {
+        self.dead.store(true, Ordering::Release);
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
 /// After a receive error that is not a Windows ICMP reset, `cc-sock-rx` waits this long before
 /// the next try: a defunct socket (iOS after a suspension, a dead interface) fails at once
 /// forever, and a real-time thread must not spin on it. No media then arrives, and the 3 s
@@ -118,6 +189,8 @@ pub(crate) struct NetShared {
     pub block_all: AtomicBool,
     /// Test only: drop every UDP send (direct and TURN over UDP).
     pub block_udp: AtomicBool,
+    /// Datagrams not relayed because their TURN stream was congested.
+    pub turn_dropped: AtomicU64,
     /// The media path in use ([`PATH_NONE`] until media flows): see `Session::media_path`.
     pub path: AtomicU8,
 }
@@ -141,6 +214,7 @@ impl NetShared {
             drop_downlink: AtomicBool::new(false),
             block_all: AtomicBool::new(false),
             block_udp: AtomicBool::new(false),
+            turn_dropped: AtomicU64::new(0),
             path: AtomicU8::new(PATH_NONE),
         }
     }
@@ -240,7 +314,7 @@ fn harmless(e: &std::io::Error) -> bool {
 }
 
 /// The socket must be blocking with no read timeout (the session sets that up).
-pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Sender<NetIn>) {
+pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: SyncSender<NetIn>) {
     let _ = connect_rt::realtime_thread();
     let mut buf = vec![0u8; 2048];
     while !shared.stop.load(Ordering::Acquire) {
@@ -263,7 +337,7 @@ pub(crate) fn sock_rx(socket: impl RecvSocket, shared: Arc<NetShared>, out: Send
 
 /// `cc-turn-tcp` / `cc-turn-tls`: connects to TURN server `id` and reads its stream until it
 /// closes (or `cc-net` shuts it down on exit). Never holds the credential.
-pub(crate) fn turn_stream(id: usize, server: SocketAddr, out: Sender<NetIn>) {
+pub(crate) fn turn_stream(id: usize, server: SocketAddr, out: SyncSender<NetIn>) {
     let _ = connect_rt::realtime_thread();
     let stream = match TcpStream::connect_timeout(&server, TURN_CONNECT) {
         Ok(s) => s,
@@ -286,6 +360,8 @@ pub(crate) fn turn_stream(id: usize, server: SocketAddr, out: Sender<NetIn>) {
         })
         .is_err()
     {
+        // `cc-net` is gone: close the stream rather than leave it open.
+        let _ = stream.shutdown(Shutdown::Both);
         return;
     }
     let mut reader = stream;
@@ -317,7 +393,7 @@ struct Relay {
     alloc: Option<TurnAlloc>,
     /// Local address the allocation was asked from (the relayed candidate's base).
     local: Option<SocketAddr>,
-    stream: Option<TcpStream>,
+    writer: Option<StreamWriter>,
     candidate: bool,
 }
 
@@ -329,11 +405,11 @@ impl Relay {
             if shared.block_all.load(Ordering::Relaxed) {
                 continue;
             }
-            match &mut self.stream {
-                Some(s) => {
-                    if s.write_all(&bytes).is_err() {
+            match &self.writer {
+                Some(w) => {
+                    if !w.send(bytes) {
                         a.stream_closed();
-                        self.stream = None;
+                        self.writer = None;
                         return;
                     }
                 }
@@ -345,6 +421,11 @@ impl Relay {
                 None => {}
             }
         }
+    }
+
+    /// Over a stream whose writes have backed up: relay nothing more until it drains.
+    fn congested(&self) -> bool {
+        self.writer.as_ref().is_some_and(StreamWriter::congested)
     }
 
     fn path(&self) -> u8 {
@@ -406,7 +487,7 @@ pub(crate) struct NetJob {
     pub shared: Arc<NetShared>,
     pub input: Receiver<NetIn>,
     /// For the TURN stream threads `cc-net` starts.
-    pub input_tx: Sender<NetIn>,
+    pub input_tx: SyncSender<NetIn>,
     pub turn: Vec<TurnJob>,
     /// TLS for TURN over TLS (the session's config).
     pub tls: Option<Arc<rustls::ClientConfig>>,
@@ -449,7 +530,7 @@ pub(crate) fn net(job: NetJob) {
             job,
             alloc: None,
             local: None,
-            stream: None,
+            writer: None,
             candidate: false,
         })
         .collect();
@@ -539,7 +620,9 @@ pub(crate) fn net(job: NetJob) {
                             if dtls {
                                 dtls_path = r.path();
                             }
-                            if let Some(a) = &mut r.alloc {
+                            if r.congested() {
+                                shared.turn_dropped.fetch_add(1, Ordering::Relaxed);
+                            } else if let Some(a) = &mut r.alloc {
                                 a.wrap(t.destination, &t.contents, Instant::now());
                             }
                             r.flush(&socket, &shared);
@@ -673,7 +756,14 @@ pub(crate) fn net(job: NetJob) {
                     )
                     .ok();
                     r.local = Some(local);
-                    r.stream = Some(stream);
+                    match StreamWriter::start(stream) {
+                        Ok(w) => r.writer = Some(w),
+                        Err(_) => {
+                            if let Some(a) = &mut r.alloc {
+                                a.stream_closed();
+                            }
+                        }
+                    }
                     r.flush(&socket, &shared);
                 }
             }
@@ -692,7 +782,9 @@ pub(crate) fn net(job: NetJob) {
                     if let Some(a) = &mut r.alloc {
                         a.stream_closed();
                     }
-                    r.stream = None;
+                    if let Some(w) = r.writer.take() {
+                        w.shutdown();
+                    }
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
@@ -701,10 +793,10 @@ pub(crate) fn net(job: NetJob) {
             Err(RecvTimeoutError::Disconnected) => break 'run,
         }
     }
-    // Unblock the TURN stream readers.
+    // End the TURN stream readers and writers.
     for r in &relays {
-        if let Some(s) = &r.stream {
-            let _ = s.shutdown(Shutdown::Both);
+        if let Some(w) = &r.writer {
+            w.shutdown();
         }
     }
     // The peer failed while the session still runs: media is lost.
@@ -828,7 +920,7 @@ mod tests {
     fn failing_socket_backs_off_instead_of_spinning() {
         let calls = Arc::new(AtomicUsize::new(0));
         let shared = Arc::new(NetShared::new(Arc::new(CloseGate::new())));
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(NET_IN_BOUND);
         let sock = Failing {
             calls: calls.clone(),
             kind: std::io::ErrorKind::NetworkDown,
@@ -842,6 +934,44 @@ mod tests {
         // One try per RECV_BACKOFF (20 ms): about 15 in 300 ms, never a spin.
         assert!(n <= 30, "{n} receives in 300 ms on a dead socket");
         assert!(n >= 2, "{n}: it keeps trying");
+    }
+
+    /// A TURN server that accepts and never reads: the stream backs up. Writing to it must never
+    /// block the caller (`cc-net`); it reports congestion instead, and shutdown frees the writer.
+    #[test]
+    fn stalled_stream_never_blocks_the_writer_caller() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = std::thread::spawn(move || listener.accept().unwrap().0);
+        let stream = TcpStream::connect(addr).unwrap();
+        let _peer = held.join().unwrap(); // never read
+        let w = StreamWriter::start(stream).unwrap();
+        let t0 = Instant::now();
+        let mut slowest = Duration::ZERO;
+        for _ in 0..4_000 {
+            let t = Instant::now();
+            assert!(w.send(vec![0u8; 1024]));
+            slowest = slowest.max(t.elapsed());
+        }
+        let took = t0.elapsed();
+        assert!(
+            w.congested(),
+            "4 MB to a peer that never reads is congestion"
+        );
+        assert!(
+            slowest < Duration::from_millis(5) && took < Duration::from_millis(500),
+            "send blocked: slowest {slowest:?}, total {took:?}"
+        );
+        // Shutting the stream down ends the writer thread even mid-write.
+        w.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while w.send(vec![0u8; 1]) {
+            assert!(
+                Instant::now() < deadline,
+                "writer still alive after shutdown"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

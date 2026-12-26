@@ -268,7 +268,7 @@ impl Session {
             Ok(v) => v,
             Err(e) => return Err((JoinError::Network(format!("media socket: {e}")), pipe)),
         };
-        let (in_tx, in_rx) = channel();
+        let (in_tx, in_rx) = std::sync::mpsc::sync_channel(threads::NET_IN_BOUND);
         let (up_tx, up_rx) = channel();
         let (pk_tx, pk_rx) = channel();
         let (cmd_tx, cmd_rx) = channel();
