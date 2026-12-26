@@ -1122,3 +1122,50 @@ async fn reconnect_backs_off_then_gives_up() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(h.worker.join_times.lock().unwrap().len(), 5);
 }
+
+/// Live, then the media path blocked and the control socket dropped: the reconnect's media times
+/// out (2 s window).
+async fn blocked_reconnect(h: &H) -> usize {
+    h.join();
+    let i = h.live(0, LIVE_IN).await;
+    h.client.set_test_net(TestNet::BlockAll);
+    h.proxy.drop_all();
+    h.reconnecting(i + 1, Duration::from_secs(3)).await
+}
+
+fn short_window() -> ClientOptions {
+    ClientOptions {
+        connect_window: Duration::from_secs(2),
+        ..ClientOptions::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnect_media_timeout_after_network_change_retries_once() {
+    let _g = SERIAL.lock().await;
+    let h = H::with(short_window(), None).await;
+    blocked_reconnect(&h).await;
+    // The network changes while the reconnect runs: its media timeout gets one more try.
+    h.client.network_changed();
+    assert_eq!(
+        h.stopped(Duration::from_secs(15)).await,
+        StopReason::MediaBlocked
+    );
+    assert_eq!(h.worker.placements().await, 3, "{:?}", h.states());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(h.worker.placements().await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnect_media_timeout_without_network_change_is_blocked() {
+    let _g = SERIAL.lock().await;
+    let h = H::with(short_window(), None).await;
+    blocked_reconnect(&h).await;
+    assert_eq!(
+        h.stopped(Duration::from_secs(10)).await,
+        StopReason::MediaBlocked
+    );
+    assert_eq!(h.worker.placements().await, 2, "{:?}", h.states());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(h.worker.placements().await, 2);
+}

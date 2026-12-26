@@ -337,7 +337,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `ConnectionLost` on the panel, the session closed, placed again by the same path (guest: the rejoin
   credential), first try at once, then backoff 0.5, 1, 2, 4, 5 s; 180 s -> `GaveUp` (checked
   between tries, so a join in flight may finish first: at most one connect window more). Final: `MediaTimeout`
-  -> `MediaBlocked` (never retried), `BadVersion` -> `UpdateRequired` (also a mid-session `reload`),
+  -> `MediaBlocked` (never retried, except once on a reconnect when `network_changed`/`set_network` arrived during that attempt: owner ruling 2026-12-26; a first join never), `BadVersion` -> `UpdateRequired` (also a mid-session `reload`),
   `NotAMember`/`NotPermitted` -> `NotOnShow`, `ShowFull` -> `AtCapacity`, and every placement error but
   no-answer (and a server error on a reconnect: a Manage outage never ends a show). `Draining` re-places
   once per try. After the new `Welcome` the panel keeps the held listens (on, level) and feed listens and
@@ -359,7 +359,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   jitter floor per network and route, draining, signed out, bad version, rejoin credential, leave
   (Unlatch, roster gone within 1 s), media blocked (no request in 30 s), interruption (also during
   reconnect), route loss and mic loss through the client, a refused name then a new name, the live floor
-  raised on headset loss, the backoff spacing and `GaveUp` (`ClientOptions::give_up` shortened), and
+  raised on headset loss, the backoff spacing and `GaveUp` (`ClientOptions::give_up` shortened), a
+  reconnect media timeout retried once after a network change and final without one, and
   every callback on `cc-client` over 20 s
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC

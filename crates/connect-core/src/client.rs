@@ -199,6 +199,8 @@ impl Default for ClientOptions {
 #[derive(Default)]
 struct TestView {
     jitter: Mutex<Option<JitterConfig>>,
+    /// Overrides `ClientOptions::test_net` from the next try on.
+    net: Mutex<Option<TestNet>>,
     tx: AtomicBool,
     live_floor: AtomicU32,
 }
@@ -391,6 +393,12 @@ impl ConnectClient {
         (v != 0).then_some(v)
     }
 
+    /// Test only: network conditions for every try from now on (overrides the options').
+    #[doc(hidden)]
+    pub fn set_test_net(&self, net: TestNet) {
+        *self.view.net.lock().unwrap_or_else(PoisonError::into_inner) = Some(net);
+    }
+
     /// Test only: the local talk gate as the client last set it.
     #[doc(hidden)]
     pub fn test_tx(&self) -> bool {
@@ -440,10 +448,13 @@ enum Phase {
     Stopped,
 }
 
+/// Shared by the client task and one attempt: its cancel, and whether the network changed while
+/// it ran.
 #[derive(Default)]
 struct Cancel {
     flag: AtomicBool,
     notify: Notify,
+    net_changed: AtomicBool,
 }
 
 impl Cancel {
@@ -635,8 +646,14 @@ impl ClientTask {
     }
 
     fn network_changed(&mut self) {
-        if matches!(self.phase, Phase::Live { .. }) && self.debounce.is_none() {
-            self.debounce = Some(tokio::time::Instant::now() + NETWORK_DEBOUNCE);
+        match &self.phase {
+            Phase::Live { .. } if self.debounce.is_none() => {
+                self.debounce = Some(tokio::time::Instant::now() + NETWORK_DEBOUNCE);
+            }
+            // No rejoin while one runs; the attempt only notes it (a reconnect's media timeout
+            // after a change is retried once).
+            Phase::Attempting { cancel, .. } => cancel.net_changed.store(true, Ordering::Release),
+            _ => {}
         }
     }
 
@@ -746,6 +763,7 @@ impl ClientTask {
             view: self.view.clone(),
             up: self.up.clone(),
             cancel,
+            media_retried: false,
         };
         tokio::spawn(a.run(hand));
     }
@@ -1009,6 +1027,8 @@ struct Attempt {
     view: Arc<TestView>,
     up: UnboundedSender<Up>,
     cancel: Arc<Cancel>,
+    /// A media timeout was already retried in this attempt.
+    media_retried: bool,
 }
 
 impl Attempt {
@@ -1106,7 +1126,12 @@ impl Attempt {
             let opts = MediaOptions {
                 jitter,
                 connect_window: self.opts.connect_window,
-                test: self.opts.test_net,
+                test: self
+                    .view
+                    .net
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .unwrap_or(self.opts.test_net),
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let joined = tokio::task::spawn_blocking(move || {
@@ -1138,6 +1163,17 @@ impl Attempt {
                 Err((JoinError::Refused(ErrorCode::Draining), p)) if !replaced => {
                     replaced = true;
                     pipe = p;
+                }
+                // Owner ruling 2026-12-26: on a reconnect, media that timed out after the network
+                // changed during this attempt gets one more try (the old path may have vanished
+                // mid-join); a second timeout, or one with no change, is final.
+                Err((JoinError::MediaTimeout, p))
+                    if self.reconnect
+                        && !self.media_retried
+                        && self.cancel.net_changed.swap(false, Ordering::AcqRel) =>
+                {
+                    self.media_retried = true;
+                    return Err((Fail::Transient, p));
                 }
                 Err((e, p)) => return Err((join_fail(&e), p)),
             }
