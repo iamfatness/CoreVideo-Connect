@@ -220,8 +220,9 @@ capacity manager.
   Disconnecting is deleting the stack in AWS, which ends access at once; Manage then marks the
   account disconnected and refuses new show starts until it is reconnected or the org returns to
   CoreVideo's servers (live shows are not cut by anything CoreVideo does). The customer pays AWS
-  directly for instances and data; seats are still charged per seat (any discount is a pricing
-  decision). CoreVideo takes on sharing each new node image to connected accounts, surfacing the
+  directly for instances and data. Pricing (owner 2026-12-26): the seat price is the same as on
+  CoreVideo's servers, with no discount for bringing an account; "Use my AWS account" is offered on
+  the Nonprofit and Enterprise plans, the customers with AWS credits or committed spend. CoreVideo takes on sharing each new node image to connected accounts, surfacing the
   customer's AWS errors (quotas, service control policies, missing image) plainly on the Servers
   page, and a support path for them. Crew see no difference.
 - **Shows bigger than one node (later).** The box-to-cloud link (section 9) reused between two cloud
