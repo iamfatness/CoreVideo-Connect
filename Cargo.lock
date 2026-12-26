@@ -525,6 +525,7 @@ dependencies = [
  "rtrb",
  "rustls",
  "rustls-platform-verifier",
+ "serde",
  "serde_json",
  "str0m",
  "tokio",
