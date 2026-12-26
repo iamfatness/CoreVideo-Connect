@@ -64,4 +64,30 @@ describe("migrations", () => {
     // The 0005 indexes come back exactly as 0005 wrote them.
     expect(await indexSql()).toEqual(indexesBefore);
   });
+
+  it("migration_0009_keeps_web_sessions_and_logins_as_web", async () => {
+    const db = env.MIGRATE_DB;
+    const all = env.TEST_MIGRATIONS;
+    expect(all[8]?.name).toBe("0009_app_sessions.sql");
+    // Brings MIGRATE_DB to 0008 (applyD1Migrations skips what is already applied).
+    await applyD1Migrations(db, all.slice(0, 8));
+    await db.batch([
+      db.prepare("INSERT INTO web_logins (state_hash, verifier, expires_at) VALUES ('h1', 'v', 1900000600)"),
+      db.prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at, refreshed_at) VALUES ('s1', 'p_x', 'blob', 1, 2, 3, 4)"),
+    ]);
+    await applyD1Migrations(db, [all[8]!]);
+    expect((await db.prepare("SELECT state_hash, verifier, expires_at, app FROM web_logins WHERE state_hash = 'h1'").first())).toEqual({ state_hash: "h1", verifier: "v", expires_at: 1900000600, app: null });
+    expect(await db.prepare("SELECT id_hash, person, sealed, created_at, last_seen_at, expires_at, refreshed_at, kind FROM web_sessions WHERE id_hash = 's1'").first()).toEqual({
+      id_hash: "s1",
+      person: "p_x",
+      sealed: "blob",
+      created_at: 1,
+      last_seen_at: 2,
+      expires_at: 3,
+      refreshed_at: 4,
+      kind: "web",
+    });
+    await expect(db.prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at, refreshed_at, kind) VALUES ('s2', 'p', 'b', 1, 1, 1, 1, 'other')").run()).rejects.toThrow();
+    expect(await db.prepare("SELECT count(*) AS n FROM app_codes").first()).toEqual({ n: 0 });
+  });
 });

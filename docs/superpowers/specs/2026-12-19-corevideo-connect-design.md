@@ -325,6 +325,12 @@ Model (stored per show in the Connect Worker):
 - **iPhone (SwiftUI, iOS 17.4+, owner 2026-12-25; 17.4 for the associated-domain sign-in callback).** Background audio mode keeps a live session running with the
   screen off; AirPods and wired headsets; page notifications (APNs) when the app is not running; tally
   edge and torch.
+- **iPad (owner 2026-12-26): the same app with its own layout.** One universal app (bundle
+  `io.corevideo.connect`), two layouts: iPhone (full-width channel strips, keys and calls docked at the
+  foot) and a dedicated iPad layout in landscape (channel tile grid with a sidebar for IFB, crew calls,
+  Reply and All talk) and portrait (two-column tiles, an IFB + call strip, Reply and All talk). Same
+  core, same panel model, same sign-in; only the views differ. Approved mockup:
+  https://claude.ai/artifact/M3KfWcKX3aXcpMyH6X564d.
 - **Distribution (call):** iPhone through the App Store; Mac app and Mac box as a notarized direct
   download (the App Store sandbox blocks global hotkeys and the background box); Windows app and box as
   a signed installer, like CVP.

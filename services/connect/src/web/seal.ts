@@ -130,3 +130,21 @@ export function unsealLogin(state: string, sealed: string): Promise<string | nul
 export function sessionAad(idHash: string, person: string, expiresAt: number): string {
   return `web_sessions|${idHash}|${person}|${expiresAt}`;
 }
+
+/**
+ * An issued app code's redeemed grant (app_codes.sealed), sealed under the code (salt
+ * "connect-app-code", info "granted") with AAD `appCodeAad(...)`. The text is JSON the caller
+ * re-checks on open (src/web/app.ts).
+ */
+export function sealAppCode(code: string, grantedJson: string, aad: string): Promise<string> {
+  return sealText(code, "connect-app-code", "granted", grantedJson, aad);
+}
+
+export function unsealAppCode(code: string, sealed: string, aad: string): Promise<string | null> {
+  return unsealText(code, "connect-app-code", "granted", sealed, aad);
+}
+
+/** The AAD of an app_codes row's blob. */
+export function appCodeAad(codeHash: string, challenge: string, expiresAt: number): string {
+  return `app_codes|${codeHash}|${challenge}|${expiresAt}`;
+}

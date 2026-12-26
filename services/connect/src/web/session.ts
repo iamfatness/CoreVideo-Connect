@@ -7,6 +7,9 @@
 // first; a load past either, or of a row that will not unseal, deletes the row. The blob's AES-GCM
 // AAD is the row's id hash, person and expiry, so relabelling a row in D1 makes it unreadable. The id is always
 // fresh from crypto.getRandomValues at sign-in: a value the browser arrives with is never adopted.
+//
+// The native app's session (phase 2 plan Task 5) is the same row with kind = 'app', sent as
+// `Authorization: ConnectApp <id>` and never as a cookie. Each path loads only its own kind.
 
 import type { SsoGranted, SsoOrgToken } from "../ssoApi";
 import { b64urlEncode, seal, sessionAad, unseal, type SessionPayload } from "./seal";
@@ -66,31 +69,74 @@ export function clearCookie(): string {
   return cookieLine(SESSION_COOKIE, "", 0);
 }
 
-/** A new session for a redeemed grant. The caller has checked `g` (src/web/auth.ts) and that it has not expired. */
-export async function createWebSession(db: D1Database, g: SsoGranted, nowS: number): Promise<{ cookie: string }> {
+/** Which credential carries a session: the __Host-cc_session cookie, or `Authorization: ConnectApp <id>`. */
+export type SessionKind = "web" | "app";
+
+/**
+ * A new session of `kind` for a redeemed grant, with a fresh 256-bit id (never one the client sent).
+ * The caller has checked `g` (src/web/auth.ts grantedOf) and that it has not expired.
+ */
+export async function createSession(db: D1Database, g: SsoGranted, nowS: number, kind: SessionKind): Promise<{ id: string; expiresAt: number }> {
   const id = randomId();
   const expiresAt = Math.min(nowS + SESSION_ABSOLUTE_S, g.grant_expires_at);
   if (!(expiresAt > nowS)) throw new Error("grant already expired");
   const payload: SessionPayload = { grant: g.grant, grant_expires_at: g.grant_expires_at, person_name: g.person.name, orgs: g.orgs };
   const idHash = await sha256Hex(id);
   await db
-    .prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at, refreshed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(idHash, g.person.id, await seal(id, payload, sessionAad(idHash, g.person.id, expiresAt)), nowS, nowS, expiresAt, nowS)
+    .prepare("INSERT INTO web_sessions (id_hash, person, sealed, created_at, last_seen_at, expires_at, refreshed_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(idHash, g.person.id, await seal(id, payload, sessionAad(idHash, g.person.id, expiresAt)), nowS, nowS, expiresAt, nowS, kind)
     .run();
+  return { id, expiresAt };
+}
+
+/** A new web session for a redeemed grant; its Set-Cookie line. */
+export async function createWebSession(db: D1Database, g: SsoGranted, nowS: number): Promise<{ cookie: string }> {
+  const { id, expiresAt } = await createSession(db, g, nowS, "web");
   return { cookie: cookieLine(SESSION_COOKIE, id, expiresAt - nowS) };
 }
 
 type Row = { person: string; sealed: string; last_seen_at: number; expires_at: number; refreshed_at: number };
 
 /**
- * The live session the request's cookie names, or null. A row idle 12 h, past its expiry, or that
- * will not unseal is deleted. last_seen_at is touched when at least 5 minutes old.
+ * The live web session the request's cookie names, or null (`kind = 'web'` rows only: an app session
+ * id in the cookie is no session). A row idle 12 h, past its expiry, or that will not unseal is
+ * deleted. last_seen_at is touched when at least 5 minutes old.
  */
 export async function loadWebSession(req: Request, db: D1Database, nowS: number): Promise<WebSession | null> {
   const id = oneCookie(req, SESSION_COOKIE);
-  if (id === null) return null;
+  return id === null ? null : loadSession(id, "web", db, nowS);
+}
+
+/** What the request's Authorization header is: none, a platform bearer token, a ConnectApp session id (null when malformed), or anything else. */
+export type AuthHeader = { kind: "none" } | { kind: "bearer" } | { kind: "app"; id: string | null } | { kind: "other" };
+
+export function authHeader(req: Request): AuthHeader {
+  const h = req.headers.get("authorization");
+  if (h === null) return { kind: "none" };
+  if (h.startsWith("Bearer ")) return { kind: "bearer" };
+  if (h === "ConnectApp" || h.startsWith("ConnectApp ")) {
+    const m = /^ConnectApp ([A-Za-z0-9_-]{43})$/.exec(h);
+    return { kind: "app", id: m ? m[1]! : null };
+  }
+  return { kind: "other" };
+}
+
+/**
+ * The live app session `Authorization: ConnectApp <id>` names, or null (`kind = 'app'` rows only: a
+ * web session id in the header is no session; cookies are never read). Same expiry, deletion and
+ * last_seen_at rules as loadWebSession.
+ */
+export async function loadAppSession(req: Request, db: D1Database, nowS: number): Promise<WebSession | null> {
+  const a = authHeader(req);
+  return a.kind === "app" && a.id !== null ? loadSession(a.id, "app", db, nowS) : null;
+}
+
+async function loadSession(id: string, kind: SessionKind, db: D1Database, nowS: number): Promise<WebSession | null> {
   const idHash = await sha256Hex(id);
-  const row = await db.prepare("SELECT person, sealed, last_seen_at, expires_at, refreshed_at FROM web_sessions WHERE id_hash = ?").bind(idHash).first<Row>();
+  const row = await db
+    .prepare("SELECT person, sealed, last_seen_at, expires_at, refreshed_at FROM web_sessions WHERE id_hash = ? AND kind = ?")
+    .bind(idHash, kind)
+    .first<Row>();
   if (!row) return null;
   if (nowS >= row.expires_at || nowS - row.last_seen_at >= SESSION_IDLE_S) {
     await endWebSession(db, idHash);
@@ -98,7 +144,7 @@ export async function loadWebSession(req: Request, db: D1Database, nowS: number)
   }
   const payload = await unseal(id, row.sealed, sessionAad(idHash, row.person, row.expires_at));
   if (!payload) {
-    console.error(JSON.stringify({ msg: "web session would not unseal; ended" }));
+    console.error(JSON.stringify({ msg: `${kind} session would not unseal; ended` }));
     await endWebSession(db, idHash);
     return null;
   }
@@ -123,10 +169,11 @@ export async function endWebSession(db: D1Database, idHash: string): Promise<voi
   await db.prepare("DELETE FROM web_sessions WHERE id_hash = ?").bind(idHash).run();
 }
 
-/** Cron: deletes expired pending sign-ins and expired or idle sessions. */
+/** Cron: deletes expired pending sign-ins, expired app codes, and expired or idle sessions (both kinds). */
 export async function sweepWebAuth(db: D1Database, nowS: number): Promise<void> {
   await db.batch([
     db.prepare("DELETE FROM web_logins WHERE expires_at <= ?").bind(nowS),
+    db.prepare("DELETE FROM app_codes WHERE expires_at <= ?").bind(nowS),
     db.prepare("DELETE FROM web_sessions WHERE expires_at <= ? OR last_seen_at <= ?").bind(nowS, nowS - SESSION_IDLE_S),
   ]);
 }
