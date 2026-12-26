@@ -48,6 +48,20 @@ fn probe() -> SignalParams {
     }
 }
 
+/// The uplink loss gate's probe: a burst every 230 ms, so 30 s holds 130 bursts (not 60), and the
+/// period is no divisor of the node jitter buffer's 0.5 s drain. Each run lands the (seeded) loss
+/// on different bursts, as the probe's phase against the uplink packets differs per run (the
+/// device starts the probe, the loss counts packets from connect), so the count is a sample: with
+/// 60 bursts at 500 ms, 2.7% of 1000 simulated phases missed 7 or more, and the drain that follows
+/// an underrun by 0.5 s fell on the next burst at the same place, so losses cost bursts in pairs.
+/// See [`LOSS_MIN_HEARD`].
+fn loss_probe() -> SignalParams {
+    SignalParams {
+        period_ms: 230.0,
+        ..SignalParams::default()
+    }
+}
+
 fn member(id: &str, assigns: Vec<connect_proto::Assign>) -> MemberConfig {
     common::member(id, id, assigns)
 }
@@ -107,7 +121,11 @@ fn silence() -> Source {
 }
 
 fn probe_source() -> Source {
-    let mut p = ProbeStream::new(probe());
+    probe_source_with(probe())
+}
+
+fn probe_source_with(params: SignalParams) -> Source {
+    let mut p = ProbeStream::new(params);
     Box::new(move |mic: &mut [f32]| p.fill(mic))
 }
 
@@ -250,12 +268,12 @@ async fn key(c: &TestClient, channel: ChannelId, action: KeyAction) {
     c.send(ClientMsg::Key { channel, action }).await;
 }
 
-/// Detections in what the test client `l` received over `[from, to)`.
-fn client_detections(l: &TestClient, from: Instant, to: Instant) -> usize {
+/// Detections of probe `p` in what the test client `l` received over `[from, to)`.
+fn client_detections(l: &TestClient, from: Instant, to: Instant, p: &SignalParams) -> usize {
     let (samples, _) = l.received();
     let lo = l.index_at(from).min(samples.len());
     let hi = l.index_at(to).min(samples.len());
-    detect_onsets(&samples[lo..hi], &probe(), &DetectorConfig::default(), RATE).len()
+    detect_onsets(&samples[lo..hi], p, &DetectorConfig::default(), RATE).len()
 }
 
 fn report(what: &str, h: &Heard, bursts: usize) {
@@ -410,7 +428,7 @@ async fn core_sends_nothing_without_key() {
     let silent = node.stats.audio_packets.load(Ordering::Relaxed) - before;
     let mid = Instant::now();
     assert_eq!(silent, 0, "audio packets from the core with tx off");
-    assert_eq!(client_detections(&tl, from, mid), 0);
+    assert_eq!(client_detections(&tl, from, mid, &probe()), 0);
 
     core.session.send(ClientMsg::Key {
         channel: 1,
@@ -420,7 +438,7 @@ async fn core_sends_nothing_without_key() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     let to = Instant::now();
     let sent = node.stats.audio_packets.load(Ordering::Relaxed) - before;
-    let heard = client_detections(&tl, mid, to);
+    let heard = client_detections(&tl, mid, to, &probe());
     println!("tx off: {silent} packets; tx on: {sent} packets, {heard} bursts heard on 1");
     assert!(
         sent >= 400,
@@ -483,12 +501,23 @@ async fn core_path_latency_within_budget() {
     );
 }
 
+/// Least share of the probe's bursts heard through 5% uplink loss (seeded, after encryption, as a
+/// lossy network) in `uplink_loss_survives`. What the loss costs (2026-12-26 investigation): the uplink Opus packets for the probe are CELT-only (TOC config 30
+/// for 94% of frames), which carry no in-band FEC, so the node's FEC decode of a lost frame is
+/// plain PLC (bit-identical); a concealed 10 ms inside a 40 ms chirp fails the detector about one
+/// time in eight. And the node's jitter buffer, at 0 extra frames, takes a loss as an underrun
+/// (concealed, one frame inserted) and drains a frame 0.5 s later. Through the real node code with
+/// ideal arrival, 5% loss costs 4.2% of the bursts on average, standard deviation 2.5 bursts of
+/// 130, most 16 (1000 simulated probe phases); the Windows box misses about 7 of 130.
+const LOSS_MIN_HEARD: f64 = 0.88;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn uplink_loss_survives() {
     let _serial = SERIAL.lock().await;
     let node = node().await;
     let tl = client(node.ws, TL).await;
-    let core = core(node.ws, C1, JitterConfig::DEFAULT, probe_source()).await;
+    let p = loss_probe();
+    let core = core(node.ws, C1, JitterConfig::DEFAULT, probe_source_with(p)).await;
     core.session.set_test_uplink_loss(0.05);
     core.session.send(ClientMsg::Key {
         channel: 1,
@@ -497,17 +526,20 @@ async fn uplink_loss_survives() {
     core.session.set_tx(true);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let from = Instant::now();
-    // 30 s: 60 bursts, one of which may straddle the window's edges (a 10 s window saw one
-    // scheduler hiccup on a CI runner cost 4 of 20).
-    tokio::time::sleep(Duration::from_secs(30)).await;
+    let window = Duration::from_secs(30);
+    tokio::time::sleep(window).await;
     let to = Instant::now();
+    // 130 bursts lie wholly inside the window (a 131st may, at its edges).
+    let bursts = (window.as_secs_f64() * 1000.0 / p.period_ms).floor();
     let (sent, dropped) = core.session.test_uplink_counts();
-    let heard = client_detections(&tl, from, to);
-    println!("5% uplink loss: {dropped} of {sent} packets dropped; {heard}/60 bursts heard");
+    let heard = client_detections(&tl, from, to, &p);
+    println!("5% uplink loss: {dropped} of {sent} packets dropped; {heard}/{bursts} bursts heard");
     assert!(dropped > 0 && (dropped as f64) < 0.1 * sent as f64);
+    // At least 115 of 130: the bar is the measured cost plus over three standard deviations (a
+    // 90% bar on 60 bursts at 500 ms failed 2.7% of simulated phases, more on Windows runners).
     assert!(
-        heard as f64 >= 0.9 * 59.0,
-        "heard {heard}/60 bursts through 5% loss"
+        heard as f64 >= LOSS_MIN_HEARD * bursts,
+        "heard {heard}/{bursts} bursts through 5% loss"
     );
     let _ = core.stop().await;
 }
