@@ -651,7 +651,9 @@ e2e gates fail), encode pool user-interactive QoS; the test client's talker, net
 pool's `install()` wake latency on real Apple Silicon, release build (the macos-15-intel CI VM woke workers up to 100-170 ms
 late); move macOS encodes to the media thread only if it shows there. Refused -> one warning, `rt` in
 `/internal/stats`) and an adaptive spin (`Sleeper`: spins only the recent wake lateness plus 20 µs,
-20-300 µs). Capacity: `connect-load` (`crates/connect-testclient/src/bin/connect-load.rs`, `load.rs`)
+20-300 µs). Its test `media_role_holds_the_tick` holds the median tick wake under 1 ms, but under 5 ms on a
+macOS VM (`sysctl kern.hv_vmm_present`; GitHub's macOS runners wake 1-3 ms late at the median): macOS real
+time is measured on real Apple Silicon, not CI VMs (owner rule, ruling in the test's comment). Capacity: `connect-load` (`crates/connect-testclient/src/bin/connect-load.rs`, `load.rs`)
 and the local node `cargo run -p connect-server --example load-node` (trusts the test key; examples
 build with dev-dependencies). `connect-load run` prints encodes per tick (from `/internal/stats`
 `encodes`; `phase_ns` times each tick phase); `--limit-pct` and `--require <n>` make it a pass/fail
