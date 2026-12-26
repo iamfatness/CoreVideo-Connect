@@ -189,13 +189,16 @@ export async function callback(req: Request, c: Ctx): Promise<Response> {
   if (code === null || !SECRET_RE.test(code)) {
     // No usable code (sign-in cancelled or refused at Manage) on this browser's own state: an app
     // login is spent and the app told; a web login row is left as it always was.
+    // One statement: only an app row is deleted (a web row is never matched), and two racing returns
+    // cannot both see it.
     try {
-      const pending = await db.prepare("SELECT app FROM web_logins WHERE state_hash = ?").bind(await sha256Hex(state)).first<{ app: string | null }>();
-      const pendingApp = appLoginOf(pending?.app ?? null);
-      if (pendingApp) {
-        await db.prepare("DELETE FROM web_logins WHERE state_hash = ?").bind(await sha256Hex(state)).run();
-        return appFailed(pendingApp);
-      }
+      const pending = await db
+        .prepare("DELETE FROM web_logins WHERE state_hash = ? AND app IS NOT NULL RETURNING app")
+        .bind(await sha256Hex(state))
+        .first<{ app: string }>();
+      const pendingApp = pending ? appLoginOf(pending.app) : null;
+      if (pending && !pendingApp) logError("app login row malformed");
+      if (pendingApp) return appFailed(pendingApp);
     } catch (e) {
       logError("login lookup failed", e);
     }
@@ -214,7 +217,11 @@ export async function callback(req: Request, c: Ctx): Promise<Response> {
       .first<{ verifier: string; expires_at: number; app: string | null }>();
     if (!row) return failed();
     app = appLoginOf(row.app);
-    if (row.app !== null && !app) logError("app login row malformed");
+    if (row.app !== null && !app) {
+      // Fail closed: an app login that will not read is never completed as a web sign-in.
+      logError("app login row malformed");
+      return failed();
+    }
     if (row.expires_at <= now) return loginFailed();
     const verifier = await unsealLogin(state, row.verifier);
     if (verifier === null) {

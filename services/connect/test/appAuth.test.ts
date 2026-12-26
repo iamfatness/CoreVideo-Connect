@@ -262,6 +262,24 @@ describe("app sign-in", () => {
     expect((await env.DB.prepare("SELECT count(*) AS n FROM app_codes").first<{ n: number }>())!.n).toBe(codesBefore);
   });
 
+  it("a malformed app login row fails closed", async () => {
+    const deps = testDeps();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const bad of ['{"bad":1}', "not json", "null", '{"challenge":"x","state":"y"}']) {
+      for (const withCode of [true, false]) {
+        const l = await appSignIn(deps);
+        await env.DB.prepare("UPDATE web_logins SET app = ? WHERE state_hash = ?").bind(bad, await sha256Hex(l.state)).run();
+        deps.sso.answers.redeem = ok(granted(personId(), T0));
+        const res = await callbackReq(deps, { ...(withCode ? { code: rand43() } : {}), state: l.state, cookies: { [LOGIN_COOKIE]: l.state } });
+        expect(res.status).toBe(303);
+        expect(res.headers.get("location"), bad).toBe("/signin/failed");
+        expect(setCookie(res, SESSION_COOKIE)).toBeNull();
+      }
+    }
+    // Never a web sign-in: Manage was never asked to redeem.
+    expect(deps.sso.calls.filter((c) => c.method === "redeem")).toEqual([]);
+  });
+
   it("app callback revokes the grant when the code cannot be stored", async () => {
     const deps = testDeps();
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -332,7 +350,14 @@ describe("app token", () => {
     };
     const a = await mint();
     deps.clock.now += 60;
+    // The revoke (refused here, so it logs its reason) names the expiry, not a bad verifier.
+    const logs: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...x: unknown[]) => void logs.push(x.map(String).join(" ")));
+    deps.sso.answers.revoke = { ok: false, error: "invalid_grant" };
     expect((await token(deps, { code: a.code, verifier: a.l.verifier })).status).toBe(400);
+    await Promise.all(deps.pending);
+    expect(logs.join("\n")).toContain('"why":"app code expired"');
+    deps.sso.answers.revoke = { ok: true, value: null };
     deps.clock.now = T0;
     const b = await mint();
     deps.clock.now += 59;

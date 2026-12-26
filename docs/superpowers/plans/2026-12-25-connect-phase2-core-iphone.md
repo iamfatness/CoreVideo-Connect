@@ -271,7 +271,7 @@ pub enum CloseReason { WsClosed, MediaLost }
 |---|---|---|
 | `GET /auth/signin?app=1&app_challenge=C&app_state=S[&provider=]` | C, S: exactly 43 chars `[A-Za-z0-9_-]` | as today (302 to Manage), login row carries `{C,S}`; without `app` = the web flow, byte for byte |
 | `GET /auth/callback` (app login) | unchanged checks | 303 `/app/signed-in?code=<256-bit>&state=S`; failure 303 `/app/signed-in?error=failed&state=S`; never loads, ends or revokes a web session; sets no session cookie |
-| `POST /api/app/token` | `{code, verifier}` | 200 `{session, person:{id,name}, expires_at}`; 400 `invalid_grant` |
+| `POST /api/app/token` | `{code, verifier}`; verifier = 43 base64url chars (32 random bytes), code the 43-char app code | 200 `{session, person:{id,name}, expires_at}`; 400 `invalid_grant` |
 | `GET /api/me`, `POST /api/join {show}` | `Authorization: ConnectApp <session>` | as the session path, no Origin check, `kind='app'` rows only, `last_seen_at` touched as for web |
 | `POST /api/app/signout` | `Authorization: ConnectApp <session>` | 204 always; grant revoked best effort |
 | `GET /app/signed-in` | — | 200 minimal static page (title "Connect", no script, never echoes the query) |

@@ -52,11 +52,12 @@ export async function appToken(req: Request, c: Ctx): Promise<Response> {
       granted = null;
     }
   }
-  const verified = row.expires_at > now && (await secretEquals(await s256(verifier), row.challenge));
-  if (!verified || !granted) {
-    if (!granted) log("app code would not open");
+  const live = row.expires_at > now;
+  const matches = await secretEquals(await s256(verifier), row.challenge);
+  if (!live || !matches || !granted) {
     // The code is spent; the grant behind it is unreachable now, so it ends at Manage too.
-    if (granted) c.deps.waitUntil(revokeGrant(c, granted.grant, verified ? "app code unusable" : "app code refused"));
+    if (!granted) log("app code would not open");
+    else c.deps.waitUntil(revokeGrant(c, granted.grant, !live ? "app code expired" : "app code refused"));
     return invalidGrant();
   }
 

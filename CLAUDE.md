@@ -550,10 +550,12 @@ and its member is still that guest_link member; anything else is 404 like a bad 
   `app_state` it is the web flow byte for byte. The callback picks the app branch from the login row,
   never the query, and returns before the web-session block: it never loads, ends or revokes a web
   session on the browser and sets no session cookie; it 303s `/app/signed-in?code=<256-bit>&state=S`
-  (failures after the login row is read, and a code-less return on the browser's own state, 303
-  `/app/signed-in?error=failed&state=S`) after storing `app_codes` (SHA-256 of the code, C, the redeemed
+  (failures after the login row is read, and a code-less return on the browser's own state, which
+  spends only an app row in one `DELETE ... AND app IS NOT NULL RETURNING`, 303
+  `/app/signed-in?error=failed&state=S`; a non-NULL `app` that will not parse fails closed to
+  `/signin/failed`, never completing as a web sign-in) after storing `app_codes` (SHA-256 of the code, C, the redeemed
   grant sealed under HKDF(code) with AAD hash|C|expiry, 60 s; a store failure revokes the grant).
-  `POST /api/app/token {code, verifier}` spends the code first (DELETE ... RETURNING), then needs
+  `POST /api/app/token {code, verifier}` (verifier = 43 base64url chars, 32 random bytes; code likewise 43) spends the code first (DELETE ... RETURNING), then needs
   S256(verifier) = C (constant time) and an unexpired code, else 400 `invalid_grant` and the grant is
   revoked; success stores a fresh app session (`web_sessions.kind = 'app'`, same 12 h idle / 7 day
   life) and answers `{session, person:{id,name}, expires_at}`. `Authorization: ConnectApp <id>` is the
