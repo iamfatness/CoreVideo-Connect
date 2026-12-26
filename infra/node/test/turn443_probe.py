@@ -72,6 +72,7 @@ def read_message(s):
 
 def tls(addr, port, sni, ca, alpn=None):
     ctx = ssl.create_default_context(cafile=ca)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     if alpn:
         ctx.set_alpn_protocols(alpn)
     raw = socket.create_connection((addr, port), timeout=10)
@@ -80,6 +81,8 @@ def tls(addr, port, sni, ca, alpn=None):
     return s
 
 
+# SHA-1 (REST credential, MESSAGE-INTEGRITY) and MD5 (long-term key) below are mandated by the TURN
+# REST API draft and RFC 5389/5766; this probe must speak the protocol coturn speaks.
 def credential(secret, member):
     username = f"{int(time.time()) + 86400}:{member}"
     cred = base64.b64encode(hmac.new(secret.encode(), username.encode(), hashlib.sha1).digest()).decode()
