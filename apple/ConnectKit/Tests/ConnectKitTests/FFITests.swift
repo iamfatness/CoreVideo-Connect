@@ -158,7 +158,7 @@ private final class SoftDevice: @unchecked Sendable {
 
     private func run() {
         let audio = OpaquePointer(bitPattern: UInt(port.raw()))
-        var mic = [Float](repeating: 0, count: 240)
+        let mic = [Float](repeating: 0, count: 240)
         var out = [Float](repeating: 0, count: 480)
         var next = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         while true {
