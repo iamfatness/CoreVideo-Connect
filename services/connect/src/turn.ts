@@ -7,6 +7,11 @@
 // it was minted for, and only until its expiry.
 //
 // Nodes not named n-<id>.<NODE_DOMAIN> (the static node of local dev and e2e) get no TURN servers.
+//
+// TURN over TLS on 443 (owner 2026-12-25: networks that allow only 443): a node whose image serves
+// it on its 443 front (infra/node/Caddyfile) declared `turns_443` at bootstrap (nodes.turns_443);
+// only such a node gets the fourth URL, last, so clients on an open network never prefer it and an
+// older node is never advertised a port that would not answer.
 
 import { turnSecret } from "./alloc/nodes";
 
@@ -16,6 +21,8 @@ export const TURN_TTL_S = 86_400;
 /** coturn ports (infra/node/turnserver.conf; the security group opens them). */
 export const TURN_PORT = 3478;
 export const TURNS_PORT = 5349;
+/** TURN over TLS through the node's 443 front (Caddy proxies it to coturn's TCP listener). */
+export const TURNS_443_PORT = 443;
 
 export type IceServer = { urls: string[]; username: string; credential: string };
 
@@ -54,17 +61,17 @@ export function cloudNodeId(nodeUrl: string, domain: string): string | null {
   return m ? m[1]! : null;
 }
 
-/** The join answer's `ice` for `user` placed on `nodeUrl`: the node's coturn over UDP, TCP and TLS. */
-export async function iceServers(env: Pick<Env, "NODE_SECRET_KEY" | "NODE_DOMAIN">, nodeUrl: string, user: string, now: number): Promise<IceServer[]> {
+/**
+ * The join answer's `ice` for `user` placed on `nodeUrl`: the node's coturn over UDP, TCP and TLS,
+ * and TLS on 443 last when the node serves it.
+ */
+export async function iceServers(env: Pick<Env, "NODE_SECRET_KEY" | "NODE_DOMAIN" | "DB">, nodeUrl: string, user: string, now: number): Promise<IceServer[]> {
   const id = cloudNodeId(nodeUrl, env.NODE_DOMAIN);
   if (id === null) return [];
   const host = new URL(nodeUrl).hostname.toLowerCase();
   const { username, credential } = await turnCredential(await turnSecret(env.NODE_SECRET_KEY, id), user, now);
-  return [
-    {
-      urls: [`turn:${host}:${TURN_PORT}?transport=udp`, `turn:${host}:${TURN_PORT}?transport=tcp`, `turns:${host}:${TURNS_PORT}?transport=tcp`],
-      username,
-      credential,
-    },
-  ];
+  const urls = [`turn:${host}:${TURN_PORT}?transport=udp`, `turn:${host}:${TURN_PORT}?transport=tcp`, `turns:${host}:${TURNS_PORT}?transport=tcp`];
+  const node = await env.DB.prepare("SELECT turns_443 FROM nodes WHERE id = ?1").bind(id).first<{ turns_443: number }>();
+  if (node?.turns_443 === 1) urls.push(`turns:${host}:${TURNS_443_PORT}?transport=tcp`);
+  return [{ urls, username, credential }];
 }

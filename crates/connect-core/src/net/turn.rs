@@ -1,7 +1,8 @@
 //! TURN relay for the session (plan decision 3, spec 8 "TURN in the core"): one allocation per
 //! server in the join answer's `ice` (`turn:host:3478?transport=udp`, `turn:host:3478?transport=tcp`,
-//! `turns:host:5349?transport=tcp`, as `services/connect/src/turn.ts` mints them), each relaying
-//! UDP to the node's mixer.
+//! `turns:host:5349?transport=tcp`, and `turns:host:443?transport=tcp` last for a node whose 443
+//! front carries TURN, as `services/connect/src/turn.ts` mints them), each relaying UDP to the
+//! node's mixer. All are tried at once; a `turns:` URL takes any port.
 //!
 //! [`TurnAlloc`] is sans-IO, over `turn-client-proto` (pinned `=0.8.0`): it was checked against
 //! decision 3's three requirements: RFC 8656 long-term credentials (`TurnCredentials`, SHA-1 and
@@ -399,13 +400,16 @@ mod tests {
             format!("turn:{h}:3478?transport=udp"),
             format!("turn:{h}:3478?transport=tcp"),
             format!("turns:{h}:5349?transport=tcp"),
+            format!("turns:{h}:443?transport=tcp"),
         ];
         let got: Vec<TurnUrl> = urls.iter().map(|u| TurnUrl::parse(u).unwrap()).collect();
         let want = [
             (3478, TurnTransport::Udp),
             (3478, TurnTransport::Tcp),
             (5349, TurnTransport::Tls),
+            (443, TurnTransport::Tls),
         ];
+        assert_eq!(got.len(), want.len());
         for (g, (port, t)) in got.iter().zip(want) {
             assert_eq!((g.host.as_str(), g.port, g.transport), (h, port, t));
         }

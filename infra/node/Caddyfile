@@ -8,17 +8,43 @@
 #
 # Only the WebSocket and the capacity manager's /internal/* reach the node (127.0.0.1:8080, plain
 # HTTP on loopback); everything else is 404.
-
+#
+# TURN over TLS on 443 (owner 2026-12-25: networks that allow only 443 still relay). Caddy keeps
+# 443 and terminates every TLS connection itself, with the same certificate, so WSS, HTTPS and the
+# ACME TLS-ALPN-01 challenge (answered inside the handshake) are unchanged. After the handshake the
+# layer4 listener wrapper (caddy-l4, built in by infra/node/caddy/Dockerfile) looks at the first
+# decrypted byte: a STUN/TURN message starts with 0x00-0x3f (RFC 8489: the top two bits are zero),
+# an HTTP/1.1 request with a method letter. TURN connections are proxied as plain TCP to coturn's
+# 3478 listener on the private address (CONNECT_TURN_TCP, written by boot.sh); everything else falls
+# through to the HTTP server below, as before. HTTP/1.1 only: WSS and /internal/* need nothing
+# more, and an h2 connection would reach the HTTP server through the wrapper, which serves h1.
+# ALPN also offers stun.turn (RFC 7443): Go's TLS refuses a client whose only offer it lacks.
+# matching_timeout 5m: a connection that sends nothing after its handshake waits as long as the HTTP
+# server would let it idle (the 3 s default closed idle preconnects). A connection closed before its
+# first byte (every TLS-ALPN-01 validation) is logged by the wrapper as an error "EOF": harmless.
+#
+# CONNECT_HTTPS_PORT exists for the tests only (the core's TURN e2e runs this file on 8443).
 {
 	admin off
 	auto_https disable_redirects
+	https_port {$CONNECT_HTTPS_PORT:443}
 	servers {
-		protocols h1 h2
+		protocols h1
+		listener_wrappers {
+			layer4 {
+				matching_timeout 5m
+				@turn regexp ^[\x00-\x3f] 1
+				route @turn {
+					proxy {$CONNECT_TURN_TCP}
+				}
+			}
+		}
 	}
 }
 
 {$CONNECT_NODE_HOST} {
 	tls {
+		alpn http/1.1 stun.turn
 		issuer acme {
 			disable_http_challenge
 		}

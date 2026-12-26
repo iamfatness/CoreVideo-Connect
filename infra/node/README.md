@@ -12,11 +12,11 @@ applied without the owner's yes (plan Task 11 step 2); every script refuses to r
 |---|---|
 | `corevideo-connect-boot.service` | `boot.sh`: first boot exchanges the bootstrap code, every boot writes the runtime config |
 | `corevideo-connect-server.service` | `connect-server` (image `corevideo-connect/server:node`), host network: UDP 40000 media, 127.0.0.1:8080 HTTP |
-| `corevideo-connect-caddy.service` | Caddy: TLS on 443 for `n-<id>.connect.corevideo.io`, proxies `/ws` and `/internal/*` to 127.0.0.1:8080 (`Caddyfile`) |
-| `corevideo-connect-turn.service` | coturn: TURN on 3478 UDP/TCP and 5349 TLS (`turnserver.conf`) |
+| `corevideo-connect-caddy.service` | Caddy (with layer4, `caddy/Dockerfile`): TLS on 443 for `n-<id>.connect.corevideo.io`, proxies `/ws` and `/internal/*` to 127.0.0.1:8080, and TURN over TLS to coturn (`Caddyfile`) |
+| `corevideo-connect-turn.service` | coturn: TURN on 3478 UDP/TCP and 5349 TLS; TLS on 443 arrives from Caddy on 3478 TCP (`turnserver.conf`) |
 | `corevideo-connect-turn-certs.timer` | every minute, `turn-certs.sh` hands Caddy's certificate to coturn (SIGUSR2 reload) |
 
-All three images are in the AMI (built or pulled on the builder at bake time; units run `--pull=never`): a node
+All three images are in the AMI (server and Caddy built, coturn pulled, on the builder at bake time; units run `--pull=never`): a node
 never talks to a registry, so it needs no IAM role. Third-party images are pinned by digest in
 `images.env`.
 
@@ -24,12 +24,14 @@ never talks to a registry, so it needs no IAM role. Third-party images are pinne
 
 The Worker launches with user data = the node's single-use bootstrap code (26 characters, valid 10
 minutes; `services/connect/src/alloc/aws.ts`). On first boot `boot.sh` reads it over IMDSv2, posts
-it to `POST https://connect.corevideo.io/internal/nodes/bootstrap {code}` and gets
+it to `POST https://connect.corevideo.io/internal/nodes/bootstrap {code, caps}` (`caps` from
+`CONNECT_NODE_CAPS` in `node.conf`: what this image serves, `turns_443`; a Worker from before caps
+answers 400 and is asked again without them) and gets
 `{node_id, secret, turn_secret}`, which it keeps in `/var/lib/corevideo-connect/node.env` (root, 0600,
 on the instance disk). On every boot it reads the public and private IPv4 from IMDSv2 (the public
 one changes on each start) and writes `/run/corevideo-connect/` (tmpfs, root only):
 `server.env` (`CONNECT_NODE_ID`, `CONNECT_NODE_SECRET`, `CONNECT_PUBLIC_IP`, Worker and JWKS URLs),
-`caddy.env` and the rendered `turnserver.conf`. A stopped and started node finds `node.env` and
+`caddy.env` (`CONNECT_NODE_HOST`, `CONNECT_TURN_TCP` = the private address and 3478) and the rendered `turnserver.conf`. A stopped and started node finds `node.env` and
 never bootstraps again (its code is spent). A 401 from bootstrap fails the boot at once and loudly;
 the capacity manager then flags the node `boot_timeout` and stops it (`servers forget` drops it).
 
@@ -42,16 +44,56 @@ coturn uses the TURN REST API scheme (`use-auth-secret`). Its shared secret is t
 `turn_secret` (HMAC of `NODE_SECRET_KEY` and the node id under a TURN label, so it reveals nothing
 about the node secret and differs per node). Every join answer is `{node, token, ice}` where `ice`
 is `[{urls: [turn:<node>:3478?transport=udp, turn:<node>:3478?transport=tcp,
-turns:<node>:5349?transport=tcp], username: "<expiry>:<member>", credential}]`
+turns:<node>:5349?transport=tcp, turns:<node>:443?transport=tcp], username: "<expiry>:<member>", credential}]`,
+the 443 URL only for a node that declared `turns_443` at bootstrap (see below)
 (`services/connect/src/turn.ts`, 24 h life: a TURN allocation refreshes against the credential it
 was made with for the whole session). The web client passes it to its `RTCPeerConnection`. The
 static node of local dev and e2e gets `ice: []`.
 
 coturn relays only to this node's own public address (every other peer, the metadata service and
-the VPC included, is denied), so the node is never an open relay. Quotas: `user-quota=48` per member
-(2 devices x ~3 allocations per Chrome peer connection x 8 quick rejoins while old allocations
-linger) and `total-quota=1200` per node (100 members x 2 x 3 x 2); reasoning in `turnserver.conf`. Its TLS certificate is Caddy's,
+the VPC included, is denied), so the node is never an open relay. Quotas: `user-quota=64` per member
+(2 devices x 4 allocations per peer connection, one per TURN URL, x 8 quick rejoins while old
+allocations linger) and `total-quota=1600` per node (100 members x 2 x 4 x 2); reasoning in `turnserver.conf`. Its TLS certificate is Caddy's,
 copied by `turn-certs.sh`; renewals reach it by SIGUSR2 without dropping allocations.
+
+### TURN over TLS on 443
+
+Owner ruling 2026-12-25: venue and corporate networks that allow only 443 must still relay. Caddy
+keeps 443 and terminates every TLS connection, with the node's one ACME certificate; after the
+handshake the layer4 listener wrapper (`Caddyfile`, module `github.com/mholt/caddy-l4` v0.1.3 built
+in by `caddy/Dockerfile`) reads the first decrypted byte. A STUN/TURN message starts with 0x00-0x3f
+(RFC 8489: top two bits zero); an HTTP/1.1 request starts with a method letter. TURN connections are
+proxied as plain TCP to coturn's 3478 listener on the private address; everything else falls
+through to the HTTP server exactly as before. So:
+
+- WSS, `/internal/*` and HTTPS are unchanged; HTTP/2 is off (`protocols h1`: an h2 connection would
+  reach the HTTP server through the wrapper, which serves h1; WSS and the Worker's calls use h1).
+  Behind the wrapper Caddy no longer sees the TLS state of a request, so `X-Forwarded-Proto` to the
+  server is `http`; the server reads no forwarded header.
+- ACME TLS-ALPN-01 is answered inside the handshake, before the wrapper, so issuance and renewal
+  are unchanged (`boot-test.sh` proves it with a real issuance from Pebble through the front). Each
+  validation closes right after its handshake, which the wrapper logs as an error `EOF`: harmless.
+- ALPN offered: `http/1.1` and `stun.turn` (RFC 7443), so a TURN client that offers `stun.turn`
+  is not refused; browsers send no ALPN for TURN.
+- A TLS connection that sends nothing waits up to 5 minutes for its first byte (`matching_timeout`,
+  the HTTP server's idle limit), then closes.
+- coturn sees those clients from the node's private address; quotas count per username, so this
+  changes nothing.
+
+Rejected: coturn on 443 with Caddy elsewhere (WSS and ACME need 443); a second public address or
+hostname for coturn (a second ENI or Elastic IP per node, more DNS records and certificates, more
+IAM for the Worker); routing by ALPN before TLS (browsers send no ALPN for TURN, but neither does
+connect-core's own WSS client, which would then reach coturn); routing by SNI (one
+name per node and its certificate is the plan; a second name per node means a second DNS record and
+certificate).
+
+Only nodes that serve it are advertised it: `node.conf` sets `CONNECT_NODE_CAPS=turns_443`, `boot.sh`
+declares it in its one bootstrap request, the Worker records `nodes.turns_443` (migration 0008) and
+adds `turns:<node>:443?transport=tcp` last to `ice` for those nodes only. Nodes from an older image
+never declared it and keep three URLs. Clients try every URL at once: the browser ranks relays UDP,
+then TCP, then TLS, then by list order; connect-core takes whichever connects (relayed candidates
+rank by arrival). On an open network the 443 path is never the one that carries media unless
+everything else fails.
 
 ### Real time
 
@@ -102,7 +144,8 @@ infra/node/launch-template.sh --dry-run --ami <ami-...>   # then --yes
 
 `build-ami.sh` launches a builder (`c7i.xlarge`, latest Amazon Linux 2023 from the public SSM
 parameter, no key pair, no instance profile, a security group with no inbound rules) whose user data
-(`builder-user-data.sh`) builds `Dockerfile` at the commit, pulls Caddy and coturn by digest,
+(`builder-user-data.sh`) builds `Dockerfile` and `caddy/Dockerfile` (Caddy with layer4, from
+pinned versions and digests) at the commit, pulls coturn by digest,
 installs Docker, the units and scripts, cleans up (no build cache, sources, cloud-init state, machine
 id or host keys) and powers off, printing `CONNECT-AMI-BUILD-OK <commit>` on the serial console.
 The script then images the stopped builder and deletes the builder and its security group (the
@@ -119,6 +162,13 @@ and prints the template id and ARN to substitute into `infra/aws/iam-policy.json
 var `AWS_LAUNCH_TEMPLATE_ID`. Rolling: run both again; the template gets a new version with the new
 AMI as its default, which every later launch uses. Running nodes keep their image until replaced
 (`servers forget` a stopped node; a node is never stopped with sessions).
+
+Rolling the image that brings TURN over TLS on 443 (Task 3b), with the owner's yes: deploy the
+Worker first (migration `0008_node_turns_443.sql`, then the Worker that reads `caps`), so new nodes'
+`turns_443` is recorded at their bootstrap; then `build-ami.sh`, `launch-template.sh`, and replace
+idle nodes (`servers forget` stopped ones; running ones once they are idle). The security group
+already opens 443. A node that bootstrapped against an older Worker keeps three URLs until it is
+replaced; nothing breaks in either order.
 
 AWS resources the scripts create:
 
@@ -151,11 +201,16 @@ need the AMI, but replacing one from the template does.
 
 - `infra/node/test/boot-test.sh` (Docker, no cloud; CI job `node image`): `boot.sh` and
   `turn-certs.sh` in Amazon Linux 2023 against a fake IMDSv2 and Worker (first boot, stop/start with
-  new IPs and a spent code, a spent code on a fresh disk, a damaged `node.env`), then coturn on the
+  new IPs and a spent code, a spent code on a fresh disk, a Worker from before `caps`, a bad
+  capability, a damaged `node.env`), then coturn on the
   rendered config (each check runs once, after coturn answers STUN and the test peer's socket is
   bound; bounded polls, no fixed sleeps): it relays with a credential minted as the Worker mints it, refuses another node's
   or an expired credential and any peer but the mixer, loads the certificate and reloads it on
-  SIGUSR2.
+  SIGUSR2. Then the 443 front: the node's Caddy image (built from `caddy/`) on the node's
+  `Caddyfile` gets its certificate by TLS-ALPN-01 from Pebble (Let's Encrypt's test CA, which checks
+  port 443 as Let's Encrypt does) through the front; a client with the node's name as SNI on 443
+  completes a TURN Allocate (and with ALPN `stun.turn`), another node's credential is refused, and
+  HTTPS and a WSS upgrade on the same port still reach Caddy (`test/turn443_probe.py`).
 - `infra/node/test/systemd-test.sh` (Docker `--privileged`; CI job `node image`): every unit passes
   `systemd-analyze verify`, and under real systemd a boot that fails its first attempt (no metadata
   service) succeeds on the 10 s retry, after which `Upholds=` starts the server, Caddy and coturn units.

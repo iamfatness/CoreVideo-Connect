@@ -27,10 +27,11 @@ cd /root/src
 git checkout --quiet --detach "$REF"
 [[ "$(git rev-parse HEAD)" == "$REF" ]]
 
-# Images: ours built here, third-party by digest, all tagged :node for the units (--pull=never).
+# Images: ours built here (server, Caddy), coturn by digest, all tagged :node for the units (--pull=never).
 docker build -f infra/node/Dockerfile --build-arg GIT_SHA="$REF" -t corevideo-connect/server:node .
-docker pull -q "@CADDY_IMAGE@"
-docker tag "@CADDY_IMAGE@" corevideo-connect/caddy:node
+# Caddy with the layer4 app (TURN over TLS on 443), built here from pinned versions and digests.
+docker build -t corevideo-connect/caddy:node infra/node/caddy
+docker run --rm corevideo-connect/caddy:node caddy list-modules | grep -qx caddy.listeners.layer4
 docker pull -q "@COTURN_IMAGE@"
 docker tag "@COTURN_IMAGE@" corevideo-connect/coturn:node
 smoke=$(docker run --rm corevideo-connect/server:node 2>&1 || true)

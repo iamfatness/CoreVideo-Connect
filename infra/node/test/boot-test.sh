@@ -8,9 +8,13 @@
 #
 #   infra/node/test/boot-test.sh        (needs Docker; from anywhere)
 #
-# Checks: first boot bootstraps once and writes root-only files; a second boot (stop/start, new
-# IPs, the Worker now refusing the spent code) never bootstraps again and picks up the new
-# addresses; a first boot with a spent code fails loudly; a damaged node.env fails loudly.
+# Checks: first boot bootstraps once (declaring the image's caps) and writes root-only files; a
+# second boot (stop/start, new IPs, the Worker now refusing the spent code) never bootstraps again
+# and picks up the new addresses; a first boot with a spent code fails loudly; a Worker from before
+# caps is asked again without them; a bad capability or a damaged node.env fails loudly. Then the
+# 443 front: the node's Caddyfile in the node's Caddy image gets its certificate by TLS-ALPN-01 from
+# Pebble through the front, and a client with the node's name as SNI on 443 completes a TURN
+# Allocate while HTTPS and a WSS upgrade on the same port still reach Caddy (turn443_probe.py).
 
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -48,7 +52,10 @@ grep -qx "external-ip=203.0.113.10/10.0.1.10" $r/turnserver.conf || fail "turn e
 grep -qx "allowed-peer-ip=203.0.113.10" $r/turnserver.conf || fail "turn peer"
 grep -qx "static-auth-secret=TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT_" $r/turnserver.conf || fail "turn secret"
 grep -qE "@[A-Z_]+@" $r/turnserver.conf && fail "unfilled placeholder"
-grep -qx "user-quota=48" $r/turnserver.conf && grep -qx "total-quota=1200" $r/turnserver.conf || fail "turn quotas"
+grep -qx "user-quota=64" $r/turnserver.conf && grep -qx "total-quota=1600" $r/turnserver.conf || fail "turn quotas"
+grep -qx "CONNECT_TURN_TCP=10.0.1.10:3478" $r/caddy.env || fail "caddy sends TURN to coturn on the private address"
+# The image declares the 443 front (node.conf) in its one bootstrap request.
+grep -qxF "{\"code\":\"abcdefghijklmnopqrstuvwxyz\",\"caps\":[\"turns_443\"]}" $st/bootstrap-calls || fail "bootstrap declares caps"
 echo "first boot ok"
 
 # Stop/start: new addresses, the code is spent (the Worker would answer 401), tmpfs /run is empty.
@@ -57,6 +64,7 @@ rm -rf $r; echo 198.51.100.20 > $st/public-ip; echo 10.0.1.20 > $st/private-ip; 
 [ "$(wc -l < $st/bootstrap-calls)" = 1 ] || fail "second boot must not bootstrap"
 grep -qx CONNECT_PUBLIC_IP=198.51.100.20 $r/server.env || fail "new public ip"
 grep -qx "allowed-peer-ip=198.51.100.20" $r/turnserver.conf || fail "new turn peer"
+grep -qx "CONNECT_TURN_TCP=10.0.1.20:3478" $r/caddy.env || fail "new caddy turn address"
 echo "second boot ok"
 
 # A spent code on a fresh disk fails at once (401 is not retried).
@@ -66,6 +74,25 @@ grep -q "bootstrap refused: HTTP 401" /tmp/err || fail "401 message"
 [ ! -e $s/node.env ] || fail "no node.env after a refusal"
 echo "spent code fails ok"
 
+# A Worker from before caps refuses them (400, code not claimed): asked again without them.
+rm -rf $s $r $st/bootstrap-calls; echo 200 > $st/bootstrap-status; touch $st/bootstrap-refuses-caps
+/node/boot.sh 2>/tmp/err || { cat /tmp/err; fail "boot against a Worker from before caps"; }
+[ "$(wc -l < $st/bootstrap-calls)" = 2 ] || fail "two bootstrap requests"
+[ "$(tail -n 1 $st/bootstrap-calls)" = "{\"code\":\"abcdefghijklmnopqrstuvwxyz\"}" ] || fail "second request without caps"
+grep -q "refused caps" /tmp/err || fail "caps refusal logged"
+rm $st/bootstrap-refuses-caps
+echo "older Worker ok"
+
+# A malformed capability in node.conf fails loudly before any request.
+rm -rf $s $r $st/bootstrap-calls
+sed -i "s/^CONNECT_NODE_CAPS=.*/CONNECT_NODE_CAPS=\"turns_443 Bad\"/" /etc/corevideo-connect/node.conf
+if /node/boot.sh 2>/tmp/err; then fail "bad capability must fail"; fi
+grep -q "not a capability name" /tmp/err || fail "bad capability message"
+[ ! -e $st/bootstrap-calls ] || fail "no request with a bad capability"
+cp /node/node.conf /etc/corevideo-connect/node.conf
+sed -i "s|^CONNECT_WORKER_URL=.*|CONNECT_WORKER_URL=http://127.0.0.1:8787|" /etc/corevideo-connect/node.conf
+echo "bad capability fails ok"
+
 # A damaged node.env fails.
 mkdir -p $s; echo CONNECT_NODE_ID=x > $s/node.env
 if /node/boot.sh 2>/tmp/err; then fail "damaged node.env must fail"; fi
@@ -73,7 +100,7 @@ grep -q damaged /tmp/err || fail "damaged message"
 echo "damaged node.env fails ok"
 
 # turn-certs.sh: no certificate yet -> mark; certificate appears -> copied for coturn.
-rm -rf $s $r; echo 200 > $st/bootstrap-status; rm $st/bootstrap-calls; /node/boot.sh 2>/dev/null
+rm -rf $s $r; echo 200 > $st/bootstrap-status; rm -f $st/bootstrap-calls; /node/boot.sh 2>/dev/null
 export CONNECT_DOCKER=true
 /node/turn-certs.sh --wait 0
 [ -e $r/turn-started-without-tls ] && fail "no mark without --wait"
@@ -95,12 +122,22 @@ work="$repo/target/node-boot-test"
 rm -rf "$work"
 mkdir -p "$work/tls"
 cp "$node/turnserver.conf" "$work/turnserver.conf.in"
-trap 'docker rm -f connect-turn-test >/dev/null 2>&1 || true' EXIT
+net=connect-node-test
+H=n-abcdefghijklmnop.connect.corevideo.io
+cleanup() {
+	docker rm -f connect-turn-test connect-caddy-test connect-pebble-test >/dev/null 2>&1 || true
+	docker network rm "$net" >/dev/null 2>&1 || true
+}
+cleanup
+trap cleanup EXIT
+# A network of its own: Docker's DNS there resolves the node's name (an alias of the coturn
+# container, whose network namespace Caddy shares) for Pebble's TLS-ALPN-01 check below.
+docker network create "$net" >/dev/null
 docker run --rm --user 0 -v "$(hostpath "$work/tls"):/out" --entrypoint sh "$COTURN_IMAGE" -c \
 	'cd /out && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=turn.test -keyout key.pem -out cert.pem 2>/dev/null && chmod 444 key.pem cert.pem'
 # The container's own address stands in for the node's public and private IPv4 (coturn refuses
 # loopback peers whatever the config says), rendered as boot.sh does.
-docker run -d --name connect-turn-test -v "$(hostpath "$work"):/w:ro" --entrypoint sh "$COTURN_IMAGE" -c '
+docker run -d --name connect-turn-test --network "$net" --network-alias "$H" -v "$(hostpath "$work"):/w:ro" --entrypoint sh "$COTURN_IMAGE" -c '
 ip=$(hostname -i | cut -d" " -f1)
 sed -e "s/@PUBLIC_IP@/$ip/g; s/@PRIVATE_IP@/$ip/g; s/@HOST@/turn.test/g; s/@REALM@/connect.test/g" \
     -e "s/@TURN_SECRET@/TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT_/g" -e "s|/etc/coturn/tls/|/w/tls/|"     /w/turnserver.conf.in >/tmp/turnserver.conf
@@ -167,4 +204,58 @@ if echo "$logs" | grep -iE "unknown (option|parameter)|Bad configuration|depreca
 	exit 1
 fi
 echo "coturn ok"
+
+echo "== 443 front: Caddy with layer4 (infra/node/caddy/Dockerfile) on the node's Caddyfile"
+# TURN over TLS shares 443 with WSS, HTTPS and the ACME TLS-ALPN-01 challenge (README "TURN over TLS
+# on 443"). The Caddyfile is the node's own; only its ACME directory is Pebble (Let's Encrypt's test
+# CA), which validates TLS-ALPN-01 by connecting to the name on 443 exactly as Let's Encrypt does,
+# so a certificate issued here proves renewal still works through the front.
+docker build -q -t corevideo-connect/caddy:test "$(hostpath "$node/caddy")" >/dev/null
+docker create --name connect-pebble-test --network "$net" --network-alias pebble \
+	-e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 -v "$(hostpath "$work"):/w:ro" \
+	"$PEBBLE_IMAGE" -config /w/pebble.json -dnsserver 127.0.0.11:53 >/dev/null
+docker cp connect-pebble-test:/test/certs/pebble.minica.pem "$(hostpath "$work/pebble.minica.pem")"
+cat >"$work/pebble.json" <<'EOF'
+{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+ "certificate": "test/certs/localhost/cert.pem", "privateKey": "test/certs/localhost/key.pem",
+ "httpPort": 5002, "tlsPort": 443, "ocspResponderURL": "", "externalAccountBindingRequired": false}}
+EOF
+docker start connect-pebble-test >/dev/null
+# The node's Caddyfile with only the ACME directory changed (and checked to have changed).
+sed -e 's|^\([[:space:]]*\)disable_http_challenge$|&\n\1dir https://pebble:14000/dir\n\1trusted_roots /w/pebble.minica.pem|' \
+	"$node/Caddyfile" >"$work/Caddyfile"
+grep -q "dir https://pebble:14000/dir" "$work/Caddyfile" || {
+	echo "FAIL: the Caddyfile has no ACME issuer block to point at Pebble"
+	exit 1
+}
+ip=$(docker exec connect-turn-test sh -c 'hostname -i | cut -d" " -f1')
+docker run -d --name connect-caddy-test --network container:connect-turn-test \
+	-e CONNECT_NODE_HOST="$H" -e CONNECT_TURN_TCP="$ip:3478" \
+	-v "$(hostpath "$work/Caddyfile"):/etc/caddy/Caddyfile:ro" -v "$(hostpath "$work"):/w:ro" \
+	corevideo-connect/caddy:test >/dev/null
+for _ in $(seq 300); do
+	docker logs connect-caddy-test 2>&1 | grep -q "certificate obtained successfully" && break
+	sleep 0.2
+done
+docker logs connect-caddy-test 2>&1 | grep -q "certificate obtained successfully" || {
+	docker logs connect-caddy-test 2>&1 | tail -20
+	echo "FAIL: no certificate by TLS-ALPN-01 through the 443 front"
+	exit 1
+}
+echo "ACME TLS-ALPN-01 through the front ok"
+# A client in the node's network namespace: TURN over TLS on 443 with the node's name as SNI, and
+# HTTPS and a WSS upgrade on the same port (turn443_probe.py; a stand-in backend on 127.0.0.1:8080).
+docker run --rm --network container:connect-turn-test -v "$(hostpath "$here"):/t:ro" -v "$(hostpath "$work"):/w:ro" \
+	"$AL2023_TEST_IMAGE" bash -euo pipefail -c "
+dnf install -y -q python3 >/dev/null
+curl -sf --cacert /w/pebble.minica.pem https://pebble:15000/roots/0 >/tmp/root.pem
+python3 /t/turn443_probe.py backend & sleep 0.5
+python3 /t/turn443_probe.py check 127.0.0.1 443 $H /tmp/root.pem TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT_"
+# Allowed: the layer4 matcher logs a connection closed before its first byte as an error ("EOF");
+# every TLS-ALPN-01 validation does that (the challenge is the handshake alone).
+if docker logs connect-caddy-test 2>&1 | grep '"level":"error"' | grep -v '"msg":"matching connection".*"error":"EOF"'; then
+	echo "FAIL: Caddy logged an error"
+	exit 1
+fi
+echo "443 front: no Caddy errors"
 echo ALL NODE CHECKS PASSED

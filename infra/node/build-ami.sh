@@ -13,8 +13,8 @@
 #   2. A builder security group with no inbound rules (tag corevideo-connect=builder).
 #   3. A builder instance (tag corevideo-connect=builder; IMDSv2 only; no key pair, no instance
 #      profile, so nothing can log in) whose user data clones the public repository at --ref,
-#      builds the connect-server image (infra/node/Dockerfile), pulls Caddy and coturn by digest
-#      (infra/node/images.env), installs Docker, the units and scripts, cleans up and powers off.
+#      builds the connect-server image (infra/node/Dockerfile) and Caddy with layer4
+#      (infra/node/caddy/Dockerfile), pulls coturn by digest (infra/node/images.env), installs Docker, the units and scripts, cleans up and powers off.
 #      Success or failure is written to the serial console (CONNECT-AMI-BUILD-OK/FAILED <ref>).
 #   4. create-image from the stopped builder (tags corevideo-connect=node, corevideo-connect-ref),
 #      then the builder and its security group are deleted. On any failure the builder is
@@ -109,7 +109,7 @@ scratch="$repo/target/node-ami"
 mkdir -p "$scratch"
 userdata="$scratch/builder-user-data.sh"
 sed -e "s|@REF@|$REF|g" -e "s|@REPO_URL@|$REPO_URL|g" \
-	-e "s|@CADDY_IMAGE@|$CADDY_IMAGE|g" -e "s|@COTURN_IMAGE@|$COTURN_IMAGE|g" \
+	-e "s|@COTURN_IMAGE@|$COTURN_IMAGE|g" \
 	"$here/builder-user-data.sh" >"$userdata"
 if grep -q '@[A-Z_]*@' "$userdata"; then
 	echo "builder user data has unfilled values" >&2

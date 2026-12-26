@@ -236,7 +236,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   -> `MediaLost`; bad token -> `Refused(BadToken)` with the pipe, which joins again).
   Task 3, TURN (`src/net/turn.rs`, spec 8 "TURN in the core"): every URL in `ice`
   (`TurnUrl::parse`: `turn:host[:port][?transport=udp|tcp]` -> Udp/Tcp 3478, `turns:host[:port]` ->
-  Tls 5349) is resolved before `Hello` and gets one allocation, all in parallel with the direct
+  Tls 5349 by default, any port, so the node's `turns:host:443` needs nothing here) is resolved before `Hello` and gets one allocation, all in parallel with the direct
   path; media that connects by none of them within the 10 s connect window is
   `JoinError::MediaTimeout` (the client maps it to `MediaBlocked`, no retry). `TurnAlloc` is sans-IO
   over `turn-client-proto =0.8.0` (checked against decision 3: RFC 8656 long-term credentials,
@@ -268,7 +268,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   config on loopback, `allow-loopback-peers`, `allowed-peer-ip=127.0.0.1`, lifetime 600 s), a CA +
   leaf from rcgen, credentials minted as `turn.ts` does: relay-only UDP hears and is heard (>= 90%),
   UDP blocked -> `RelayTcp`, UDP blocked with only TLS -> `RelayTls` (core path p95 printed, not
-  gated), everything blocked -> `MediaTimeout` 10-11 s after the join started, and a 660 s
+  gated), `tls_443_only_when_everything_else_blocked` (the Worker's four URLs, coturn's own ports moved
+  so only the node's 443 front answers: the node's Caddy image, built from `infra/node/caddy` when
+  missing, running the node's own `infra/node/Caddyfile` with the ACME issuer swapped for the test
+  certificate, on 8443 -> `RelayTls`, >= 90% both ways), everything blocked -> `MediaTimeout` 10-11 s after the join started, and a 660 s
   relay-only session across the 540 s refresh and the first lifetime's end keeps hearing.
   `turn-client-proto` ignores a Refresh answer granting under 600 s (its minimum lifetime), so a
   server capping allocations below 10 min would lose the relay at expiry (then `MediaLost`); the
@@ -559,7 +562,9 @@ The plan's "Shared interfaces" section is the contract between crates and servic
 API (`POST /internal/nodes/:id/report` every 10 s; `POST /internal/drain` answers `200 {drained: true}`
 only with zero sessions, after which the node refuses `Hello` with `ErrorCode::Draining`, else
 `409 {sessions}`; `POST /internal/undrain`; the node secret and TURN secret come from
-`POST /internal/nodes/bootstrap {code}` → `{node_id, secret, turn_secret}`; node `GET /internal/stats`; join
+`POST /internal/nodes/bootstrap {code, caps?}` → `{node_id, secret, turn_secret}` (`caps`: what the image
+serves, from `node.conf` `CONNECT_NODE_CAPS`; known `turns_443` sets `nodes.turns_443`, unknown names are
+ignored, a malformed list is 400 before the code is claimed and `boot.sh` asks again without it); node `GET /internal/stats`; join
 answers `{node, token, ice}`).
 Change the plan and the code together.
 
@@ -567,18 +572,26 @@ Note: `cargo test --workspace` unifies connect-server's dev-dependency features,
 feature-off test (`test_key_refused.rs`) runs only in CI's separate `cargo test -p connect-auth` step.
 
 The node binary reads its secret from `CONNECT_NODE_SECRET` in the environment; `infra/node/boot.sh`
-fills it by calling `POST /internal/nodes/bootstrap {code}` (the binary has no bootstrap client).
+fills it by calling `POST /internal/nodes/bootstrap {code, caps}` (the binary has no bootstrap client).
 
 `infra/aws/` holds the Connect-only IAM policy (`iam-policy.json`, checked by `test/alloc/aws.test.ts`) and
 the launch template and DNS notes. `infra/node/` is the cloud node (README there): `Dockerfile`
 (multi-stage, distroless, `nonroot`), `boot.sh` (IMDSv2 user data -> bootstrap -> root-only
 `/var/lib/corevideo-connect/node.env`; per boot `/run/corevideo-connect/{server.env,caddy.env,turnserver.conf}`),
-`Caddyfile` (TLS-ALPN-01 on 443, `/ws` and `/internal/*` to 127.0.0.1:8080), `turnserver.conf` (coturn,
-REST shared secret, relays only to the node's own mixer, user-quota 48 / total-quota 1200),
-`turn-certs.sh`, `systemd/` units (all three images baked into the AMI, `--pull=never`), `images.env` (Caddy and coturn by digest), `build-ami.sh` and
+`Caddyfile` (TLS-ALPN-01 on 443, `/ws` and `/internal/*` to 127.0.0.1:8080; TURN over TLS on 443, Task 3b:
+Caddy terminates TLS, then the layer4 listener wrapper sends a connection whose first byte is 0x00-0x3f (a
+STUN message) as plain TCP to coturn's 3478 on the private address (`caddy.env` `CONNECT_TURN_TCP`) and
+lets everything else fall through to the HTTP server; `protocols h1`; ALPN `http/1.1 stun.turn`;
+`matching_timeout 5m`), `caddy/Dockerfile` (Caddy 2.11.9 + `github.com/mholt/caddy-l4` v0.1.3 by xcaddy,
+base images by digest, built on the AMI builder), `turnserver.conf` (coturn,
+REST shared secret, relays only to the node's own mixer, user-quota 64 / total-quota 1600: 4 allocations per peer connection),
+`turn-certs.sh`, `systemd/` units (all three images baked into the AMI, `--pull=never`), `images.env` (coturn by digest; test-only AL2023 and Pebble), `build-ami.sh` and
 `launch-template.sh` (AWS; `--dry-run` prints every call, `--yes` runs; neither: refuse), and
-`test/boot-test.sh` (Docker only; CI job `node image`). TURN credentials for join answers: `src/turn.ts`
-in the Worker (24 h, per node); the web client passes `ice` to its `RTCPeerConnection`
+`test/boot-test.sh` (Docker only; CI job `node image`; also the 443 front: a real TLS-ALPN-01 issuance from
+Pebble through it, then `test/turn443_probe.py`: a TURN Allocate with the node's name as SNI on 443, and HTTPS
+and a WSS upgrade on the same port). TURN credentials for join answers: `src/turn.ts`
+in the Worker (24 h, per node; `turns:<node>:443?transport=tcp` last only for a node with `nodes.turns_443`,
+migration 0008, so an older image is never advertised it); the web client passes `ice` to its `RTCPeerConnection`
 (`web/src/net/session.ts` `peerConfig`). Real-time scheduling: `crates/connect-server/src/media/clock.rs`
 (Linux `SCHED_FIFO` for media and `udp-rx`, 1 µs timer slack on media, encode pool `SCHED_OTHER` (set, not inherited) sized
 one per core (a media thread blocks while its encodes run); Windows time-critical, encode pool one step below; macOS Mach
@@ -655,7 +668,7 @@ screenshots as the `e2e-browser` artifact), and the `node image` job (ubuntu: bu
 pushed, and runs `infra/node/test/boot-test.sh`), and the `node capacity smoke` job (ubuntu: release
 `load-node` pinned to 2 CPUs, `connect-load --step 100 --max 100 --limit-pct 1 --require 100`; the code
 before shared encoders failed it; then 60 clients with `--distinct-mixes --require 60`), and the `core turn` job
-(ubuntu, gating: pulls the pinned coturn image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features
+(ubuntu, gating: pulls the pinned coturn image, builds the node's Caddy image, `CONNECT_TURN_TEST=1 cargo test -p connect-core --features
 test-roots --test turn_e2e -- --show-output`). ubuntu, windows, worker, web and core turn gate merges; the macOS job is advisory (`continue-on-error`). Gate on the ubuntu, windows, worker, web and core turn
 job checks, not the workflow conclusion: when no macOS runner is acquired the run reads `failure`.
 Rust is pinned to 1.100.1 (`rust-toolchain.toml` and CI); bump both together. Actions are pinned by commit SHA.

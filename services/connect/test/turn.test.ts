@@ -74,12 +74,48 @@ describe("turn credentials", () => {
   });
 
   it("ice_servers_name_the_node_coturn_on_udp_tcp_and_tls", async () => {
+    // A node without the 443 front (no row here, or turns_443 = 0: an AMI before it) gets three URLs.
     const ice = await iceServers(env, NODE_URL, "mb_abcdefghijklmnop", T0);
     expect(ice).toHaveLength(1);
     expect(ice[0]!.urls).toEqual([`turn:${HOST}:3478?transport=udp`, `turn:${HOST}:3478?transport=tcp`, `turns:${HOST}:5349?transport=tcp`]);
     expect(ice[0]!.username).toBe(`${T0 + TURN_TTL_S}:mb_abcdefghijklmnop`);
     expect(ice[0]!.credential).toBe(await coturn(await turnSecret(env.NODE_SECRET_KEY, NODE_ID), ice[0]!.username));
     expect(await iceServers(env, "wss://node.test", "mb_abcdefghijklmnop", T0)).toEqual([]);
+  });
+});
+
+/** A node row for NODE_ID, as bootstrap leaves it (turns_443 from the AMI's caps). */
+async function cloudNode(turns443: 0 | 1): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO nodes (id, region, name, state, capacity, turns_443, state_since, created_at)
+     VALUES (?1, 'us-east-1', ?2, 'running', 100, ?3, ?4, ?4)
+     ON CONFLICT (id) DO UPDATE SET turns_443 = excluded.turns_443`,
+  )
+    .bind(NODE_ID, HOST, turns443, T0)
+    .run();
+}
+
+describe("turn over tls on 443", () => {
+  it("ice_servers_add_turns_443_last_only_for_a_node_that_serves_it", async () => {
+    const three = [`turn:${HOST}:3478?transport=udp`, `turn:${HOST}:3478?transport=tcp`, `turns:${HOST}:5349?transport=tcp`];
+    await cloudNode(0);
+    expect((await iceServers(env, NODE_URL, "mb_abcdefghijklmnop", T0))[0]!.urls).toEqual(three);
+    await cloudNode(1);
+    const ice = await iceServers(env, NODE_URL, "mb_abcdefghijklmnop", T0);
+    expect(ice).toHaveLength(1);
+    // The 443 front is the last resort: after UDP, TCP and TLS 5349, same credential.
+    expect(ice[0]!.urls).toEqual([...three, `turns:${HOST}:443?transport=tcp`]);
+    expect(ice[0]!.credential).toBe(await coturn(await turnSecret(env.NODE_SECRET_KEY, NODE_ID), ice[0]!.username));
+  });
+
+  it("guest_join_on_a_443_node_carries_four_urls", async () => {
+    await cloudNode(1);
+    const deps = testDeps({ placer: new ScriptedPlacer([{ state: "ready", node: NODE_URL }]) });
+    const s = await seedShow(deps);
+    const link = await createLink(deps, s);
+    const body = (await (await post(deps, "/api/guest", { code: link.code, name: "A" })).json()) as { ice: Ice[] };
+    expect(body.ice[0]!.urls).toHaveLength(4);
+    expect(body.ice[0]!.urls[3]).toBe(`turns:${HOST}:443?transport=tcp`);
   });
 });
 

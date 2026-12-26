@@ -90,6 +90,8 @@ async fn node() -> TestNode {
 struct Coturn {
     name: String,
     secret: String,
+    /// Its config and certificate (`cert.pem`, `key.pem`, trusted through `test-roots`).
+    dir: PathBuf,
 }
 
 impl Drop for Coturn {
@@ -126,6 +128,11 @@ fn certificates(dir: &std::path::Path) {
 }
 
 fn start_coturn() -> Coturn {
+    start_coturn_on(3478, 5349)
+}
+
+/// coturn listening on `tcp_udp` (TURN over UDP and TCP) and `tls` instead of 3478 and 5349.
+fn start_coturn_on(tcp_udp: u16, tls: u16) -> Coturn {
     let tag = format!(
         "{}-{}",
         std::process::id(),
@@ -148,6 +155,12 @@ fn start_coturn() -> Coturn {
     ))
     .unwrap()
     .replace("@SECRET@", &secret);
+    let ports = format!("\nlistening-port={tcp_udp}\ntls-listening-port={tls}\n");
+    let conf = conf.replace("\nlistening-port=3478\ntls-listening-port=5349\n", &ports);
+    assert!(
+        conf.contains(&ports),
+        "coturn.conf.tmpl names its two listening ports"
+    );
     std::fs::write(dir.join("turnserver.conf"), conf).unwrap();
     let name = format!("connect-turn-e2e-{tag}");
     let out = Command::new("docker")
@@ -171,9 +184,9 @@ fn start_coturn() -> Coturn {
         "docker run coturn: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let c = Coturn { name, secret };
+    let c = Coturn { name, secret, dir };
     let deadline = Instant::now() + Duration::from_secs(20);
-    for port in [3478u16, 5349] {
+    for port in [tcp_udp, tls] {
         while TcpStream::connect_timeout(
             &SocketAddr::from(([127, 0, 0, 1], port)),
             Duration::from_millis(200),
@@ -207,6 +220,8 @@ fn credential(secret: &str, member: &str) -> (String, String) {
 const UDP: &str = "turn:127.0.0.1:3478?transport=udp";
 const TCP: &str = "turn:127.0.0.1:3478?transport=tcp";
 const TLS: &str = "turns:localhost:5349?transport=tcp";
+/// The node's 443 front (on 8443 here: binding 443 needs root on a developer machine).
+const FRONT: &str = "turns:localhost:8443?transport=tcp";
 
 fn ice(c: &Coturn, member: &str, urls: &[&str]) -> Vec<IceServer> {
     let (username, credential) = credential(&c.secret, member);
@@ -215,6 +230,106 @@ fn ice(c: &Coturn, member: &str, urls: &[&str]) -> Vec<IceServer> {
         username,
         credential,
     }]
+}
+
+// --- the node's 443 front ------------------------------------------------------------------------
+
+/// The node's Caddy (image from `infra/node/caddy`, built here when missing) running the node's
+/// own `infra/node/Caddyfile` on 127.0.0.1:8443; removed on drop.
+struct Front {
+    name: String,
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &self.name])
+            .output();
+    }
+}
+
+fn caddy_image() -> &'static str {
+    const IMAGE: &str = "corevideo-connect/caddy:test";
+    let have = Command::new("docker")
+        .args(["image", "inspect", IMAGE])
+        .output()
+        .expect("docker image inspect");
+    if !have.status.success() {
+        let ctx = concat!(env!("CARGO_MANIFEST_DIR"), "/../../infra/node/caddy");
+        let out = Command::new("docker")
+            .args(["build", "-q", "-t", IMAGE, ctx])
+            .output()
+            .expect("docker build");
+        assert!(
+            out.status.success(),
+            "docker build {ctx}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    IMAGE
+}
+
+/// The node's Caddyfile with the ACME issuer swapped for this test's certificate (the only change:
+/// the listener wrapper that splits TURN from HTTP is the node's, byte for byte), sending TURN to
+/// coturn's TCP listener on `turn_tcp`.
+fn start_front(turn: &Coturn, turn_tcp: u16) -> Front {
+    let node = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../infra/node/Caddyfile"
+    ))
+    .unwrap()
+    .replace("\r\n", "\n");
+    let acme = "\ttls {\n";
+    let issuer = "\t\tissuer acme {\n\t\t\tdisable_http_challenge\n\t\t}\n";
+    assert!(
+        node.contains(acme) && node.contains(issuer),
+        "infra/node/Caddyfile has its tls block with the ACME issuer"
+    );
+    let conf = node
+        .replace(
+            acme,
+            "\ttls /etc/caddy-test/cert.pem /etc/caddy-test/key.pem {\n",
+        )
+        .replace(issuer, "");
+    std::fs::write(turn.dir.join("Caddyfile"), conf).unwrap();
+    let name = format!("{}-front", turn.name);
+    let out = Command::new("docker")
+        .args(["run", "-d", "--rm", "--network", "host", "--name", &name])
+        .args([
+            "-e",
+            "CONNECT_NODE_HOST=localhost",
+            "-e",
+            "CONNECT_HTTPS_PORT=8443",
+        ])
+        .arg("-e")
+        .arg(format!("CONNECT_TURN_TCP=127.0.0.1:{turn_tcp}"))
+        .arg("-v")
+        .arg(format!("{}:/etc/caddy-test:ro", turn.dir.display()))
+        .arg("-v")
+        .arg(format!(
+            "{}:/etc/caddy/Caddyfile:ro",
+            turn.dir.join("Caddyfile").display()
+        ))
+        .arg(caddy_image())
+        .output()
+        .expect("docker run caddy");
+    assert!(
+        out.status.success(),
+        "docker run caddy: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let front = Front { name };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], 8443)),
+        Duration::from_millis(200),
+    )
+    .is_err()
+    {
+        assert!(Instant::now() < deadline, "caddy listening on 8443");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    front
 }
 
 // --- clients ----------------------------------------------------------------------------------
@@ -466,6 +581,28 @@ async fn tls_only_when_udp_blocked() {
     .await;
     assert_eq!(core.session.media_path(), Some(MediaPath::RelayTls));
     both_ways(&node, core, 20, "UDP blocked, TLS 5349 relay").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_443_only_when_everything_else_blocked() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    // coturn's own listeners moved off 3478 and 5349, so of the Worker's four URLs for a node with
+    // the 443 front only the front answers (UDP is dropped too): the network that allows only 443.
+    let turn = start_coturn_on(3480, 5351);
+    let _front = start_front(&turn, 3480);
+    let node = node().await;
+    let core = core(
+        node.ws,
+        ice(&turn, C1, &[UDP, TCP, TLS, FRONT]),
+        TestNet::BlockUdp,
+        probe_source(),
+    )
+    .await;
+    assert_eq!(core.session.media_path(), Some(MediaPath::RelayTls));
+    both_ways(&node, core, 20, "only the 443 front, TLS relay").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

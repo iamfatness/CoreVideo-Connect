@@ -135,7 +135,9 @@ jobs:
   # Cloud node image (infra/node/): builds the connect-server image exactly as the AMI builder
   # does (never pushed anywhere), checks it refuses to start unconfigured, and runs the boot test
   # (boot.sh and turn-certs.sh in Amazon Linux 2023 against a fake IMDS and Worker; coturn on the
-  # rendered config with TURN REST credentials minted as the Worker mints them).
+  # rendered config with TURN REST credentials minted as the Worker mints them; the 443 front:
+  # the node's Caddy image and Caddyfile get a certificate by TLS-ALPN-01 from Pebble, then carry
+  # TURN over TLS, HTTPS and WSS on the same port).
   node-image:
     name: node image
     runs-on: ubuntu-latest
@@ -199,8 +201,9 @@ jobs:
         run: cat load-node.log || true
 
   # connect-core over TURN (phase 2 plan Task 3): a real coturn (the node AMI's pinned image) with
-  # host networking, relay-only UDP, TCP and TLS 5349 joins, MediaBlocked after one 10 s window,
-  # and a 150 s session across an allocation refresh. Gates merges.
+  # host networking, relay-only UDP, TCP and TLS 5349 joins, TLS through the node's 443 front (the
+  # node's Caddy image and Caddyfile, Task 3b) when nothing else answers, MediaBlocked after one
+  # 10 s window, and a 660 s session across an allocation refresh. Gates merges.
   core-turn:
     name: core turn
     runs-on: ubuntu-latest
@@ -211,6 +214,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Pull the pinned coturn image
         run: docker pull "$(grep '^COTURN_IMAGE=' infra/node/images.env | cut -d= -f2)"
+      - name: Build the node's Caddy image (443 front)
+        run: docker build -q -t corevideo-connect/caddy:test infra/node/caddy
       - name: TURN e2e
         env:
           CONNECT_TURN_TEST: "1"
