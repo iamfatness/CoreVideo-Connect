@@ -295,8 +295,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   drives the TS reducer through 12 scripts and writes `tests/fixtures/panel-parity.json`
   (`REGENERATE=1 npm test -w web -- parity`; without it the test fails when the file is stale);
   `tests/panel.rs` `parity_fixture_matches` replays every event in Rust and must match the outbound
-  messages, Gate 1 and the serialized state after each one (numbers by value; NaN in an event is
-  written as null and read as NaN). `tests/panel.rs` also ports every `panel.test.ts` test under the
+  messages, Gate 1 and the serialized state after each one (numbers by value; a NaN `level_db` or `pan`
+  in an event is written as null and read back as NaN; every `at` must be finite). `tests/panel.rs` also ports every `panel.test.ts` test under the
   same name, plus `route_lost_releases_every_key`, `snapshot_orders_strips_by_show` and
   `event_storm_never_panics` (20,000 random events with unknown ids and non-finite numbers)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over

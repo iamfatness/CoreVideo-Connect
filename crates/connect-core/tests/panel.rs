@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use connect_core::panel::{
-    Call, CallDir, CallPhase, FeedListen, KeyState, Link, Listen, Mic, PanelEvent, PanelInput,
+    Call, CallDir, CallPhase, FeedListen, KeyState, LinkState, Listen, Mic, PanelEvent, PanelInput,
     PanelState, RING_TIMEOUT_MS, SIGNAL_FLASH_MS, TAP_LATCH_MS, Talk, Tally, active_call,
     call_signal_flashing, call_signal_from, can_talk, ifb_to_me, outbound, reduce, ringing_from,
     snapshot, strip_channel, tx_enabled,
@@ -456,7 +456,7 @@ fn reducer_connection_lost_releases_all_keys() {
     s = run(s, &[PanelEvent::CallPress { call: 4, at: 0.0 }]).s;
     assert!(tx_enabled(&s));
     let r = run(s, &[PanelEvent::ConnectionLost]);
-    assert_eq!(r.s.link, Link::Lost);
+    assert_eq!(r.s.link, LinkState::Lost);
     assert!(r.s.talk.is_empty());
     assert!(r.s.calls.is_empty());
     assert!(r.s.talking.is_empty());
@@ -1097,7 +1097,7 @@ fn reducer_call_signal_holds_until_acknowledged() {
         &[srv(error(ErrorCode::RateLimited, "call signal"), 0.0)],
     );
     assert_eq!(r.s.signal_refused, Some(2));
-    assert_eq!(r.s.link, Link::Up);
+    assert_eq!(r.s.link, LinkState::Up);
     assert_eq!(
         run(
             r.s,
@@ -1294,7 +1294,7 @@ fn route_lost_releases_every_key() {
     // Calls stay up.
     assert_eq!(r.s.calls.len(), 1);
     assert_eq!(r.s.calls[0].state, CallPhase::Active);
-    assert_eq!(r.s.link, Link::Up);
+    assert_eq!(r.s.link, LinkState::Up);
     // The same as release_all, step for step.
     assert_eq!(
         reduce(&r.s, &PanelEvent::RouteLost),
@@ -1554,7 +1554,7 @@ fn event_storm_never_panics() {
             ),
             _ => {
                 // Come back: a fresh join after a lost link.
-                if s.link == Link::Lost {
+                if s.link == LinkState::Lost {
                     s = pro();
                 }
                 PanelEvent::Press { channel: 1, at: x }
@@ -1563,10 +1563,31 @@ fn event_storm_never_panics() {
         let next = reduce(&s, &e);
         let out = outbound(&s, &next);
         let _ = snapshot(&next, at);
-        if next.mic != Mic::Ok || next.link != Link::Up {
+        if next.mic != Mic::Ok || next.link != LinkState::Up {
             assert!(
                 !tx_enabled(&next),
                 "Gate 1 on without mic or link at {i}: {e:?}"
+            );
+        }
+        // Off, Esc and a lost route never leave a key open, from any state.
+        if matches!(e, PanelEvent::ReleaseAll | PanelEvent::RouteLost) {
+            assert!(!tx_enabled(&next), "a key stayed open after {e:?} at {i}");
+            assert!(next.talk.is_empty() && next.ifb_keys.is_empty() && next.all_talk.is_none());
+            assert!(next.reply_held.is_none() && next.calls.iter().all(|c| c.key.is_none()));
+            assert!(
+                out.iter().all(|m| matches!(
+                    m,
+                    ClientMsg::Key {
+                        action: KeyAction::Up | KeyAction::Unlatch,
+                        ..
+                    } | ClientMsg::IfbKey {
+                        action: KeyAction::Up | KeyAction::Unlatch,
+                        ..
+                    } | ClientMsg::AllTalk {
+                        action: KeyAction::Up | KeyAction::Unlatch
+                    } | ClientMsg::CallKey { down: false, .. }
+                )),
+                "{e:?} sent more than key releases: {out:?}"
             );
         }
         for m in &out {

@@ -5,7 +5,7 @@
 use connect_proto::{CallId, ChannelId, FeedId, IfbId, Reply, SessionId, TallyState};
 
 use super::{
-    CallDir, CallPhase, Link, Mic, PanelState, SIGNAL_EVERY_MS, Talk, call_signal_flashing,
+    CallDir, CallPhase, LinkState, Mic, PanelState, SIGNAL_EVERY_MS, Talk, call_signal_flashing,
     can_talk, ifb_to_me, keyed_sessions, name_of, ringing_from, tx_enabled,
 };
 
@@ -145,7 +145,7 @@ pub struct CrewSnapshot {
 pub struct PanelSnapshot {
     pub show_name: String,
     pub role: Option<String>,
-    pub link: Link,
+    pub link: LinkState,
     pub mic: Mic,
     /// Gate 1 ([`tx_enabled`]).
     pub tx: bool,
@@ -180,7 +180,7 @@ pub struct PanelSnapshot {
 
 /// The panel as drawn at `now` (the clock of the events' `at`).
 pub fn snapshot(s: &PanelState, now: f64) -> PanelSnapshot {
-    let up = s.link == Link::Up;
+    let up = s.link == LinkState::Up;
     let signal_locked = s.signal_sent_at.is_some_and(|t| now - t < SIGNAL_EVERY_MS);
     let strips = s
         .channels

@@ -43,8 +43,10 @@ pub const SIGNAL_FLASH_MS: f64 = 3_000.0;
 pub const SIGNAL_EVERY_MS: f64 = 3_000.0;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+/// The node link (TS `link: "up" | "lost"`). Not `Link`: that name would shadow SwiftUI's `Link`
+/// in the generated Swift.
 #[serde(rename_all = "snake_case")]
-pub enum Link {
+pub enum LinkState {
     Up,
     Lost,
 }
@@ -146,7 +148,7 @@ pub struct KillOut {
 /// in the same ascending order as a JS object's integer keys).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PanelState {
-    pub link: Link,
+    pub link: LinkState,
     pub mic: Mic,
     pub session: SessionId,
     pub member: MemberId,
@@ -211,7 +213,8 @@ pub struct PanelState {
 }
 
 /// A level or pan in an event: a number, or null for a non-finite one (JSON has no NaN; the parity
-/// fixture writes TS's NaN as null).
+/// fixture writes TS's NaN as null). Only `level_db` and `pan` read null this way; an `at` must be a
+/// number.
 fn num_or_nan<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
 }
@@ -465,7 +468,7 @@ impl PanelState {
         let empty_listen = BTreeMap::new();
         let empty_feeds = BTreeMap::new();
         PanelState {
-            link: Link::Up,
+            link: LinkState::Up,
             mic,
             session: w.session,
             member: w.member.clone(),
@@ -510,7 +513,7 @@ impl PanelState {
 
     /// Whether a key that opens the mic (IFB, all-talk) may be pressed now.
     fn can_key(&self) -> bool {
-        self.link == Link::Up && self.mic == Mic::Ok
+        self.link == LinkState::Up && self.mic == Mic::Ok
     }
 
     /// Every key that opens the mic, off (Off, Esc, a mic kill, a lost route).
@@ -681,7 +684,7 @@ impl PanelState {
             PanelEvent::Server { msg, at } => return self.server(msg, *at),
             PanelEvent::ConnectionLost => {
                 self.all_off();
-                self.link = Link::Lost;
+                self.link = LinkState::Lost;
                 self.calls.clear();
                 self.talking.clear();
                 self.ifb_talking.clear();
@@ -705,7 +708,7 @@ impl PanelState {
             }
             _ => {}
         }
-        if self.link != Link::Up {
+        if self.link != LinkState::Up {
             return;
         }
         match *e {
@@ -985,7 +988,7 @@ pub fn reduce(prev: &PanelState, e: &PanelEvent) -> PanelState {
 
 /// Whether a talk key on `ch` may be pressed now.
 pub fn can_talk(s: &PanelState, ch: ChannelId) -> bool {
-    s.link == Link::Up && s.mic == Mic::Ok && s.view(ch).is_some_and(|c| c.talk)
+    s.link == LinkState::Up && s.mic == Mic::Ok && s.view(ch).is_some_and(|c| c.talk)
 }
 
 /// The channel id on strip `n` (1-based, show order), or none.
@@ -997,7 +1000,7 @@ pub fn strip_channel(s: &PanelState, n: usize) -> Option<ChannelId> {
 /// Gate 1: the mic track is enabled only while a talk, IFB or all-talk key is down or latched, or a
 /// call key is down.
 pub fn tx_enabled(s: &PanelState) -> bool {
-    if s.link != Link::Up || s.mic != Mic::Ok {
+    if s.link != LinkState::Up || s.mic != Mic::Ok {
         return false;
     }
     !s.talk.is_empty()
@@ -1126,7 +1129,7 @@ fn ids_of<V>(a: &BTreeMap<u16, V>, b: &BTreeMap<u16, V>) -> BTreeSet<u16> {
 /// What to tell the node to move it from `prev` to `next`, in order.
 pub fn outbound(prev: &PanelState, next: &PanelState) -> Vec<ClientMsg> {
     let mut out = Vec::new();
-    if next.link != Link::Up || prev.link != Link::Up {
+    if next.link != LinkState::Up || prev.link != LinkState::Up {
         return out;
     }
 
@@ -1225,6 +1228,8 @@ pub fn outbound(prev: &PanelState, next: &PanelState) -> Vec<ClientMsg> {
         }
     }
 
+    // TS compares object identity; a value compare is the same because every send bumps `seq` (it
+    // could only repeat after 2^32 sends, where u32 wraps and the TS number does not).
     if let Some(o) = next.signal_out
         && next.signal_out != prev.signal_out
     {

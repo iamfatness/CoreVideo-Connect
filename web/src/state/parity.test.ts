@@ -6,7 +6,8 @@
 // `REGENERATE=1 npm test -w web -- parity`.
 //
 // Deterministic: fixed `at` times, keys sorted. The state is written with snake_case keys (the Rust
-// field names); NaN in an event is written as null (JSON has no NaN; Rust reads null as NaN).
+// field names); a NaN `level_db` or `pan` in an event is written as null (JSON has no NaN; Rust reads
+// null back as NaN for those two fields only, so every `at` in a script must be finite).
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
