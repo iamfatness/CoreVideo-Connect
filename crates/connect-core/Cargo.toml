@@ -37,6 +37,11 @@ turn-client-proto = { version = "=0.8.0", default-features = false, features = [
 serde_json.workspace = true
 url.workspace = true
 
+# Windows: a TURN stream write blocked on a peer that never reads is cancelled with CancelIoEx
+# (shutdown does not interrupt a blocking send there).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_IO"] }
+
 [features]
 # Test only: trust extra root certificates for TURN over TLS (the e2e coturn's self-signed
 # certificate). Never enabled by build-core.sh or any product build.

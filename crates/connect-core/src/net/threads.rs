@@ -61,22 +61,34 @@ pub(crate) struct StreamWriter {
     inflight: Arc<AtomicUsize>,
     dead: Arc<AtomicBool>,
     stream: TcpStream,
+    /// The writer thread's handle, kept open as long as this lives (so a cancel never reaches a
+    /// reused handle). Read only on Windows (CancelIoEx).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    out: Arc<TcpStream>,
+    /// Tests check the thread ended after `shutdown`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl StreamWriter {
     pub fn start(stream: TcpStream) -> std::io::Result<StreamWriter> {
-        let mut out = stream.try_clone()?;
+        let out = Arc::new(stream.try_clone()?);
+        let w = out.clone();
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let inflight = Arc::new(AtomicUsize::new(0));
         let dead = Arc::new(AtomicBool::new(false));
         let (fl, dd) = (inflight.clone(), dead.clone());
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("cc-turn-tx".into())
             .spawn(move || {
                 let _ = connect_rt::realtime_thread();
                 while let Ok(bytes) = rx.recv() {
+                    // Empty: the stop sentinel from `shutdown` (nothing else queues empty bytes).
+                    if bytes.is_empty() {
+                        return;
+                    }
                     let n = bytes.len();
-                    let ok = out.write_all(&bytes).is_ok();
+                    let ok = (&*w).write_all(&bytes).is_ok();
                     fl.fetch_sub(n, Ordering::AcqRel);
                     if !ok {
                         dd.store(true, Ordering::Release);
@@ -89,12 +101,14 @@ impl StreamWriter {
             inflight,
             dead,
             stream,
+            out,
+            thread,
         })
     }
 
     /// Queues `bytes` for the stream; false once the stream has failed.
     pub fn send(&self, bytes: Vec<u8>) -> bool {
-        if self.dead.load(Ordering::Acquire) {
+        if self.dead.load(Ordering::Acquire) || bytes.is_empty() {
             return false;
         }
         self.inflight.fetch_add(bytes.len(), Ordering::AcqRel);
@@ -106,10 +120,31 @@ impl StreamWriter {
         self.inflight.load(Ordering::Acquire) > MAX_INFLIGHT
     }
 
-    /// Closes the stream both ways: the reader and the writer threads end.
+    /// Closes the stream both ways: the reader and the writer threads end (a write blocked on a
+    /// peer that never reads fails; an idle writer wakes on the stop sentinel).
     pub fn shutdown(&self) {
         self.dead.store(true, Ordering::Release);
         let _ = self.stream.shutdown(Shutdown::Both);
+        let _ = self.tx.send(Vec::new());
+        // Windows does not fail a send already blocked when the socket is shut down: cancel it.
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawSocket;
+            // SAFETY: the socket handle stays open while `self.out` lives; cancelling I/O on it
+            // only fails the writer thread's pending send.
+            unsafe {
+                windows_sys::Win32::System::IO::CancelIoEx(
+                    self.out.as_raw_socket() as windows_sys::Win32::Foundation::HANDLE,
+                    std::ptr::null(),
+                );
+            }
+        }
+    }
+
+    /// The `cc-turn-tx` thread has ended.
+    #[cfg(test)]
+    pub fn finished(&self) -> bool {
+        self.thread.is_finished()
     }
 }
 /// After a receive error that is not a Windows ICMP reset, `cc-sock-rx` waits this long before
@@ -962,15 +997,36 @@ mod tests {
             slowest < Duration::from_millis(5) && took < Duration::from_millis(500),
             "send blocked: slowest {slowest:?}, total {took:?}"
         );
-        // Shutting the stream down ends the writer thread even mid-write.
+        // Mid-write to a peer that never reads: shutting the socket down unblocks the write and
+        // the thread ends.
+        assert!(!w.finished(), "the writer is blocked in a write");
         w.shutdown();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while w.send(vec![0u8; 1]) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !w.finished() {
             assert!(
                 Instant::now() < deadline,
-                "writer still alive after shutdown"
+                "cc-turn-tx still running 2 s after shutdown"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!w.send(vec![0u8; 1]));
+
+        // An idle writer (nothing queued) ends on shutdown too.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held = std::thread::spawn(move || listener.accept().unwrap().0);
+        let idle = StreamWriter::start(TcpStream::connect(addr).unwrap()).unwrap();
+        let _peer = held.join().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!idle.finished());
+        idle.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !idle.finished() {
+            assert!(
+                Instant::now() < deadline,
+                "idle cc-turn-tx still running after shutdown"
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

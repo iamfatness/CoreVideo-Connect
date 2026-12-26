@@ -534,6 +534,7 @@ dependencies = [
  "turn-server-proto",
  "uniffi",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
