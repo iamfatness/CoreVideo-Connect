@@ -406,6 +406,18 @@ impl Session {
         let _ = self.audio.send(AudioCmd::SidetoneDb(db));
     }
 
+    /// Raises the playout's jitter floor to `min_ms` for the rest of the session (never lowers
+    /// it): the route left a wired headset mid-session (Review Focus 2).
+    pub fn raise_jitter_floor(&self, min_ms: u32) {
+        let _ = self.audio.send(AudioCmd::RaiseJitterFloor(min_ms));
+    }
+
+    /// The playout's jitter floor now (ms).
+    #[doc(hidden)]
+    pub fn jitter_floor_ms(&self) -> u32 {
+        self.shared.jitter_min_ms.load(Ordering::Relaxed)
+    }
+
     /// The node clock as the pongs so far give it.
     pub fn node_clock(&self) -> NodeClock {
         self.clock

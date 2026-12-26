@@ -23,7 +23,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -230,6 +230,8 @@ pub(crate) struct NetShared {
     pub turn_dropped: AtomicU64,
     /// The media path in use ([`PATH_NONE`] until media flows): see `Session::media_path`.
     pub path: AtomicU8,
+    /// The playout's jitter floor now (ms), as `cc-playout` last set it.
+    pub jitter_min_ms: AtomicU32,
 }
 
 pub(crate) const PATH_NONE: u8 = 0;
@@ -254,6 +256,7 @@ impl NetShared {
             udp_turn_quiet_ms: AtomicU64::new(0),
             turn_dropped: AtomicU64::new(0),
             path: AtomicU8::new(PATH_NONE),
+            jitter_min_ms: AtomicU32::new(0),
         }
     }
 }
@@ -332,6 +335,8 @@ pub(crate) enum AudioCmd {
     Ring(bool),
     Signal,
     SidetoneDb(Option<f32>),
+    /// Raise the jitter floor to this many ms (never lowers it): the route left a wired headset.
+    RaiseJitterFloor(u32),
 }
 
 /// The media socket as `cc-sock-rx` reads it (a trait so a test can make it fail).
@@ -983,6 +988,9 @@ pub(crate) fn playout(
 ) -> PlayoutSide {
     let _ = connect_rt::realtime_thread();
     play.register(Some(std::thread::current()));
+    shared
+        .jitter_min_ms
+        .store(play.playout().jitter().config().min_ms, Ordering::Relaxed);
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         playout_loop(&mut play, &shared, &packets, &cmds)
     }))
@@ -1007,6 +1015,10 @@ fn playout_loop(
                 AudioCmd::Ring(on) => play.ring(on),
                 AudioCmd::Signal => play.signal(),
                 AudioCmd::SidetoneDb(db) => play.set_sidetone_db(db),
+                AudioCmd::RaiseJitterFloor(ms) => {
+                    let min = play.raise_jitter_floor(ms);
+                    shared.jitter_min_ms.store(min, Ordering::Relaxed);
+                }
             }
         }
         while let Ok(p) = packets.try_recv() {

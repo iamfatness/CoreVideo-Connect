@@ -328,11 +328,15 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   join through an attempt task (`Session::join`/`close` in `spawn_blocking`); `audio_port()` is one
   `AudioPort` (`raw()` = `CcAudio *`) for the client's whole life. States: `Placing`, `Starting {
   retry_after_s }`, `Connecting`, `Live { path }`, `Reconnecting { attempt }`, `Stopped { reason }`
-  (`Left`, `SignedOut`, `NotOnShow`, `NotOpen`, `AtCapacity`, `LinkInvalid`, `UpdateRequired`,
-  `ServerError`, `GaveUp`, `MediaBlocked`). Reconnect on `Closed(WsClosed|MediaLost)` or a network change
+  (`Left`, `SignedOut`, `NotOnShow`, `NotOpen`, `AtCapacity`, `LinkInvalid`, `NameRefused`,
+  `UpdateRequired`, `ServerError`, `GaveUp`, `MediaBlocked`; after any of them a new `join_*` starts
+  over. `NameRefused` (the Worker's 400 `error: "name"`) is the guest's to fix: as the web returns to
+  the join form with the name marked, the app asks for another name and calls `join_guest` again).
+  A first join that is retried shows `Placing` again, never `Reconnecting`. Reconnect on `Closed(WsClosed|MediaLost)` or a network change
   (`network_changed()`/`set_network()`, one rejoin 1 s after the first change, ignored unless live):
   `ConnectionLost` on the panel, the session closed, placed again by the same path (guest: the rejoin
-  credential), first try at once, then backoff 0.5, 1, 2, 4, 5 s; 180 s -> `GaveUp`. Final: `MediaTimeout`
+  credential), first try at once, then backoff 0.5, 1, 2, 4, 5 s; 180 s -> `GaveUp` (checked
+  between tries, so a join in flight may finish first: at most one connect window more). Final: `MediaTimeout`
   -> `MediaBlocked` (never retried), `BadVersion` -> `UpdateRequired` (also a mid-session `reload`),
   `NotAMember`/`NotPermitted` -> `NotOnShow`, `ShowFull` -> `AtCapacity`, and every placement error but
   no-answer (and a server error on a reconnect: a Manage outage never ends a show). `Draining` re-places
@@ -340,7 +344,11 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   sends each to the node; never a key. `route_changed(route, lost_previous)` (`cc_audio_set_route` too;
   lost -> `RouteLost`, every key off), `audio_interrupted(true)` (`RouteLost`, then listen-only until
   `false`), `set_mic(bool)` (`Mic` on the panel; listen-only when false). Jitter floor of the next join:
-  `JitterConfig::WIRED` when `set_network(Wired)` and the route is `Headset`, else `DEFAULT`. `Ear`
+  `JitterConfig::WIRED` when `set_network(Wired)` and the route is `Headset`, else `DEFAULT`; a route
+  change off the headset mid-session also raises the live floor to 20 ms at once
+  (`Session::raise_jitter_floor`, an `AudioCmd` to `cc-playout`, a clamp: raised only, never lowered
+  mid-session; Review Focus 2). A panic in `Session::join` or `close` loses the pipe: the client
+  stops with `ServerError` and refuses every later join (never a session wired to no device). `Ear`
   and `MediaPath` are UniFFI enums. `src/bin/uniffi-bindgen.rs` (`uniffi_bindgen_main`, feature `bindgen`
   = `uniffi/cli`, never in the library build; CI clippies it). `tests/api.rs` (wiremock): every status
   above, the 180 s give-up on the virtual clock, the body and header checks, plain http refused.
@@ -350,7 +358,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (node `audio_packets`), network change rejoin with listens restored, a burst giving one placement,
   jitter floor per network and route, draining, signed out, bad version, rejoin credential, leave
   (Unlatch, roster gone within 1 s), media blocked (no request in 30 s), interruption (also during
-  reconnect), route loss and mic loss through the client, and every callback on `cc-client` over 20 s
+  reconnect), route loss and mic loss through the client, a refused name then a new name, the live floor
+  raised on headset loss, the backoff spacing and `GaveUp` (`ClientOptions::give_up` shortened), and
+  every callback on `cc-client` over 20 s
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at

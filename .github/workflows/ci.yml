@@ -73,14 +73,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # A failing `cargo tree` fails the step (never read as "no test-roots").
           check() {
-            out=$(cargo tree "$@" -e normal,build --prefix none -f '{p} {f}' | grep '^connect-core ' | sort -u || true)
+            tree=$(cargo tree "$@" -e normal,build --prefix none -f '{p} {f}')
+            out=$(printf '%s\n' "$tree" | grep '^connect-core ' | sort -u || true)
             echo "$* -> $out"
+            if [ -z "$out" ]; then echo "connect-core not in the tree ($*)"; exit 1; fi
             if echo "$out" | grep -q 'test-roots'; then echo "test-roots enabled in the core build ($*)"; exit 1; fi
           }
           check -p connect-core
           check -p connect-core --features bindgen
-          for p in $(cargo tree --workspace -i connect-core -e normal,build --prefix none -f '{p}' | awk '{print $1}' | sort -u); do
+          dependents=$(cargo tree --workspace -i connect-core -e normal,build --prefix none -f '{p}')
+          for p in $(printf '%s\n' "$dependents" | awk '{print $1}' | sort -u); do
             check -p "$p"
           done
 

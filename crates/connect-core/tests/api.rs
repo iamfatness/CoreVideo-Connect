@@ -518,3 +518,31 @@ async fn no_answer_is_a_network_error() {
         StopReason::GaveUp
     );
 }
+
+#[tokio::test]
+async fn guest_400_name_is_name_refused() {
+    let s = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/guest"))
+        .and(body_json(json!({"code": "c0de", "name": ""})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "name"})))
+        .mount(&s)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/guest"))
+        .and(body_json(json!({"code": "c0de", "name": "Ann"})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "body"})))
+        .mount(&s)
+        .await;
+    let r = place_guest(&origin(&s), "c0de", "", None).await;
+    assert_eq!(r, Err(PlaceError::NameRefused));
+    // Its own stop reason (web: back to the join form with the name marked), never LinkInvalid.
+    assert_eq!(
+        StopReason::from(&PlaceError::NameRefused),
+        StopReason::NameRefused
+    );
+    // Any other 400 is an invalid link.
+    let r = place_guest(&origin(&s), "c0de", "Ann", None).await;
+    assert_eq!(r, Err(PlaceError::LinkInvalid));
+    assert_eq!(requests(&s).await.len(), 2);
+}

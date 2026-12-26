@@ -207,17 +207,26 @@ impl Proxy {
 struct Worker {
     server: MockServer,
     signed_out: Arc<AtomicBool>,
+    /// `/api/join` answers 500 (a Worker or Manage outage).
+    failing: Arc<AtomicBool>,
+    /// When each `/api/join` request arrived.
+    join_times: Arc<Mutex<Vec<Instant>>>,
 }
 
 impl Worker {
     async fn start(node_url: String) -> Worker {
         let server = MockServer::start().await;
         let signed_out = Arc::new(AtomicBool::new(false));
+        let failing = Arc::new(AtomicBool::new(false));
+        let join_times = Arc::new(Mutex::new(Vec::new()));
         let n = node_url.clone();
         Mock::given(method("POST"))
             .and(path("/api/guest"))
             .respond_with(move |r: &Request| {
                 let b: Value = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+                if b.get("name") == Some(&json!("")) {
+                    return ResponseTemplate::new(400).set_body_json(json!({"error": "name"}));
+                }
                 let mut out = json!({"node": n, "token": common::token(C1), "ice": []});
                 if b.get("name").is_some() {
                     out["rejoin"] = json!(REJOIN);
@@ -227,9 +236,14 @@ impl Worker {
             .mount(&server)
             .await;
         let so = signed_out.clone();
+        let (fail, times) = (failing.clone(), join_times.clone());
         Mock::given(method("POST"))
             .and(path("/api/join"))
             .respond_with(move |r: &Request| {
+                times.lock().unwrap().push(Instant::now());
+                if fail.load(Ordering::SeqCst) {
+                    return ResponseTemplate::new(500);
+                }
                 let auth = r
                     .headers
                     .get("authorization")
@@ -244,7 +258,12 @@ impl Worker {
             })
             .mount(&server)
             .await;
-        Worker { server, signed_out }
+        Worker {
+            server,
+            signed_out,
+            failing,
+            join_times,
+        }
     }
 
     async fn requests(&self, p: &str) -> Vec<Value> {
@@ -812,6 +831,7 @@ async fn media_blocked_is_final() {
     let opts = ClientOptions {
         test_net: TestNet::BlockAll,
         connect_window: Duration::from_secs(2),
+        ..ClientOptions::default()
     };
     let h = H::with(opts, None).await;
     h.join();
@@ -1006,4 +1026,99 @@ async fn callbacks_never_on_realtime_threads() {
     );
     assert!(h.rec.panels.lock().unwrap().len() > 10);
     assert!(round >= 3, "only {round} rounds");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn name_refused_stops_and_a_new_name_joins() {
+    let _g = SERIAL.lock().await;
+    let h = H::new().await;
+    h.client.join_guest(CODE.into(), String::new(), None);
+    assert_eq!(
+        h.stopped(Duration::from_secs(5)).await,
+        StopReason::NameRefused
+    );
+    assert_eq!(h.worker.placements().await, 1);
+    // Not the end for a guest: another name joins.
+    let i = h.states().len();
+    h.join();
+    h.live(i, LIVE_IN).await;
+    assert_eq!(h.worker.placements().await, 2);
+    h.leave().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn headset_loss_raises_the_live_jitter_floor() {
+    let _g = SERIAL.lock().await;
+    let h = H::new().await;
+    h.client.route_changed(Route::Headset, false);
+    h.client.set_network(NetworkKind::Wired);
+    h.join();
+    let i = h.live(0, LIVE_IN).await;
+    assert_eq!(h.client.test_jitter(), Some(JitterConfig::WIRED));
+    let client = h.client.clone();
+    let floor = |want: u32| {
+        let client = client.clone();
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                if client.test_live_jitter_floor_ms() == Some(want) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "floor {:?}, want {want}",
+                    client.test_live_jitter_floor_ms()
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    floor(10).await;
+    // The headset goes (Bluetooth takes over): 20 ms now, in the same session.
+    h.client.route_changed(Route::Bluetooth, true);
+    floor(20).await;
+    // Back on the headset: never lowered mid-session (the next join takes 10 again).
+    h.client.route_changed(Route::Headset, false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.client.test_live_jitter_floor_ms(), Some(20));
+    assert_eq!(h.states().len(), i + 1, "no rejoin: {:?}", h.states());
+    assert_eq!(h.worker.placements().await, 1);
+    h.leave().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnect_backs_off_then_gives_up() {
+    let _g = SERIAL.lock().await;
+    let opts = ClientOptions {
+        give_up: Duration::from_secs(6),
+        ..ClientOptions::default()
+    };
+    let h = H::with(opts, None).await;
+    h.client
+        .join_signed_in("app-sess".into(), common::SHOW.into());
+    h.live(0, LIVE_IN).await;
+    h.worker.failing.store(true, Ordering::SeqCst);
+    h.proxy.drop_all();
+    assert_eq!(h.stopped(Duration::from_secs(15)).await, StopReason::GaveUp);
+    // Tries at 0, 0.5, 1.5 and 3.5 s; the next wait (4 s) would pass the 6 s budget.
+    let times = h.worker.join_times.lock().unwrap().clone();
+    assert_eq!(times.len(), 5, "{times:?}");
+    let gaps: Vec<f64> = times[1..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).as_secs_f64())
+        .collect();
+    for (gap, want) in gaps.iter().zip([0.5, 1.0, 2.0]) {
+        assert!((gap - want).abs() < 0.3, "gaps {gaps:?}");
+    }
+    let attempts: Vec<u32> = h
+        .states()
+        .iter()
+        .filter_map(|s| match s {
+            ClientState::Reconnecting { attempt } => Some(*attempt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attempts, vec![1, 2, 3, 4]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(h.worker.join_times.lock().unwrap().len(), 5);
 }

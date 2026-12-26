@@ -89,10 +89,10 @@ impl From<&PlaceError> for StopReason {
         match e {
             PlaceError::NotStarted | PlaceError::NotOpen => StopReason::NotOpen,
             PlaceError::AtCapacity => StopReason::AtCapacity,
-            PlaceError::LinkInvalid
-            | PlaceError::LinkUsedUp
-            | PlaceError::NameRefused
-            | PlaceError::InsecureOrigin => StopReason::LinkInvalid,
+            PlaceError::LinkInvalid | PlaceError::LinkUsedUp | PlaceError::InsecureOrigin => {
+                StopReason::LinkInvalid
+            }
+            PlaceError::NameRefused => StopReason::NameRefused,
             PlaceError::SignedOut => StopReason::SignedOut,
             PlaceError::NotOnShow => StopReason::NotOnShow,
             PlaceError::ServerError => StopReason::ServerError,

@@ -20,7 +20,7 @@
 //! survive a reconnect. A lost audio route or an interruption releases every key; during an
 //! interruption the panel is listen-only.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -77,7 +77,9 @@ pub enum NetworkKind {
     Other,
 }
 
-/// Why the client stopped. Every one is final: the app shows it and offers what fits.
+/// Why the client stopped. The client is idle afterwards and a new `join_*` starts over; the app
+/// shows the reason and offers what fits. `NameRefused` is the one a guest fixes in place (web:
+/// back to the join form with the name marked): ask for another name and call `join_guest` again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum StopReason {
     /// `leave()`.
@@ -91,6 +93,9 @@ pub enum StopReason {
     AtCapacity,
     /// The guest link is unknown, revoked, expired or used up (or its origin is not https).
     LinkInvalid,
+    /// The Worker refused the guest's name (empty or not allowed once normalized): join again
+    /// with another name. Never on a reconnect (that rejoins with the credential, not the name).
+    NameRefused,
     /// The node speaks a newer protocol: update the app.
     UpdateRequired,
     ServerError,
@@ -176,6 +181,8 @@ impl Drop for AudioPort {
 pub struct ClientOptions {
     pub test_net: TestNet,
     pub connect_window: Duration,
+    /// Reconnecting gives up after this long (180 s).
+    pub give_up: Duration,
 }
 
 impl Default for ClientOptions {
@@ -183,6 +190,7 @@ impl Default for ClientOptions {
         ClientOptions {
             test_net: TestNet::None,
             connect_window: MediaOptions::default().connect_window,
+            give_up: GIVE_UP,
         }
     }
 }
@@ -192,6 +200,7 @@ impl Default for ClientOptions {
 struct TestView {
     jitter: Mutex<Option<JitterConfig>>,
     tx: AtomicBool,
+    live_floor: AtomicU32,
 }
 
 #[derive(Clone)]
@@ -354,6 +363,7 @@ impl ConnectClient {
             shown: None,
             state: None,
             ring_on: false,
+            broken: false,
         };
         rt.spawn(task.run(cmd_rx, up_rx));
         Arc::new(ConnectClient {
@@ -372,6 +382,13 @@ impl ConnectClient {
             .jitter
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Test only: the live session's jitter floor (ms), None when not live.
+    #[doc(hidden)]
+    pub fn test_live_jitter_floor_ms(&self) -> Option<u32> {
+        let v = self.view.live_floor.load(Ordering::Acquire);
+        (v != 0).then_some(v)
     }
 
     /// Test only: the local talk gate as the client last set it.
@@ -402,6 +419,8 @@ enum Outcome {
     Live(Box<Session>, Receiver<SessionEvent>),
     Stopped(StopReason, AudioPipe),
     Cancelled(AudioPipe),
+    /// The pipe was lost to a panic in `Session::join` or `close`.
+    Broken,
 }
 
 enum Up {
@@ -410,6 +429,8 @@ enum Up {
     Done(u64, Outcome),
     Event(u64, SessionEvent),
     PipeBack(AudioPipe),
+    /// A session close panicked: its pipe is lost.
+    PipeLost,
 }
 
 enum Phase {
@@ -481,6 +502,8 @@ struct ClientTask {
     shown: Option<PanelSnapshot>,
     state: Option<ClientState>,
     ring_on: bool,
+    /// The pipe was lost to a panic: no join can run again.
+    broken: bool,
 }
 
 impl ClientTask {
@@ -590,6 +613,13 @@ impl ClientTask {
             Cmd::Route { route, lost } => {
                 self.route = route;
                 self.update_jitter();
+                // Off a wired headset mid-session: the floor goes up now, not at the next join
+                // (Review Focus 2). Never lowered mid-session.
+                if route != Route::Headset
+                    && let Some(s) = self.session()
+                {
+                    s.raise_jitter_floor(JitterConfig::DEFAULT.min_ms);
+                }
                 if lost {
                     self.apply(PanelEvent::RouteLost);
                 }
@@ -612,6 +642,13 @@ impl ClientTask {
 
     fn join(&mut self, t: Target) {
         if matches!(self.phase, Phase::Attempting { .. } | Phase::Live { .. }) {
+            return;
+        }
+        if self.broken {
+            self.state = None;
+            self.emit(ClientState::Stopped {
+                reason: StopReason::ServerError,
+            });
             return;
         }
         self.target = Some(t.clone());
@@ -647,9 +684,10 @@ impl ClientTask {
     fn close(&self, s: Box<Session>) {
         let up = self.up.clone();
         tokio::spawn(async move {
-            if let Some(p) = close_blocking(s).await {
-                let _ = up.send(Up::PipeBack(p));
-            }
+            let _ = up.send(match close_blocking(s).await {
+                Some(p) => Up::PipeBack(p),
+                None => Up::PipeLost,
+            });
         });
     }
 
@@ -745,6 +783,7 @@ impl ClientTask {
                 }
             }
             Up::PipeBack(p) => self.pipe_home(p),
+            Up::PipeLost => self.broken(),
         }
     }
 
@@ -759,12 +798,27 @@ impl ClientTask {
         }
     }
 
+    /// The pipe is lost (a panic in the session code): every later join stops at once with
+    /// `ServerError` instead of running a session wired to no device.
+    fn broken(&mut self) {
+        self.broken = true;
+        self.pending = None;
+        if matches!(self.phase, Phase::Attempting { .. }) {
+            self.phase = Phase::Stopped;
+            self.stop(StopReason::ServerError);
+        }
+    }
+
     fn done(&mut self, id: u64, outcome: Outcome) {
+        if let Outcome::Broken = outcome {
+            return self.broken();
+        }
         if !self.attempting(id) {
             // Left (or replaced) while it ran.
             match outcome {
                 Outcome::Live(s, _) => self.close(s),
                 Outcome::Stopped(_, p) | Outcome::Cancelled(p) => self.pipe_home(p),
+                Outcome::Broken => unreachable!("handled above"),
             }
             return;
         }
@@ -779,6 +833,7 @@ impl ClientTask {
                 self.phase = Phase::Stopped;
                 self.pipe_home(p);
             }
+            Outcome::Broken => unreachable!("handled above"),
         }
     }
 
@@ -857,6 +912,8 @@ impl ClientTask {
 
     fn tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
+        let floor = self.session().map_or(0, Session::jitter_floor_ms);
+        self.view.live_floor.store(floor, Ordering::Release);
         let Some(p) = &self.panel else {
             return;
         };
@@ -923,6 +980,12 @@ fn restore_msgs(p: &PanelState) -> Vec<ClientMsg> {
     out
 }
 
+/// Stands in for a pipe lost to a panic in `Session::join` or `close`: its device ends are gone, so
+/// it is only ever dropped (the client is marked broken and never joins on it).
+fn placeholder_pipe() -> AudioPipe {
+    AudioPipe::new(JitterConfig::DEFAULT).0
+}
+
 /// How a try failed.
 enum Fail {
     /// Stop with this reason.
@@ -930,6 +993,8 @@ enum Fail {
     /// Try again after the backoff.
     Transient,
     Cancelled,
+    /// The pipe was lost to a panic: the client cannot join again.
+    Broken,
 }
 
 /// Placing and joining, retried with backoff until live, final, given up or cancelled. Runs as
@@ -961,7 +1026,7 @@ impl Attempt {
             Hand::Session(s) => match close_blocking(s).await {
                 Some(p) => p,
                 // The close panicked: the pipe is lost and the client cannot continue.
-                None => return self.done_without_pipe(),
+                None => return self.done(Outcome::Broken),
             },
         };
         let worker = match &self.origin {
@@ -979,32 +1044,32 @@ impl Attempt {
                 return self.done(Outcome::Cancelled(pipe));
             }
             tries += 1;
-            if self.reconnect || tries > 1 {
-                self.state(ClientState::Reconnecting { attempt: tries });
-            }
-            let left = GIVE_UP.saturating_sub(began.elapsed());
+            // A first join that is retried was never live: it shows placing again, not reconnecting.
+            self.state(if self.reconnect {
+                ClientState::Reconnecting { attempt: tries }
+            } else {
+                ClientState::Placing
+            });
+            let give_up = self.opts.give_up;
+            let left = give_up.saturating_sub(began.elapsed());
             match self.try_once(&worker, pipe, tries, left).await {
                 Ok((s, rx)) => return self.done(Outcome::Live(s, rx)),
                 Err((Fail::Final(r), p)) => return self.done(Outcome::Stopped(r, p)),
                 Err((Fail::Cancelled, p)) => return self.done(Outcome::Cancelled(p)),
+                // `p` is a placeholder with no device end: never used.
+                Err((Fail::Broken, _)) => return self.done(Outcome::Broken),
                 Err((Fail::Transient, p)) => pipe = p,
             }
             let i = (tries as usize - 1).min(BACKOFF_MS.len() - 1);
             let wait = Duration::from_millis(BACKOFF_MS[i]);
-            if began.elapsed() + wait >= GIVE_UP {
+            // Checked between tries: a join in flight (at most one connect window) finishes first.
+            if began.elapsed() + wait >= give_up {
                 return self.done(Outcome::Stopped(StopReason::GaveUp, pipe));
             }
             if self.cancel.race(tokio::time::sleep(wait)).await.is_none() {
                 return self.done(Outcome::Cancelled(pipe));
             }
         }
-    }
-
-    fn done_without_pipe(&self) {
-        // Nothing to hand back: report a final stop with a fresh pipe (no device end attached,
-        // never used again by this client since it is stopped).
-        let (p, _, _) = AudioPipe::new(JitterConfig::DEFAULT);
-        self.done(Outcome::Stopped(StopReason::ServerError, p));
     }
 
     /// One try: place (a `Draining` node is replaced once) and join. The error hands the pipe
@@ -1029,7 +1094,7 @@ impl Attempt {
                 Some(Ok(Err(f))) => return Err((f, pipe)),
                 Some(Ok(Ok(p))) => p,
             };
-            if !self.reconnect && tries == 1 {
+            if !self.reconnect {
                 self.state(ClientState::Connecting);
             }
             let jitter = *self.jitter.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1057,11 +1122,7 @@ impl Attempt {
             .await;
             let joined = match joined {
                 Ok(j) => j,
-                Err(_) => {
-                    // The join panicked with the pipe: nothing to retry with.
-                    let (p, _, _) = AudioPipe::new(JitterConfig::DEFAULT);
-                    return Err((Fail::Final(StopReason::ServerError), p));
-                }
+                Err(_) => return Err((Fail::Broken, placeholder_pipe())),
             };
             match joined {
                 Ok(s) => {
@@ -1069,10 +1130,7 @@ impl Attempt {
                     if self.cancel.is() {
                         return match close_blocking(s).await {
                             Some(p) => Err((Fail::Cancelled, p)),
-                            None => {
-                                let (p, _, _) = AudioPipe::new(JitterConfig::DEFAULT);
-                                Err((Fail::Cancelled, p))
-                            }
+                            None => Err((Fail::Broken, placeholder_pipe())),
                         };
                     }
                     return Ok((s, rx));

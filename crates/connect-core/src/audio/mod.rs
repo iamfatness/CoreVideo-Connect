@@ -637,6 +637,20 @@ impl PlayoutSide {
             .store(sidetone_gain(db).to_bits(), Ordering::Relaxed);
     }
 
+    /// Raises the jitter floor to `min_ms` (capped at the ceiling); never lowers it. The target
+    /// moves up with it (no allocation: a clamp). The floor now.
+    pub fn raise_jitter_floor(&mut self, min_ms: u32) -> u32 {
+        let j = self.playout.jitter_mut();
+        let c = j.config();
+        if min_ms > c.min_ms {
+            j.set_config(JitterConfig {
+                min_ms: min_ms.min(c.max_ms),
+                ..c
+            });
+        }
+        j.config().min_ms
+    }
+
     pub fn playout(&self) -> &Playout {
         &self.playout
     }
