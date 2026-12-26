@@ -48,13 +48,14 @@ fn probe() -> SignalParams {
     }
 }
 
-/// The uplink loss gate's probe: a burst every 230 ms, so 30 s holds 130 bursts (not 60), and the
-/// period is no divisor of the node jitter buffer's 0.5 s drain. Each run lands the (seeded) loss
-/// on different bursts, as the probe's phase against the uplink packets differs per run (the
-/// device starts the probe, the loss counts packets from connect), so the count is a sample: with
-/// 60 bursts at 500 ms, 2.7% of 1000 simulated phases missed 7 or more, and the drain that follows
-/// an underrun by 0.5 s fell on the next burst at the same place, so losses cost bursts in pairs.
-/// See [`LOSS_MIN_HEARD`].
+/// The uplink loss gate's probe: a burst every 230 ms, so its 45 s window holds 195 bursts, and the
+/// period is no divisor of the node jitter buffer's 0.5 s drain (a drain 0.5 s after an underrun at
+/// chirp offset x lands at x + 40 ms in the burst two periods on, just past its chirp). Each run
+/// lands the (seeded) loss on different bursts, as the probe's phase against the uplink packets
+/// differs per run (the device starts the probe, the loss counts packets from connect), so the
+/// count is a sample: with 60 bursts at 500 ms, 2.7% of 1000 simulated phases missed 7 or more, and
+/// the drain that follows an underrun by 0.5 s fell on the next burst at the same place, so losses
+/// cost bursts in pairs. See [`LOSS_MIN_HEARD`].
 fn loss_probe() -> SignalParams {
     SignalParams {
         period_ms: 230.0,
@@ -502,14 +503,17 @@ async fn core_path_latency_within_budget() {
 }
 
 /// Least share of the probe's bursts heard through 5% uplink loss (seeded, after encryption, as a
-/// lossy network) in `uplink_loss_survives`. What the loss costs (2026-12-26 investigation): the uplink Opus packets for the probe are CELT-only (TOC config 30
-/// for 94% of frames), which carry no in-band FEC, so the node's FEC decode of a lost frame is
-/// plain PLC (bit-identical); a concealed 10 ms inside a 40 ms chirp fails the detector about one
-/// time in eight. And the node's jitter buffer, at 0 extra frames, takes a loss as an underrun
-/// (concealed, one frame inserted) and drains a frame 0.5 s later. Through the real node code with
-/// ideal arrival, 5% loss costs 4.2% of the bursts on average, standard deviation 2.5 bursts of
-/// 130, most 16 (1000 simulated probe phases); the Windows box misses about 7 of 130.
-const LOSS_MIN_HEARD: f64 = 0.88;
+/// lossy network) in `uplink_loss_survives`. What the loss costs (2026-12-26 investigation): the
+/// uplink Opus packets for the probe are CELT-only (TOC config 30 for 94% of frames), which carry
+/// no in-band FEC, so the node's FEC decode of a lost frame is plain PLC (bit-identical); a
+/// concealed 10 ms inside a 40 ms chirp fails the detector about one time in eight. And the node's
+/// jitter buffer, at 0 extra frames, takes a loss as an underrun (concealed, one frame inserted)
+/// and drains a frame 0.5 s later. Through the real node code with ideal arrival over 195 bursts
+/// (1000 simulated probe phases): mean 7.8 misses (4.0%), standard deviation 3.0, most 21. The
+/// Windows box misses about 1.5 more. The bar allows 25 (at least 170 of 195): no simulated phase
+/// fails it, even with every count raised by 2. Expected false failures: below 0.1% per run (none
+/// in 1000 phases; an estimate, not a measured CI rate).
+const LOSS_MIN_HEARD: f64 = 0.87;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn uplink_loss_survives() {
@@ -526,17 +530,17 @@ async fn uplink_loss_survives() {
     core.session.set_tx(true);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let from = Instant::now();
-    let window = Duration::from_secs(30);
+    let window = Duration::from_secs(45);
     tokio::time::sleep(window).await;
     let to = Instant::now();
-    // 130 bursts lie wholly inside the window (a 131st may, at its edges).
+    // 195 bursts lie wholly inside the window (a 196th may, at its edges).
     let bursts = (window.as_secs_f64() * 1000.0 / p.period_ms).floor();
     let (sent, dropped) = core.session.test_uplink_counts();
     let heard = client_detections(&tl, from, to, &p);
     println!("5% uplink loss: {dropped} of {sent} packets dropped; {heard}/{bursts} bursts heard");
     assert!(dropped > 0 && (dropped as f64) < 0.1 * sent as f64);
-    // At least 115 of 130: the bar is the measured cost plus over three standard deviations (a
-    // 90% bar on 60 bursts at 500 ms failed 2.7% of simulated phases, more on Windows runners).
+    // At least 170 of 195 (a 90% bar on 60 bursts at 500 ms failed 2.7% of simulated phases with
+    // ideal arrival, more on Windows runners).
     assert!(
         heard as f64 >= LOSS_MIN_HEARD * bursts,
         "heard {heard}/{bursts} bursts through 5% loss"
