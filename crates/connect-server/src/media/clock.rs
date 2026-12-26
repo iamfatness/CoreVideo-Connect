@@ -311,11 +311,51 @@ pub fn sleep_until_fixed(deadline: Instant, spin: Duration) {
 mod tests {
     use super::*;
 
+    /// Median wake lateness a media tick must stay under: 1 ms, on real hardware.
+    const TICK_P50_BOUND_US: u64 = 1_000;
+    /// The same on a macOS virtual machine (GitHub's macos-latest runners): 5 ms.
+    ///
+    /// Ruling (2026-12-26): macOS real-time performance is measured on real Apple Silicon, not on
+    /// CI VMs (owner rule). On a macOS VM a time-constraint thread's sleep wakes 1 to 3 ms late at
+    /// the median (macos-latest, December 2026, 8 failed runs: p50 1007 to 3033 us, p90 up to
+    /// 4.2 ms, max up to 5.9 ms), with the policy granted; the Linux and Windows runner VMs stay
+    /// under 1 ms with the same code. Spinning that margin away would burn about 30% of a core
+    /// per show, so the product's [`Sleeper`] (spin at most [`SPIN_MAX`]) stays as it is and the
+    /// guest's timer is treated as the noise. The VM bound still catches the regression this test
+    /// exists for: without the time-constraint policy a 10 ms sleep wakes 10 to 70 ms late (module
+    /// docs). Real Apple Silicon keeps the 1 ms bound.
+    const TICK_P50_BOUND_US_MACOS_VM: u64 = 5_000;
+
+    /// Whether this Mac is a virtual machine (`sysctl kern.hv_vmm_present`, 1 in a guest; the key
+    /// is missing on older macOS, which counts as real hardware).
+    #[cfg(target_os = "macos")]
+    fn macos_vm() -> bool {
+        let mut present: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        // SAFETY: a NUL-terminated name, an int-sized output buffer with its length, no new value.
+        let r = unsafe {
+            libc::sysctlbyname(
+                c"kern.hv_vmm_present".as_ptr(),
+                (&raw mut present).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        r == 0 && present == 1
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn macos_vm() -> bool {
+        false
+    }
+
     /// A media thread holds its 10 ms tick. macOS refuses nothing here (the time-constraint policy
     /// needs no privilege), so real time must be granted there and on Windows; without it a macOS
     /// thread's 10 ms sleep wakes 1 to 70 ms late, which starved every listener in the e2e gates.
     /// Linux CI has no `RLIMIT_RTPRIO`; its default scheduler keeps the tick on its own. The median
-    /// is checked, not the tail: shared CI hosts stall even a real-time thread now and then.
+    /// is checked, not the tail: shared CI hosts stall even a real-time thread now and then. A
+    /// macOS VM gets the looser [`TICK_P50_BOUND_US_MACOS_VM`] (ruling there); the measurement is
+    /// printed either way.
     #[test]
     fn media_role_holds_the_tick() {
         hires_process();
@@ -345,12 +385,20 @@ mod tests {
         .join()
         .unwrap();
         let p50 = late_us[late_us.len() / 2];
-        assert!(
-            p50 < 1_000,
-            "tick wakes {p50} us late at the median (p90 {} us, max {} us)",
+        let vm = macos_vm();
+        let bound = if vm {
+            TICK_P50_BOUND_US_MACOS_VM
+        } else {
+            TICK_P50_BOUND_US
+        };
+        let report = format!(
+            "tick wakes {p50} us late at the median (p90 {} us, max {} us); bound {bound} us{}",
             late_us[late_us.len() * 9 / 10],
-            late_us[late_us.len() - 1]
+            late_us[late_us.len() - 1],
+            if vm { " (macOS VM)" } else { "" }
         );
+        println!("{report}");
+        assert!(p50 < bound, "{report}");
     }
 
     #[test]
