@@ -11,11 +11,16 @@
 //!   encoded-packet jitter buffer, adds the ring and call-signal tones and folds to the Comms ear.
 //! - [`panel`]: the panel model, a line-for-line port of the web panel's reducer
 //!   (`web/src/state/panel.ts`), pinned to it by `tests/fixtures/panel-parity.json`.
+//! - [`session`] and [`net`]: one join (WSS control, str0m media on real-time threads, TURN).
+//! - [`api`]: the Connect Worker client (placements, the app's account calls).
+//! - [`client`]: `ConnectClient`, the object the apps drive: placement, session, panel, reconnect.
 //!
 //! Control calls cross to Swift through UniFFI (proc-macro scaffolding below); the audio hot path
 //! never does (no UniFFI buffer or panic shim on the IO thread).
 
+pub mod api;
 pub mod audio;
+pub mod client;
 pub mod net;
 pub mod panel;
 pub mod session;

@@ -47,8 +47,8 @@ impl std::fmt::Debug for IceServer {
     }
 }
 
-/// How media reaches the node: the nominated pair's local candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How media reaches the node: the nominated pair's local candidate (UniFFI: `ClientState::Live`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum MediaPath {
     Direct,
     RelayUdp,

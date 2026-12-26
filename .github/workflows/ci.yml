@@ -38,6 +38,10 @@ jobs:
         run: cargo fmt --all --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # connect-core's Swift binding generator (feature `bindgen`, built by build-core.sh) keeps
+      # compiling with the library.
+      - name: cargo clippy (connect-core uniffi-bindgen)
+        run: cargo clippy -p connect-core --features bindgen --bin uniffi-bindgen -- -D warnings
       # --show-output: the e2e gates (connect-server tests/e2e.rs) print per-listener detections and
       # the latency p50/p95 even when they pass.
       - name: cargo test
@@ -62,13 +66,23 @@ jobs:
           echo "$out"
           if echo "$out" | grep -q 'insecure'; then echo "insecure feature enabled in node build"; exit 1; fi
       # connect-core's product build (the Apple XCFramework, later the client apps) never trusts the
-      # test-only TLS roots: `test-roots` is on only in the `core turn` job's test run.
+      # test-only TLS roots: `test-roots` is on only in the `core turn` job's test run. Checked for
+      # connect-core, its `bindgen` build (uniffi-bindgen, Task 6) and every workspace crate that
+      # depends on it (normal or build edges; dev-dependencies are test builds).
       - name: core build has no test-roots feature
         shell: bash
         run: |
-          out=$(cargo tree -p connect-core -e normal,build -f '{p} {f}' | grep '^connect-core ' || true)
-          echo "$out"
-          if echo "$out" | grep -q 'test-roots'; then echo "test-roots enabled in the core build"; exit 1; fi
+          set -euo pipefail
+          check() {
+            out=$(cargo tree "$@" -e normal,build --prefix none -f '{p} {f}' | grep '^connect-core ' | sort -u || true)
+            echo "$* -> $out"
+            if echo "$out" | grep -q 'test-roots'; then echo "test-roots enabled in the core build ($*)"; exit 1; fi
+          }
+          check -p connect-core
+          check -p connect-core --features bindgen
+          for p in $(cargo tree --workspace -i connect-core -e normal,build --prefix none -f '{p}' | awk '{print $1}' | sort -u); do
+            check -p "$p"
+          done
 
   # Connect Worker (services/connect): Cloudflare Worker + D1, tested in the Workers runtime
   # (@cloudflare/vitest-plugin) against the shared join-token fixtures in tests/fixtures/.

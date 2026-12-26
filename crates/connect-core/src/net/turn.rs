@@ -239,7 +239,8 @@ impl TurnAlloc {
             let bytes = match tx.data {
                 DelayedMessageOrChannelSend::Channel(c) => c.build(),
                 DelayedMessageOrChannelSend::Message(m) => m.build(),
-                DelayedMessageOrChannelSend::Data(d) => d.as_ref().to_vec(),
+                // Spelled out: with `bindgen` on, a dependency adds another `AsRef` impl.
+                DelayedMessageOrChannelSend::Data(d) => AsRef::<[u8]>::as_ref(&d).to_vec(),
                 _ => Vec::new(),
             };
             if !bytes.is_empty() {

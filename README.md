@@ -54,9 +54,11 @@ feeds, IFB, tally, pro keys, comms, rejoin, listen-only, latency, accessibility)
 node. The panel design is in [docs/design/web-panel.md](docs/design/web-panel.md).
 
 The shared native client core (`crates/connect-core`, for the iPhone, Mac and Windows apps) is a
-Rust library and static library; so far it holds the client audio path (capture and render device
-ends behind a four-function C ABI, Opus, the adaptive jitter buffer, playout, Comms ear, key tones,
-sidetone). `cargo test -p connect-core` runs its tests (libopus builds with CMake).
+Rust library and static library: the client audio path (capture and render device ends behind a
+four-function C ABI, Opus, the adaptive jitter buffer, playout, Comms ear, key tones, sidetone), the
+node session (WSS control, str0m media, TURN), the panel model, the Connect Worker client and
+`ConnectClient`, the UniFFI object the apps drive (placement, panel, reconnect). `cargo test -p
+connect-core` runs its tests (libopus builds with CMake).
 
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.
