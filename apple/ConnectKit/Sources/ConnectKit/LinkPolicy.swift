@@ -10,7 +10,8 @@ public struct GuestLink: Equatable, Sendable {
 /// Which guest links the app accepts (plan decision 12): the universal link
 /// `https://connect.corevideo.io/j#<code>` (also pasted). The code is read from the fragment only,
 /// so it never reaches a server log; a code in the query string is refused. Debug builds may accept
-/// any `https` origin (the LAN lab); `http` never.
+/// any `https` origin (the LAN lab); `http` never. IPv6 literal hosts (`https://[fe80::1]/j#…`) are
+/// not supported in that debug form and are refused: the LAN lab uses a `.local` name.
 public enum LinkPolicy {
     public static let productionHost = "connect.corevideo.io"
     public static let productionOrigin = URL(string: "https://connect.corevideo.io")!
@@ -20,7 +21,8 @@ public enum LinkPolicy {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.scheme?.lowercased() == "https",
               c.user == nil, c.password == nil,
-              let host = c.host?.lowercased(), !host.isEmpty,
+              let host = c.host?.lowercased(), !host.isEmpty, !host.contains(":"),
+              !host.hasPrefix("["),
               c.percentEncodedPath == "/j",
               c.percentEncodedQuery == nil,
               let code = c.percentEncodedFragment, isCode(code)

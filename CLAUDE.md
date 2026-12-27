@@ -399,10 +399,12 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   ClientState`, idle `.stopped(.left)` before a join; it is the `ClientListener`: each callback hops to the
   main queue in order; `rejoinHandler(code, rejoin)`), `LinkPolicy.parse(_:allowAnyHTTPSOrigin:) ->
   GuestLink? { origin, code }` (`https://connect.corevideo.io/j#<code>` only, code from the fragment, 22-256
-  chars `[A-Za-z0-9_-]`, any query refused, other https origins only when allowed (Debug, LAN lab),
-  `http` never), `KeychainStore` (`set/get/delete(account:)`, generic passwords under service
+  chars `[A-Za-z0-9_-]`, any query refused, other https origins only when allowed (Debug, LAN lab;
+  IPv6 literal hosts refused), `http` never), `KeychainStore` (`set/get/delete(account:)`, generic passwords under service
   `io.corevideo.connect`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronizable, data
-  protection keychain on macOS too). Generated names never clash with Swift/SwiftUI (no `Link`, `View`
+  protection keychain on macOS too; `set` updates in place and adds only when there is no item, so a kill
+  mid-write never loses the credential). IO teardown order (header): unit stop + uninitialize, then
+  `cc_io_context_destroy`, then release the `AudioPort` (the context holds a raw `CcAudio *`). Generated names never clash with Swift/SwiftUI (no `Link`, `View`
   or `State` type). Tests (`swift test`, macOS host): `FFITests` (core-testnode: `joinGuest` -> `.live`
   with 2 strips, `.press(channel: 1)` -> strip 1 `.held`, `leave()` -> `.stopped(.left)`, with a 5 ms
   software device on the C ABI; `cc_render_proc` fills an interleaved buffer), `LinkPolicyTests`,
@@ -850,9 +852,21 @@ Task 9 adds the app's `xcodebuild`) and `apple` (macos-latest, advisory: build-c
 connect-core --example core-testnode`, `swift test --package-path apple/ConnectKit`, the XCFramework
 uploaded as the `ConnectCoreFFI.xcframework` artifact), both `needs: changes` and skipped through `if:`
 when `apple=false` (GitHub counts a job skipped by its condition as passing for a required check).
-`.github/workflows/rerun-mac-capacity.yml` (`workflow_run` of ci, `actions: write` only, no checkout, no
-secrets) re-runs a run's failed and cancelled jobs, at most twice, when `iPhone app compiles` was
-cancelled without ever getting a runner (empty `runner_name`) and the run is still its branch's newest.
+`iPhone app compiles` fails closed: `if: !cancelled() && (needs.changes.result != 'success' ||
+apple == 'true')` and a first step that exits 1 when `changes` did not succeed (a job skipped because a
+dependency failed would read as passing too). Its `swift build` compiles ConnectKit for the macOS host only;
+the first iOS compile of ConnectKit's Swift and C is Task 9's `xcodebuild -destination generic/platform=iOS`,
+which must stay in that job. The path filter covers connect-core and its normal dependencies, not
+`core-testnode`'s dev-only inputs (`connect-server`, `connect-testclient`, `connect-auth`,
+`connect-server/tests/common`): a change there that breaks the Swift FFI e2e does not trigger the advisory
+`apple` job (ubuntu's `clippy --all-targets` still compiles the example).
+`.github/workflows/rerun-mac-capacity.yml` (`workflow_run` of ci; `actions: write`, `checks: read`; no
+checkout, no secrets, event fields through env only) re-runs only the `iPhone app compiles` job
+(`POST /actions/jobs/{id}/rerun`), at most twice per run, when it was cancelled with no runner and its
+check run carries GitHub's "not acquired by Runner" annotation (a cancel by hand or by a newer push has a
+different one), and the run is still its branch's newest push run. A failed gating job is never retried by
+it. Accepted race: a push landing between the newest-run check and the re-run can be cancelled by the
+re-run (it re-enters ci's concurrency group).
 **CI rule (owner 2026-12-25):** ubuntu, windows, worker, web, core turn and `iPhone app compiles` gate
 merges; everything else on macOS (the rust matrix leg, `apple`, later audio e2e, simulator unit and UI
 tests) is advisory. Gate on those job checks, not the workflow conclusion: when no macOS runner is

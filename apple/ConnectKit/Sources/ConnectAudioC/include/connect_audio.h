@@ -45,9 +45,18 @@ typedef struct CcIoContext {
 } CcIoContext;
 
 /// A context for `unit` and `audio` (CcAudio pointer from AudioPort.raw()). Call off the IO thread,
-/// before the unit starts; NULL when out of memory.
+/// before the unit starts; NULL when out of memory. The context holds a raw `CcAudio *` and does not
+/// keep the AudioPort alive: the caller holds the AudioPort (or its ConnectClient) for as long as the
+/// unit can call back.
+///
+/// Teardown order (never another):
+///   1. AudioOutputUnitStop, then AudioUnitUninitialize (no IO callback runs after these return)
+///   2. cc_io_context_destroy
+///   3. release the AudioPort / ConnectClient
+/// Releasing the AudioPort first frees the CcAudio while the IO thread may still render into it.
 CcIoContext *cc_io_context_create(AudioUnit unit, CcAudio *audio);
-/// Frees a context from cc_io_context_create, after the unit has stopped. NULL is ignored.
+/// Frees a context from cc_io_context_create, after the unit has stopped and been uninitialized
+/// (teardown step 2 above). NULL is ignored.
 void cc_io_context_destroy(CcIoContext *ctx);
 
 /// kAudioOutputUnitProperty_SetInputCallback: pulls the input bus into the scratch buffer with

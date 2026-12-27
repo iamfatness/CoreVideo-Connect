@@ -285,18 +285,30 @@ jobs:
           fi
 
   # The one REQUIRED macOS job (owner rule 2026-12-25): connect-core builds for the iPhone (device
-  # and simulator), the XCFramework builds, and ConnectKit compiles. When no Apple path changed it is
-  # skipped through `if:`; GitHub reports a job skipped by its condition as passing for a required
-  # check, so unrelated PRs are not blocked. Never continue-on-error. No signing anywhere.
-  # .github/workflows/rerun-mac-capacity.yml re-runs it (at most twice) when GitHub cancelled it
-  # without ever giving it a runner.
+  # and simulator), the XCFramework builds, and ConnectKit compiles (`swift build` for the macOS host
+  # only; Task 9 adds the app's `xcodebuild -destination generic/platform=iOS`, the first iOS compile
+  # of ConnectKit's Swift and C). When no Apple path changed it is skipped through `if:`; GitHub
+  # reports a job skipped by its condition as passing for a required check, so unrelated PRs are not
+  # blocked. It fails closed: if `changes` itself did not succeed, the job still runs and its first
+  # step fails (a job skipped because a dependency failed would also read as passing).
+  # `!cancelled()` rather than `always()`: a run superseded by a newer push is cancelled, not run on
+  # a macOS runner just to fail; a cancelled check does not pass either. Never continue-on-error. No
+  # signing anywhere. .github/workflows/rerun-mac-capacity.yml re-runs it (at most twice) when
+  # GitHub cancelled it without ever giving it a runner.
   iphone:
     name: iPhone app compiles
     needs: changes
-    if: needs.changes.outputs.apple == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.apple == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
+      - name: changes succeeded
+        if: needs.changes.result != 'success'
+        env:
+          CHANGES: ${{ needs.changes.result }}
+        run: |
+          echo "the changes job ended '$CHANGES': failing closed"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install toolchain
         run: |
@@ -320,6 +332,8 @@ jobs:
 
   # Advisory (owner rule): the Swift tests, the FFI end to end against core-testnode included, and
   # the XCFramework as an artifact.
+  # Its trigger is the same path filter: core-testnode's dev-only inputs (connect-server,
+  # connect-testclient, connect-auth, connect-server/tests/common) are not in it.
   apple:
     name: apple
     needs: changes

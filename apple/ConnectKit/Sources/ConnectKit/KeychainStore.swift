@@ -21,14 +21,25 @@ public struct KeychainStore: Sendable {
         self.service = service
     }
 
-    /// Stores `value` for `account`, replacing any earlier one.
+    /// Stores `value` for `account`, replacing any earlier one: an update in place (never a window
+    /// with no item, so a credential survives a kill mid-write), or an add when there is none. A
+    /// concurrent add of the same account that wins the race is retried as an update.
     public func set(_ value: String, account: String) throws {
-        try delete(account: account)
+        let data = Data(value.utf8)
+        var change = itemAttributes
+        change[kSecValueData as String] = data
+        let st = SecItemUpdate(query(account: account) as CFDictionary, change as CFDictionary)
+        if st == errSecSuccess { return }
+        guard st == errSecItemNotFound else { throw Failure.status(st) }
         var add = query(account: account)
-        add.merge(itemAttributes) { _, new in new }
-        add[kSecValueData as String] = Data(value.utf8)
-        let st = SecItemAdd(add as CFDictionary, nil)
-        guard st == errSecSuccess else { throw Failure.status(st) }
+        add.merge(change) { _, new in new }
+        let added = SecItemAdd(add as CFDictionary, nil)
+        if added == errSecDuplicateItem {
+            let again = SecItemUpdate(query(account: account) as CFDictionary, change as CFDictionary)
+            guard again == errSecSuccess else { throw Failure.status(again) }
+            return
+        }
+        guard added == errSecSuccess else { throw Failure.status(added) }
     }
 
     /// The value for `account`, nil when there is none.

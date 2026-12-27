@@ -43,6 +43,11 @@ final class LinkPolicyTests: XCTestCase {
             URL(string: "https://lab-mac.local")!)
     }
 
+    func testIPv6LiteralHostRefused() {
+        XCTAssertNil(parse("https://[fe80::1]:8443/j#\(code)", any: true))
+        XCTAssertNil(parse("https://[::1]/j#\(code)", any: true))
+    }
+
     func testHTTPAlwaysRejected() {
         XCTAssertNil(parse("http://connect.corevideo.io/j#\(code)"))
         XCTAssertNil(parse("http://connect.corevideo.io/j#\(code)", any: true))
