@@ -14,6 +14,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - Phase 1 plan (feeds, IFB, tally, pro keys, management in Manage): `docs/superpowers/plans/2026-12-24-connect-phase1-manage-features.md`
 - Signed-in joins plan (Manage SSO, Your shows): `docs/superpowers/plans/2026-12-24-connect-signed-in-joins.md`
 - Phase 2 plan (connect-core + iPhone, with a dedicated iPad layout in the same app per owner 2026-12-26): `docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md`
+- iPhone and iPad panel design (owner-approved mockups, comms-domain check, VoiceOver plan): `docs/design/iphone-panel.md`
+- Owner guide, build, sign and install the iPhone app: `docs/apple/iphone-build-sign-install.md`
 
 ## Layout
 
@@ -409,7 +411,68 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   with 2 strips, `.press(channel: 1)` -> strip 1 `.held`, `leave()` -> `.stopped(.left)`, with a 5 ms
   software device on the C ABI; `cc_render_proc` fills an interleaved buffer), `LinkPolicyTests`,
   `KeychainStoreTests` (item attributes always; the round trip skips on `errSecMissingEntitlement`: the
-  data protection keychain needs a signed host, which an unsigned `swift test` on macOS is not)
+  data protection keychain needs a signed host, which an unsigned `swift test` on macOS is not).
+  Task 9 adds to ConnectKit (platform neutral, so `swift test` covers it on the macOS host and the
+  `apple` job again on the iOS simulator): `AudioRoutePolicy.decide(outputs:inputs:) -> RouteDecision
+  { route, voiceProcessing, mode: SessionMode }` over `AudioPortKind` (iOS overload on
+  `[AVAudioSession.Port]`, `SessionMode.avMode`): any output with an acoustic path (built-in receiver or
+  speaker, AirPlay/HDMI/car = `.other`) -> `.speaker` + VPIO + `.voiceChat`; Bluetooth HFP/LE/A2DP ->
+  `.bluetooth`, no VPIO; headphones, headset mic, USB audio, line out -> `.headset`, no VPIO; no output
+  -> by input; only wired ports give `.headset` (the core's 10 ms floor); `categoryOptions` =
+  `[.allowBluetoothHFP, .defaultToSpeaker]` (`.allowBluetooth` before Swift 6.2). `ClientControl` (the
+  `ConnectClient` methods the app drives; `ConnectClient` conforms). `AudioSessionCoordinator` (`@MainActor`,
+  `status: AudioStatus` idle/running/interrupted/resumeNeeded, over `AudioEngineControl` and
+  `AudioSessionDriver` protocols): `start(micPermission:)` sends `set_mic` first (permission granted and
+  an input present; again only when that changes), activates, `route_changed`, starts the unit; a failed
+  start joins anyway with `audio_interrupted(true)` and "Resume". Interruption began ->
+  `audio_interrupted(true)` before the unit stops; ended (with or without `shouldResume`) -> reactivate,
+  start, `audio_interrupted(false)`; refused in the background -> `resumeNeeded`, one automatic retry on
+  the next foreground, then the Resume action. Route change: `oldDeviceUnavailable` ->
+  `route_changed(route, lostPrevious: true)` before the rebuild; another change that needs a new unit ->
+  `route_changed(.., false)` + `releaseAll` before the rebuild; a change that keeps the decision only
+  reports latency; never a rejoin. Media services reset -> keys released, session and unit rebuilt.
+  `JoinFlow.joinGuest` (`set_mic` and the audio start before the join). `NetworkPathPolicy` /
+  `PathSample` (`set_network` only when the interface type changes: wired, Wi-Fi, cellular, other;
+  no connectivity is not a kind). ConnectAudioC adds `cc_io_install_callbacks(ctx)` (input callback on
+  bus 1, render callback on bus 0), `cc_io_context_render_count`, `cc_io_context_take_input_peak` (the
+  context is a private `CcIoContextImpl` with relaxed atomics behind the public `CcIoContext`). Tests add
+  `RoutePolicyTests`, `InterruptionTests`, `JoinFlowTests` (`testMicDeniedJoinsListenOnly`),
+  `NetworkPathPolicyTests` (fakes in `Fakes.swift` log every call in order)
+- `apple/ConnectiPhone/` the universal iPhone and iPad app (phase 2 plan Task 9). `project.yml`
+  (XcodeGen; `Sources`, `Tests`, `UITests` are synchronized folders, so adding a file needs no
+  regeneration) generates the committed `ConnectiPhone.xcodeproj` (targets ConnectiPhone,
+  ConnectiPhoneTests (hosted), ConnectiPhoneUITests; scheme ConnectiPhone; local package ../ConnectKit).
+  `Config/Base.xcconfig` (project level: `DEVELOPMENT_TEAM = 42394L3353`, automatic signing, iOS 17.4,
+  `TARGETED_DEVICE_FAMILY = 1,2`, Swift 5 mode, `CONNECT_ASSOCIATED_DOMAIN_MODE` empty, `#include?
+  "Local.xcconfig"`, forced empty in Release); `Config/Local.xcconfig.example` (`?mode=developer`);
+  `Info.plist` (bundle `io.corevideo.connect`, display name Connect, `UIBackgroundModes = audio`, the
+  microphone and local network strings, iPhone portrait, iPad all four); `ConnectiPhone.entitlements`
+  (`applinks:` and `webcredentials:connect.corevideo.io$(CONNECT_ASSOCIATED_DOMAIN_MODE)`);
+  `PrivacyInfo.xcprivacy` (UserDefaults CA92.1, no tracking, no collected data). Sources: `App/`
+  (`ConnectApp`: `onOpenURL`, `onContinueUserActivity`, scene phase, `delaysContentTouches` off;
+  `RootView`: join or panel, theme, "Leave <show>?"; `AppModel`: one `PanelStore`, one `Backend`
+  (client + `AudioSessionCoordinator` + meter) per origin, guest link and remembered name, `RejoinStore`
+  (Keychain account `guest-rejoin.<sha256(code)>`), `NWPathMonitor` -> `NetworkPathPolicy` ->
+  `set_network`, audio stopped on every `Stopped`, momentary keys released off the foreground, Release
+  accepts only `https://connect.corevideo.io/j#` links, Debug any https origin; `Fixtures.swift`, Debug
+  only: `-fixture panel-busy|panel-idle|panel-talking|panel-nomic|media-blocked`, `-theme light|dark`,
+  `-fixture-open-link <url>` run a `PreviewClient` with no network or audio), `Audio/` (`AudioEngine`:
+  one IO unit, `kAudioUnitSubType_VoiceProcessingIO` or `RemoteIO`, 48 kHz float, interleaved stereo out
+  and mono in, `MaximumFramesPerSlice` 4096, `rebuild` on the same `AudioPort`, teardown stop ->
+  uninitialize -> `cc_io_context_destroy` -> dispose; `AudioSessionController`: `.playAndRecord`,
+  48 kHz and 5 ms preferred, `cc_audio_set_latency` after each activation and route change,
+  notifications forwarded to the coordinator), `Views/` (`JoinView`, `PanelView` with `PhonePanel` and
+  `PadPanel` by `horizontalSizeClass` (iPad: 3 columns landscape, 2 portrait), `StripRow` (iPhone row,
+  iPad `StripTile`, `TalkKey`: press/release as touches happen, `@GestureState` so a cancelled touch
+  releases; VoiceOver activation = latch), `StatusBars` (`PanelStatus.items`), `Theme` (the web's OKLCH
+  tokens, light and dark; system font on text styles)). Tests: `AudioEngineSmokeTests` (simulator,
+  real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `KeychainHostTests` (round trip in
+  the app host; skips on `errSecMissingEntitlement`), `PanelUITests` (fixtures; on an iPad in landscape
+  and portrait: strips, tap latches and press unlatches, accessibility audit on busy/idle/talking dark
+  and light, listen-only keys disabled, universal link while live asks before leaving, media blocked).
+  Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
+  `apple/scripts/pick-simulators.py` (CI: newest iOS runtime with an iPhone and an iPad) and
+  `package-scheme.py` (the package's `-Package` scheme)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
   the WebSocket (read by a background task the whole time), str0m peer, Opus mono 32 kbit/s 10 ms FEC
   uplink from a software mic on absolute 10 ms deadlines sending the chirp probe, downlink decoded at
@@ -792,8 +855,15 @@ Apple (macOS with Xcode; rustup adds the iOS and macOS targets):
 apple/scripts/build-core.sh                       # apple/build/ConnectCoreFFI.xcframework + generated Swift
 swift build --package-path apple/ConnectKit
 cargo build -p connect-core --example core-testnode
-swift test --package-path apple/ConnectKit        # FFI e2e, LinkPolicy, Keychain
+swift test --package-path apple/ConnectKit        # FFI e2e, LinkPolicy, Keychain, route policy, interruptions
+xcodebuild build -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone \
+  -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO
+xcodebuild test -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone \
+  -destination "platform=iOS Simulator,name=<an iPhone or iPad>" CODE_SIGNING_ALLOWED=NO
+xcodegen generate --spec apple/ConnectiPhone/project.yml   # after changing project.yml; commit the project
 ```
+
+Signing and installing on a device is the owner's, on their Mac: `docs/apple/iphone-build-sign-install.md`.
 
 The Worker (Node 24, from the repo root):
 
@@ -847,16 +917,25 @@ test-roots --test turn_e2e -- --show-output`), and the Apple jobs (phase 2 plan 
 touches `apple/`, `crates/connect-core`, `connect-rt`, `connect-proto`, `chirp`, `Cargo.toml`, `Cargo.lock`,
 `rust-toolchain.toml` or `ci.yml`), `iPhone app compiles` (macos-latest, **required**, never
 `continue-on-error`: `cargo build -p connect-core --target aarch64-apple-ios` and `--target
-aarch64-apple-ios-sim`, `apple/scripts/build-core.sh`, `swift build --package-path apple/ConnectKit`;
-Task 9 adds the app's `xcodebuild`) and `apple` (macos-latest, advisory: build-core.sh, `cargo build -p
-connect-core --example core-testnode`, `swift test --package-path apple/ConnectKit`, the XCFramework
-uploaded as the `ConnectCoreFFI.xcframework` artifact), both `needs: changes` and skipped through `if:`
+aarch64-apple-ios-sim`, `apple/scripts/build-core.sh`, `swift build --package-path apple/ConnectKit`,
+`xcodebuild build -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination
+generic/platform=iOS CODE_SIGNING_ALLOWED=NO`) and `apple` (macos-latest, advisory: the XcodeGen check
+(XcodeGen 2.49.1 by release zip and SHA-256 regenerates the project; any difference is recorded, the
+committed project restored for the builds, the generated one uploaded as the `ConnectiPhone.xcodeproj`
+artifact, and the last step fails), build-core.sh, `cargo build -p connect-core --example core-testnode`,
+`swift test --package-path apple/ConnectKit`, a virtual audio device (BlackHole 2ch; the runner has none),
+simulators from `xcrun simctl list devices available -j` (`pick-simulators.py`: an iPhone and an iPad of
+the newest runtime; booted, microphone granted), ConnectKit's tests on the iPhone simulator
+(`xcodebuild test` of the package scheme), the app's `xcodebuild test` on the iPhone and on the iPad,
+the required-reason API symbols the app binary imports (informational), `.xcresult` bundles and the
+XCFramework uploaded as artifacts), both `needs: changes` and skipped through `if:`
 when `apple=false` (GitHub counts a job skipped by its condition as passing for a required check).
 `iPhone app compiles` fails closed: `if: !cancelled() && (needs.changes.result != 'success' ||
 apple == 'true')` and a first step that exits 1 when `changes` did not succeed (a job skipped because a
 dependency failed would read as passing too). Its `swift build` compiles ConnectKit for the macOS host only;
-the first iOS compile of ConnectKit's Swift and C is Task 9's `xcodebuild -destination generic/platform=iOS`,
-which must stay in that job. The path filter covers connect-core and its normal dependencies, not
+the iOS compile of ConnectKit's Swift and C (and the link of the Rust static library into an iOS app) is
+the app's `xcodebuild -destination generic/platform=iOS`, which must stay in that job. No build phase runs
+`build-core.sh` (Xcode's user-script sandboxing): CI runs it first, the owner guide says to run it. The path filter covers connect-core and its normal dependencies, not
 `core-testnode`'s dev-only inputs (`connect-server`, `connect-testclient`, `connect-auth`,
 `connect-server/tests/common`): a change there that breaks the Swift FFI e2e does not trigger the advisory
 `apple` job (ubuntu's `clippy --all-targets` still compiles the example).
