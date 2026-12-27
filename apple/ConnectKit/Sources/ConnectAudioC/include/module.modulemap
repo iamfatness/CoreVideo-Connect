@@ -1,0 +1,5 @@
+module ConnectAudioC {
+    header "connect_audio.h"
+    link framework "AudioToolbox"
+    export *
+}

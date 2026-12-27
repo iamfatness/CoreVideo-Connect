@@ -289,6 +289,9 @@ impl Worker {
 struct Rec {
     states: Mutex<Vec<ClientState>>,
     panels: Mutex<Vec<PanelSnapshot>>,
+    /// For each panel, how many states the listener had seen when it arrived (both callbacks run
+    /// on the one `cc-client` thread, so this orders panels against states exactly).
+    panel_after: Mutex<Vec<usize>>,
     rejoins: Mutex<Vec<(String, String)>>,
     /// The thread every callback ran on.
     threads: Mutex<Vec<String>>,
@@ -311,6 +314,8 @@ impl ClientListener for Rec {
     }
     fn on_panel(&self, panel: PanelSnapshot) {
         self.note_thread();
+        let states = self.states.lock().unwrap().len();
+        self.panel_after.lock().unwrap().push(states);
         self.panels.lock().unwrap().push(panel);
     }
     fn on_rejoin(&self, code: String, rejoin: String) {
@@ -467,6 +472,24 @@ impl H {
         }
     }
 
+    /// The first snapshot the listener got after state `i` (snapshots are coalesced every 33 ms,
+    /// so the last one seen when that state arrives can still be from before it).
+    async fn first_panel_after_state(&self, i: usize, t: Duration) -> PanelSnapshot {
+        let deadline = Instant::now() + t;
+        loop {
+            let after = self.rec.panel_after.lock().unwrap().clone();
+            if let Some(k) = after.iter().position(|&n| n > i) {
+                return self.rec.panels.lock().unwrap()[k].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no panel after state {i} within {t:?}; states {:?}",
+                self.states()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// Waits until the last snapshot matches.
     async fn panel_until(&self, t: Duration, what: &str, pred: impl Fn(&PanelSnapshot) -> bool) {
         let deadline = Instant::now() + t;
@@ -618,13 +641,12 @@ async fn network_change_rejoins_and_restores_listens() {
     );
     assert_eq!(l, r + 1, "states {:?}", h.states());
 
-    // Nothing latched after; the listen level held.
+    // Nothing latched after; the listen level held. The new session's first panel: a reconnect
+    // faster than the 33 ms snapshot tick publishes no `Lost` panel in between, so the last panel
+    // seen when `Live` arrives can still be the old session's (link up, latched).
     assert!(!h.client.test_tx());
-    h.panel_until(Duration::from_secs(1), "the new session", |p| {
-        p.link == connect_core::panel::LinkState::Up
-    })
-    .await;
-    let p = h.last_panel().unwrap();
+    let p = h.first_panel_after_state(l, Duration::from_secs(1)).await;
+    assert_eq!(p.link, connect_core::panel::LinkState::Up);
     assert_eq!(strip_key(&p, 1), KeyState::Off);
     assert_eq!(p.strips[1].level_db, -12.0);
     assert!(p.strips[1].listening);

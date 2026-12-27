@@ -1,0 +1,70 @@
+name: rerun mac capacity
+
+# GitHub sometimes cancels macOS jobs it could not give a runner ("The job was not acquired by
+# Runner of type hosted even after multiple attempts", capacity constraints). A cancelled
+# `iPhone app compiles` (a required check) blocks merges, so when a ci run ends with that job
+# cancelled for runner capacity, this re-runs that one job, at most twice per run (attempts 2 and
+# 3). Only that job: a failed gating job (a flaky test) is never retried behind anyone's back.
+#
+# "Cancelled for capacity" = conclusion cancelled, no runner name, and the job's check run carries
+# GitHub's "not acquired by Runner" annotation. A run cancelled by hand or superseded by a newer push
+# (ci's concurrency group) has the first two but not the annotation, and is left alone; only the
+# branch's newest ci run is ever re-run.
+#
+# Known race (accepted, narrow): the "newest run" check and the re-run request are not atomic, and a
+# re-run enters ci's concurrency group again. If a new push lands between the two, the re-run of the
+# older run can cancel the newer run; the newer commit then shows cancelled checks until it is
+# pushed or re-run again.
+#
+# Safety: workflow_run runs in the base repository's context with the default branch's copy of this
+# file. It never checks out or runs code from the triggering run; it only reads that run's jobs and
+# calls the re-run API. Every event field reaches the script through env. No secrets.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write # read the run's jobs, re-run one job
+  checks: read # the job's annotations
+
+jobs:
+  rerun:
+    name: rerun iPhone job cancelled for capacity
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run the iPhone job when it never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          set -euo pipefail
+          job=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "iPhone app compiles" and .conclusion == "cancelled" and ((.runner_name // "") == ""))][0].id // ""')
+          if [ -z "$job" ]; then
+            echo "iPhone app compiles was not cancelled before getting a runner: nothing to do"
+            exit 0
+          fi
+          starved=$(gh api "repos/$REPO/check-runs/$job/annotations" \
+            --jq '[.[] | select(.message | test("not acquired by Runner"))] | length')
+          if [ "$starved" = "0" ]; then
+            echo "job $job was cancelled, but not for runner capacity (by hand or superseded): not re-running"
+            exit 0
+          fi
+          latest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event=push -f per_page=1 --jq '.workflow_runs[0].id // ""')
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "run $RUN_ID is not the newest on $BRANCH ($latest): not re-running"
+            exit 0
+          fi
+          echo "re-running job $job (iPhone app compiles) of run $RUN_ID, attempt $ATTEMPT"
+          gh api -X POST "repos/$REPO/actions/jobs/$job/rerun"

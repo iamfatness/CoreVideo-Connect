@@ -1,0 +1,12 @@
+# apple/scripts/build-core.sh outputs
+build/
+# ...staged into the ConnectKit package (SwiftPM takes targets inside the package root only)
+ConnectKit/Frameworks/
+ConnectKit/Sources/ConnectCore/
+# SwiftPM / Xcode
+.build/
+.swiftpm/
+xcuserdata/
+DerivedData/
+# Per-Mac overrides (associated-domain developer mode); never committed
+**/Local.xcconfig
