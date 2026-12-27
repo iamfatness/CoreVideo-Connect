@@ -59,11 +59,24 @@ final class PanelUITests: XCTestCase {
             for fixture in ["panel-busy", "panel-idle", "panel-talking"] {
                 for theme in ["dark", "light"] {
                     let app = launch(fixture, theme: theme)
+                    // Every issue is collected with the element it names and fails the test below
+                    // (the handler only takes over the reporting, so the log says what to fix).
+                    var issues: [String] = []
                     do {
-                        try app.performAccessibilityAudit()
+                        try app.performAccessibilityAudit { issue in
+                            let e = issue.element
+                            issues.append(
+                                "\(issue.compactDescription) [\(issue.detailedDescription)] element type "
+                                    + "\(e?.elementType.rawValue ?? 0) id '\(e?.identifier ?? "")' label "
+                                    + "'\(e?.label ?? "")' frame \(e.map { "\($0.frame)" } ?? "-")")
+                            return true
+                        }
                     } catch {
-                        XCTFail("audit \(fixture) \(theme) \(o.rawValue): \(error)")
+                        issues.append("audit error: \(error)")
                     }
+                    XCTAssertTrue(
+                        issues.isEmpty,
+                        "audit \(fixture) \(theme) \(o.rawValue):\n" + issues.joined(separator: "\n"))
                     app.terminate()
                 }
             }

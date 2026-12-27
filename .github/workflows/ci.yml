@@ -449,10 +449,15 @@ jobs:
       - name: Required-reason API symbols in the app
         if: ${{ !cancelled() }}
         run: |
-          app=$(find ~/Library/Developer/Xcode/DerivedData -path '*Debug-iphonesimulator/ConnectiPhone.app/ConnectiPhone' -type f | head -n 1)
-          echo "binary: $app"
-          [ -n "$app" ] || exit 0
-          nm -u "$app" | grep -E '_(mach_absolute_time|stat|stat64|fstat|fstat64|fstatat|lstat|lstat64|getattrlist|getattrlistbulk|fgetattrlist|getattrlistat|statfs|fstatfs|statvfs|fstatvfs)$' || echo "none"
+          # A Debug build keeps the app's code in ConnectiPhone.debug.dylib beside a stub executable.
+          dir=$(find ~/Library/Developer/Xcode/DerivedData -path '*Debug-iphonesimulator/ConnectiPhone.app' -type d | head -n 1)
+          echo "app: $dir"
+          [ -n "$dir" ] || exit 0
+          for bin in "$dir/ConnectiPhone" "$dir/ConnectiPhone.debug.dylib"; do
+            [ -f "$bin" ] || continue
+            echo "== $(basename "$bin")"
+            nm -u "$bin" | grep -E '_(mach_absolute_time|stat|stat64|fstat|fstat64|fstatat|lstat|lstat64|getattrlist|getattrlistbulk|fgetattrlist|getattrlistat|statfs|fstatfs|statvfs|fstatvfs)$' || echo "none"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -320,7 +320,7 @@ struct ListenRow: View {
             .buttonStyle(.plain)
             .disabled(!strip.listenAllowed)
             .accessibilityLabel("Listen \(strip.name)")
-            .accessibilityValue(strip.listening ? "On" : "Off")
+            .accessibilityValue(strip.listening ? "\(pct)" : "Off")
             .accessibilityAddTraits(.isToggle)
             .accessibilityIdentifier("listen-\(strip.strip)")
 
