@@ -115,8 +115,12 @@ final class RoutePolicyTests: XCTestCase {
         for (port, kind) in cases {
             XCTAssertEqual(AudioPortKind(port), kind, "\(port.rawValue)")
         }
-        XCTAssertEqual(AudioRoutePolicy.decide(outputs: [.headphones], inputs: [.headsetMic]), .headset)
-        XCTAssertEqual(AudioRoutePolicy.decide(outputs: [.builtInSpeaker], inputs: [.builtInMic]), .speaker)
+        let wiredOut: [AVAudioSession.Port] = [.headphones]
+        let wiredIn: [AVAudioSession.Port] = [.headsetMic]
+        let speakerOut: [AVAudioSession.Port] = [.builtInSpeaker]
+        let micIn: [AVAudioSession.Port] = [.builtInMic]
+        XCTAssertEqual(AudioRoutePolicy.decide(outputs: wiredOut, inputs: wiredIn), .headset)
+        XCTAssertEqual(AudioRoutePolicy.decide(outputs: speakerOut, inputs: micIn), .speaker)
         XCTAssertEqual(SessionMode.voiceChat.avMode, .voiceChat)
         XCTAssertEqual(SessionMode.standard.avMode, .default)
         XCTAssertTrue(AudioRoutePolicy.categoryOptions.contains(.defaultToSpeaker))
