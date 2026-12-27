@@ -72,7 +72,7 @@ struct StatusBar: View {
                 Text(d)
                     .font(Typeface.label)
                     .foregroundStyle(theme.ink)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             if let a = item.action {

@@ -106,7 +106,7 @@ struct SettingsSheet: View {
             Text(show)
                 .font(Typeface.showName)
                 .foregroundStyle(theme.ink)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button(role: .destructive, action: leave) {
                 Text("Leave")
@@ -200,7 +200,7 @@ struct PhonePanel: View {
                 Text(panel.showName)
                     .font(Typeface.showName)
                     .foregroundStyle(theme.ink)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 LinkIcon(up: isUp)
@@ -269,17 +269,17 @@ struct PadPanel: View {
             Text(panel.showName)
                 .font(Typeface.showName)
                 .foregroundStyle(theme.ink)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             MicChip(model: model, panel: panel)
-                .frame(width: 190)
+                .frame(minWidth: 150, idealWidth: 190, maxWidth: 190)
             LinkIcon(up: isUp)
             if !model.memberName.isEmpty {
                 Text(model.memberName)
                     .font(Typeface.chip)
                     .foregroundStyle(theme.ink2)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             SettingsButton(shown: $showSettings)
         }
@@ -300,8 +300,7 @@ struct PadPanel: View {
                 columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap
             ) {
                 ForEach(panel.strips, id: \.channel) { strip in
-                    StripTile(strip: strip, keyHeight: keyHeight, actions: actions)
-                        .frame(height: rowHeight)
+                    StripTile(strip: strip, keyHeight: keyHeight, minHeight: rowHeight, actions: actions)
                 }
             }
             .padding(.horizontal, 20)

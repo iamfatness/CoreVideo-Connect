@@ -29,6 +29,9 @@ extension StripSnapshot {
     }
 }
 
+// Layout rule (accessibility audit, Dynamic Type): no text is truncated and no frame caps a text's
+// height. Keys and rows have the mockup's sizes as minimums and grow with their labels.
+
 /// The talk key: press and hold talks, a tap latches, a press on a latched key unlatches (the
 /// core's rule). Touch down and up are sent as they happen (a cancelled touch releases).
 /// VoiceOver: a button "Talk <channel>" whose activation toggles the latch, with "Latch" /
@@ -36,6 +39,9 @@ extension StripSnapshot {
 struct TalkKey: View {
     let strip: StripSnapshot
     let large: Bool
+    /// The key's smallest size (iPhone 104 x 56 pt; iPad the tile's width, 96 / 84 pt tall).
+    let minWidth: CGFloat
+    let minHeight: CGFloat
     let actions: StripActions
     @Environment(\.theme) private var theme
     @GestureState private var pressing = false
@@ -44,31 +50,34 @@ struct TalkKey: View {
         let ch = theme.channel(strip.color)
         let on = strip.talk != .off
         let enabled = strip.canTalk
-        ZStack {
-            RoundedRectangle(cornerRadius: large ? 12 : 10)
-                .fill(on ? ch : Color.clear)
-            RoundedRectangle(cornerRadius: large ? 12 : 10)
-                .strokeBorder(
-                    enabled ? ch : theme.line,
-                    style: StrokeStyle(lineWidth: 2, dash: enabled ? [] : [6, 4]))
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    if !enabled {
-                        Image(systemName: "mic.slash")
-                            .font(Typeface.keyState)
-                    }
-                    Text("TALK")
-                        .font(large ? Typeface.keyLarge : Typeface.key)
-                        .tracking(1.0)
-                }
-                if on {
-                    Text(strip.keyStateText.uppercased())
+        let shape = RoundedRectangle(cornerRadius: large ? 12 : 10)
+        VStack(spacing: 1) {
+            HStack(spacing: 6) {
+                if !enabled {
+                    Image(systemName: "mic.slash")
                         .font(Typeface.keyState)
-                        .tracking(0.6)
                 }
+                Text("TALK")
+                    .font(large ? Typeface.keyLarge : Typeface.key)
+                    .tracking(1.0)
             }
-            .foregroundStyle(on ? theme.onChannel : (enabled ? theme.channelText(strip.color) : theme.ink3))
+            if on {
+                Text(strip.keyStateText.uppercased())
+                    .font(Typeface.keyState)
+                    .tracking(0.6)
+            }
         }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(on ? theme.onChannel : (enabled ? theme.channelText(strip.color) : theme.ink3))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minWidth: minWidth, maxWidth: large ? .infinity : nil, minHeight: minHeight)
+        .background(shape.fill(on ? ch : Color.clear))
+        .overlay(
+            shape.strokeBorder(
+                enabled ? ch : theme.line, style: StrokeStyle(lineWidth: 2, dash: enabled ? [] : [6, 4]))
+        )
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -94,25 +103,34 @@ struct TalkKey: View {
     }
 }
 
-/// A listen-only assignment's key position: the mockup's dashed "LISTEN" (not a control).
+/// A listen-only assignment's key position: the mockup's dashed "LISTEN". Not a control; VoiceOver
+/// reads it as "Listen only".
 struct ListenOnlyKey: View {
     let large: Bool
+    let minWidth: CGFloat
+    let minHeight: CGFloat
     @Environment(\.theme) private var theme
 
     var body: some View {
-        RoundedRectangle(cornerRadius: large ? 12 : 10)
-            .strokeBorder(theme.line, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+        Text("LISTEN")
+            .font(large ? Typeface.keyLarge : Typeface.key)
+            .tracking(1.0)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(theme.ink3)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(minWidth: minWidth, maxWidth: large ? .infinity : nil, minHeight: minHeight)
             .overlay(
-                Text("LISTEN")
-                    .font(large ? Typeface.keyLarge : Typeface.key)
-                    .tracking(1.0)
-                    .foregroundStyle(theme.ink3)
+                RoundedRectangle(cornerRadius: large ? 12 : 10)
+                    .strokeBorder(theme.line, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
             )
-            .accessibilityHidden(true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Listen only")
     }
 }
 
-/// The strip number badge in the channel colour.
+/// The strip number badge in the channel colour (read as part of its strip's label).
 struct StripBadge: View {
     let strip: StripSnapshot
     let size: CGFloat
@@ -122,9 +140,10 @@ struct StripBadge: View {
         Text("\(strip.strip)")
             .font(Typeface.badge)
             .foregroundStyle(theme.onChannel)
+            .fixedSize()
+            .padding(.horizontal, 4)
             .frame(minWidth: size, minHeight: size)
             .background(RoundedRectangle(cornerRadius: 8).fill(theme.channel(strip.color)))
-            .accessibilityHidden(true)
     }
 }
 
@@ -150,8 +169,9 @@ private func listenValue(_ strip: StripSnapshot) -> String {
 }
 
 /// The iPhone strip (approved mockup "Main"): a full-width row, badge, channel name and its
-/// secondary line (talkers, or the listen state), the talk key on the trailing side (104 x 56 pt).
-/// The name area is the listen control: a tap toggles listening, a sideways drag sets the level.
+/// secondary line (talkers, or the listen state), the talk key on the trailing side (104 x 56 pt at
+/// least). The name area is the listen control: a tap toggles listening, a sideways drag sets the
+/// level.
 struct StripRow: View {
     let strip: StripSnapshot
     let actions: StripActions
@@ -167,11 +187,11 @@ struct StripRow: View {
                     Text(strip.name)
                         .font(Typeface.stripName)
                         .foregroundStyle(strip.listening || !strip.listenAllowed ? theme.ink : theme.ink3)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(strip.detailText)
                         .font(Typeface.detail)
                         .foregroundStyle(strip.talkers.isEmpty ? theme.ink3 : theme.channelText(strip.color))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
@@ -193,14 +213,12 @@ struct StripRow: View {
 
             Group {
                 if strip.talkAllowed {
-                    TalkKey(strip: strip, large: false, actions: actions)
+                    TalkKey(strip: strip, large: false, minWidth: 104, minHeight: 56, actions: actions)
                 } else {
-                    ListenOnlyKey(large: false)
+                    ListenOnlyKey(large: false, minWidth: 104, minHeight: 56)
                 }
             }
-            .frame(width: 104)
-            .frame(minHeight: 56)
-            .fixedSize(horizontal: false, vertical: true)
+            .fixedSize()
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
@@ -239,6 +257,8 @@ struct StripRow: View {
 struct StripTile: View {
     let strip: StripSnapshot
     let keyHeight: CGFloat
+    /// The tile's height when its text fits (the mockup fills the screen with 2 or 3 rows).
+    let minHeight: CGFloat
     let actions: StripActions
     @Environment(\.theme) private var theme
 
@@ -250,7 +270,7 @@ struct StripTile: View {
                 Text(strip.name)
                     .font(Typeface.tileName)
                     .foregroundStyle(strip.listening || !strip.listenAllowed ? theme.ink : theme.ink3)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(strip.strip) \(strip.name)")
@@ -259,24 +279,25 @@ struct StripTile: View {
             Text(talkerLine)
                 .font(Typeface.label)
                 .foregroundStyle(strip.talkers.isEmpty ? theme.ink3 : theme.channelText(strip.color))
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 0)
 
             Group {
                 if strip.talkAllowed {
-                    TalkKey(strip: strip, large: true, actions: actions)
+                    TalkKey(strip: strip, large: true, minWidth: 0, minHeight: keyHeight, actions: actions)
                 } else {
-                    ListenOnlyKey(large: true)
+                    ListenOnlyKey(large: true, minWidth: 0, minHeight: keyHeight)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: keyHeight)
+            .fixedSize(horizontal: false, vertical: true)
 
             ListenRow(strip: strip, actions: actions)
         }
         .padding(14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // At least the mockup's height (the ideal height is offered when the grid leaves the height
+        // open, so the key sits at the foot); taller under large Dynamic Type instead of clipping.
+        .frame(maxWidth: .infinity, minHeight: minHeight, idealHeight: minHeight, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 14).fill(strip.active ? theme.tint(strip.color, 0.16) : theme.surface))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
@@ -309,9 +330,11 @@ struct ListenRow: View {
                 HStack(spacing: 6) {
                     Image(systemName: strip.listening ? "headphones" : "speaker.slash")
                         .font(Typeface.keyState)
+                        .accessibilityHidden(true)
                     Text(strip.listening ? "\(pct)" : "Off")
                         .font(Typeface.detail)
                         .monospacedDigit()
+                        .fixedSize()
                 }
                 .foregroundStyle(strip.listening ? theme.ink2 : theme.ink3)
                 .frame(minWidth: 56, minHeight: 44, alignment: .leading)

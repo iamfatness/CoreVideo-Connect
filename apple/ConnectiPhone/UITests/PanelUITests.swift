@@ -54,6 +54,8 @@ final class PanelUITests: XCTestCase {
     }
 
     func testAccessibilityAudit() throws {
+        // Every fixture, theme and orientation reports, not only the first that fails.
+        continueAfterFailure = true
         for o in orientations {
             XCUIDevice.shared.orientation = o
             for fixture in ["panel-busy", "panel-idle", "panel-talking"] {
@@ -73,6 +75,10 @@ final class PanelUITests: XCTestCase {
                         }
                     } catch {
                         issues.append("audit error: \(error)")
+                    }
+                    if !issues.isEmpty {
+                        // The tree, for issues the audit reports without an element.
+                        print(app.debugDescription)
                     }
                     XCTAssertTrue(
                         issues.isEmpty,
