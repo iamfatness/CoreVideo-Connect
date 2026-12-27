@@ -1,0 +1,102 @@
+# ConnectiPhone: the universal iPhone and iPad app (phase 2 plan Task 9). The source of the
+# committed ConnectiPhone.xcodeproj (plan decision 19): after changing this file run
+#   xcodegen generate --spec apple/ConnectiPhone/project.yml
+# and commit the project; CI regenerates it and fails on any difference. Sources, Tests and
+# UITests are synchronized folders: adding or removing a file there needs no regeneration.
+#
+# Run apple/scripts/build-core.sh first: ConnectKit's binary target (the XCFramework) is built and
+# staged by it.
+name: ConnectiPhone
+options:
+  bundleIdPrefix: io.corevideo
+  deploymentTarget:
+    iOS: "17.4"
+  createIntermediateGroups: true
+  developmentLanguage: en
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+packages:
+  ConnectKit:
+    path: ../ConnectKit
+targets:
+  ConnectiPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        type: syncedFolder
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Info.plist
+        buildPhase: none
+      - path: ConnectiPhone.entitlements
+        buildPhase: none
+      - path: Config
+        buildPhase: none
+        excludes:
+          - Local.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.corevideo.connect
+        PRODUCT_NAME: ConnectiPhone
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGN_ENTITLEMENTS: ConnectiPhone.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: NO
+    dependencies:
+      - package: ConnectKit
+        product: ConnectKit
+      - package: ConnectKit
+        product: ConnectCore
+      - package: ConnectKit
+        product: ConnectAudioC
+  ConnectiPhoneTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        type: syncedFolder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.corevideo.connect.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: ConnectiPhone
+      - package: ConnectKit
+        product: ConnectKit
+      - package: ConnectKit
+        product: ConnectCore
+  ConnectiPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+        type: syncedFolder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.corevideo.connect.uitests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: ConnectiPhone
+schemes:
+  ConnectiPhone:
+    build:
+      targets:
+        ConnectiPhone: all
+        ConnectiPhoneTests: [test]
+        ConnectiPhoneUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - ConnectiPhoneTests
+        - ConnectiPhoneUITests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

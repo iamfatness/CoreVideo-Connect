@@ -59,6 +59,20 @@ CcIoContext *cc_io_context_create(AudioUnit unit, CcAudio *audio);
 /// (teardown step 2 above). NULL is ignored.
 void cc_io_context_destroy(CcIoContext *ctx);
 
+/// Installs both IO callbacks on ctx->unit with ctx as their refCon: cc_input_proc as
+/// kAudioOutputUnitProperty_SetInputCallback (input bus 1) and cc_render_proc as
+/// kAudioUnitProperty_SetRenderCallback (output bus 0, input scope). Call before
+/// AudioUnitInitialize. noErr, or the status of the first AudioUnitSetProperty that failed.
+OSStatus cc_io_install_callbacks(CcIoContext *ctx);
+
+/// How many times cc_render_proc has run on this context (diagnostics and the app's smoke tests).
+/// Any thread; NULL reads 0.
+uint64_t cc_io_context_render_count(const CcIoContext *ctx);
+
+/// The largest absolute input sample captured since the previous call (0 to 1 for a full-scale
+/// mic), then reset to 0: the panel's mic meter. Any thread; NULL reads 0.
+float cc_io_context_take_input_peak(CcIoContext *ctx);
+
 /// kAudioOutputUnitProperty_SetInputCallback: pulls the input bus into the scratch buffer with
 /// AudioUnitRender (mono float), then cc_audio_capture.
 OSStatus cc_input_proc(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags,

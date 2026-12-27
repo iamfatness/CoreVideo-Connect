@@ -1,0 +1,132 @@
+import UIKit
+import XCTest
+
+/// The panel on UI fixtures (Debug `-fixture <name>`: a scripted panel, no network, no audio).
+/// On an iPad every check runs in landscape and in portrait.
+final class PanelUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// The orientations to check on this device: portrait on an iPhone; both on an iPad.
+    private var orientations: [UIDeviceOrientation] { isPad ? [.landscapeLeft, .portrait] : [.portrait] }
+
+    private func launch(_ fixture: String, theme: String = "dark", extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture", fixture, "-theme", theme] + extra
+        app.launch()
+        XCTAssertTrue(app.buttons["Talk Production"].waitForExistence(timeout: 15), "panel did not show")
+        return app
+    }
+
+    func testStripsMatchFixture() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-busy")
+            XCTAssertTrue(app.staticTexts["Late Night Live"].exists)
+            for name in ["Production", "Camera", "Audio", "Director"] {
+                XCTAssertTrue(app.buttons["Talk \(name)"].exists, "Talk \(name) (\(o.rawValue))")
+                XCTAssertTrue(app.buttons["Talk \(name)"].isEnabled)
+            }
+            // Strip 4 is listen-only: no talk key.
+            XCTAssertFalse(app.buttons["Talk Stage"].exists)
+            let talker = NSPredicate(format: "label CONTAINS 'Maya Okafor' OR value CONTAINS 'Maya Okafor'")
+            XCTAssertTrue(app.descendants(matching: .any).matching(talker).firstMatch.exists, "talker on strip 1")
+            XCTAssertTrue(app.descendants(matching: .any)["strip-5"].exists)
+
+            // A tap latches; a press on the latched key unlatches.
+            let talk = app.buttons["Talk Camera"]
+            talk.tap()
+            XCTAssertTrue(waitFor(talk, value: "Latched"), "tap did not latch (\(o.rawValue))")
+            talk.tap()
+            XCTAssertTrue(waitNot(talk, value: "Latched"), "press did not unlatch (\(o.rawValue))")
+            // Press and hold talks while held.
+            talk.press(forDuration: 1.0)
+            XCTAssertTrue(waitNot(talk, value: "Latched"), "hold latched (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    func testAccessibilityAudit() throws {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            for fixture in ["panel-busy", "panel-idle", "panel-talking"] {
+                for theme in ["dark", "light"] {
+                    let app = launch(fixture, theme: theme)
+                    do {
+                        try app.performAccessibilityAudit()
+                    } catch {
+                        XCTFail("audit \(fixture) \(theme) \(o.rawValue): \(error)")
+                    }
+                    app.terminate()
+                }
+            }
+        }
+    }
+
+    /// Review Focus 1: listen-only (permission denied): talk keys disabled, still listening.
+    func testMicDeniedShowsListenOnly() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-nomic")
+            XCTAssertTrue(app.descendants(matching: .any)["mic"].label == "Listen only")
+            for name in ["Production", "Camera", "Audio", "Director"] {
+                XCTAssertFalse(app.buttons["Talk \(name)"].isEnabled, "Talk \(name) enabled without a mic")
+            }
+            app.terminate()
+        }
+    }
+
+    func testUniversalLinkWhileLiveAsksBeforeLeaving() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch(
+                "panel-busy",
+                extra: ["-fixture-open-link", "https://connect.corevideo.io/j#anotherlinkanotherlink00"])
+            let alert = app.alerts["Leave Late Night Live?"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 10), "no Leave prompt (\(o.rawValue))")
+            XCTAssertTrue(alert.buttons["Leave"].exists)
+            alert.buttons["Cancel"].tap()
+            XCTAssertTrue(waitGone(alert))
+            XCTAssertTrue(app.buttons["Talk Production"].exists, "Cancel left the show")
+            XCTAssertTrue(app.staticTexts["Late Night Live"].exists)
+            app.terminate()
+        }
+    }
+
+    func testMediaBlockedState() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("media-blocked")
+            XCTAssertTrue(app.staticTexts["Media blocked"].waitForExistence(timeout: 10), "(\(o.rawValue))")
+            XCTAssertTrue(app.buttons["Retry"].exists)
+            app.terminate()
+        }
+    }
+
+    // MARK: -
+
+    private func waitFor(_ e: XCUIElement, value: String, timeout: TimeInterval = 5) -> Bool {
+        let p = NSPredicate(format: "value == %@", value)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: timeout)
+            == .completed
+    }
+
+    private func waitNot(_ e: XCUIElement, value: String, timeout: TimeInterval = 5) -> Bool {
+        let p = NSPredicate(format: "NOT (value == %@)", value)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: timeout)
+            == .completed
+    }
+
+    private func waitGone(_ e: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let p = NSPredicate(format: "exists == false")
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: timeout)
+            == .completed
+    }
+}

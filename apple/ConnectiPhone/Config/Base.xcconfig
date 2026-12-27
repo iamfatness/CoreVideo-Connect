@@ -1,0 +1,25 @@
+// ConnectiPhone: build settings for every target and configuration (project.yml applies this file
+// at project level). No signing material lives in the repo: Xcode's automatic signing makes the
+// certificate and profile on the owner's Mac; CI builds with CODE_SIGNING_ALLOWED=NO.
+
+// The owner's Apple developer team (public: it is in the Worker's AASA file).
+DEVELOPMENT_TEAM = 42394L3353
+CODE_SIGN_STYLE = Automatic
+
+IPHONEOS_DEPLOYMENT_TARGET = 17.4
+// iPhone and iPad (one app, two layouts; owner 2026-12-26).
+TARGETED_DEVICE_FAMILY = 1,2
+SWIFT_VERSION = 5.0
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+
+// Appended to both associated-domain entries (applinks, webcredentials). Empty in the repo; a
+// Debug build on the owner's Mac may set "?mode=developer" in Local.xcconfig (see
+// Local.xcconfig.example) while Apple's CDN has not fetched a new AASA file yet.
+CONNECT_ASSOCIATED_DOMAIN_MODE =
+
+#include? "Local.xcconfig"
+
+// A Release build (TestFlight, App Store) never uses developer mode.
+CONNECT_ASSOCIATED_DOMAIN_MODE[config=Release] =

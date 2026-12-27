@@ -285,9 +285,10 @@ jobs:
           fi
 
   # The one REQUIRED macOS job (owner rule 2026-12-25): connect-core builds for the iPhone (device
-  # and simulator), the XCFramework builds, and ConnectKit compiles (`swift build` for the macOS host
-  # only; Task 9 adds the app's `xcodebuild -destination generic/platform=iOS`, the first iOS compile
-  # of ConnectKit's Swift and C). When no Apple path changed it is skipped through `if:`; GitHub
+  # and simulator), the XCFramework builds, ConnectKit compiles (`swift build`, macOS host), and the
+  # iPhone/iPad app builds for iOS devices, unsigned (`xcodebuild -destination generic/platform=iOS`,
+  # Task 9: the iOS compile of the app and of ConnectKit's Swift and C, and the link of the Rust
+  # static library into an iOS executable). When no Apple path changed it is skipped through `if:`; GitHub
   # reports a job skipped by its condition as passing for a required check, so unrelated PRs are not
   # blocked. It fails closed: if `changes` itself did not succeed, the job still runs and its first
   # step fails (a job skipped because a dependency failed would also read as passing).
@@ -329,9 +330,15 @@ jobs:
         run: apple/scripts/build-core.sh
       - name: swift build (ConnectKit)
         run: swift build --package-path apple/ConnectKit
+      - name: xcodebuild (ConnectiPhone, generic iOS, unsigned)
+        run: xcodebuild build -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO
 
-  # Advisory (owner rule): the Swift tests, the FFI end to end against core-testnode included, and
-  # the XCFramework as an artifact.
+  # Advisory (owner rule): the Swift tests (the FFI end to end against core-testnode included, on the
+  # macOS host; ConnectKit's tests again on the iOS simulator), the XcodeGen check (the committed
+  # ConnectiPhone.xcodeproj is what project.yml generates; XcodeGen pinned by version and SHA-256),
+  # the app's simulator tests on an iPhone and an iPad (unit tests: the real IO unit and the Keychain
+  # in the app host; UI tests: fixtures and the accessibility audit, iPad in landscape and portrait),
+  # and the XCFramework as an artifact.
   # Its trigger is the same path filter: core-testnode's dev-only inputs (connect-server,
   # connect-testclient, connect-auth, connect-server/tests/common) are not in it.
   apple:
@@ -340,9 +347,40 @@ jobs:
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-latest
     continue-on-error: true
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      XCODEGEN_VERSION: "2.49.1"
+      XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Regenerates the project and records any difference; the committed project is restored for
+      # the builds below and the last step fails the job when it was stale. The generated project is
+      # uploaded either way (artifact `ConnectiPhone.xcodeproj`).
+      - name: XcodeGen project is current
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          xg=$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen -perm -u+x | head -n 1)
+          "$xg" --version
+          "$xg" generate --spec apple/ConnectiPhone/project.yml
+          mkdir -p "$RUNNER_TEMP/generated"
+          cp -R apple/ConnectiPhone/ConnectiPhone.xcodeproj "$RUNNER_TEMP/generated/"
+          changed=$(git status --porcelain -- apple/ConnectiPhone)
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            git --no-pager diff --stat -- apple/ConnectiPhone || true
+            echo "XCODEGEN_STALE=1" >> "$GITHUB_ENV"
+            git checkout -- apple/ConnectiPhone
+            git clean -fdq -- apple/ConnectiPhone
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ConnectiPhone.xcodeproj
+          path: ${{ runner.temp }}/generated/
+          retention-days: 7
       - name: Install toolchain
         run: |
           rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
@@ -353,12 +391,88 @@ jobs:
         run: apple/scripts/build-core.sh
       - name: cargo build (core-testnode)
         run: cargo build -p connect-core --locked --example core-testnode
-      - name: swift test (ConnectKit)
+      - name: swift test (ConnectKit, macOS host)
         run: swift test --package-path apple/ConnectKit
+      # The runner VM has no audio devices; the simulator's audio goes through the host's default
+      # devices, so the IO unit smoke tests get a virtual one (BlackHole 2ch).
+      - name: Virtual audio device (BlackHole)
+        continue-on-error: true
+        run: |
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
+          sleep 3
+          system_profiler SPAudioDataType | head -40 || true
+      - name: Simulators
+        id: sim
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j | python3 apple/scripts/pick-simulators.py | tee -a "$GITHUB_OUTPUT"
+      - name: Boot simulators, grant the microphone
+        env:
+          IPHONE: ${{ steps.sim.outputs.iphone }}
+          IPAD: ${{ steps.sim.outputs.ipad }}
+        run: |
+          set -euo pipefail
+          for udid in "$IPHONE" "$IPAD"; do
+            xcrun simctl boot "$udid" || true
+            xcrun simctl bootstatus "$udid" -b
+            xcrun simctl privacy "$udid" grant microphone io.corevideo.connect || true
+          done
+      - name: xcodebuild test (ConnectKit, iOS simulator)
+        env:
+          IPHONE: ${{ steps.sim.outputs.iphone }}
+        working-directory: apple/ConnectKit
+        run: |
+          set -euo pipefail
+          xcodebuild -list
+          scheme=$(xcodebuild -list -json | python3 ../scripts/package-scheme.py)
+          xcodebuild test -scheme "$scheme" -destination "platform=iOS Simulator,id=$IPHONE" \
+            -resultBundlePath "$RUNNER_TEMP/xcresult/ConnectKit-iOS.xcresult" CODE_SIGNING_ALLOWED=NO
+      - name: xcodebuild test (ConnectiPhone, iPhone simulator)
+        if: ${{ !cancelled() }}
+        env:
+          IPHONE: ${{ steps.sim.outputs.iphone }}
+        run: |
+          xcodebuild test -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone \
+            -destination "platform=iOS Simulator,id=$IPHONE" \
+            -resultBundlePath "$RUNNER_TEMP/xcresult/ConnectiPhone-iPhone.xcresult" CODE_SIGNING_ALLOWED=NO
+      - name: xcodebuild test (ConnectiPhone, iPad simulator)
+        if: ${{ !cancelled() }}
+        env:
+          IPAD: ${{ steps.sim.outputs.ipad }}
+        run: |
+          xcodebuild test -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone \
+            -destination "platform=iOS Simulator,id=$IPAD" \
+            -resultBundlePath "$RUNNER_TEMP/xcresult/ConnectiPhone-iPad.xcresult" CODE_SIGNING_ALLOWED=NO
+      # Which of Apple's required-reason APIs the app binary imports (PrivacyInfo.xcprivacy declares
+      # UserDefaults CA92.1 only): informational, for the App Store upload check.
+      - name: Required-reason API symbols in the app
+        if: ${{ !cancelled() }}
+        run: |
+          app=$(find ~/Library/Developer/Xcode/DerivedData -path '*Debug-iphonesimulator/ConnectiPhone.app/ConnectiPhone' -type f | head -n 1)
+          echo "binary: $app"
+          [ -n "$app" ] || exit 0
+          nm -u "$app" | grep -E '_(mach_absolute_time|stat|stat64|fstat|fstat64|fstatat|lstat|lstat64|getattrlist|getattrlistbulk|fgetattrlist|getattrlistat|statfs|fstatfs|statvfs|fstatvfs)$' || echo "none"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: xcresult
+          path: ${{ runner.temp }}/xcresult/
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: ConnectCoreFFI.xcframework
           path: |
             apple/build/ConnectCoreFFI.xcframework
             apple/build/generated/
           retention-days: 7
+          if-no-files-found: ignore
+      - name: XcodeGen check result
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${XCODEGEN_STALE:-0}" = 1 ]; then
+            echo "apple/ConnectiPhone/ConnectiPhone.xcodeproj is not what project.yml generates: run xcodegen generate (version $XCODEGEN_VERSION) and commit it (artifact ConnectiPhone.xcodeproj has the generated one)"
+            exit 1
+          fi

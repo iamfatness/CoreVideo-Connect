@@ -62,6 +62,37 @@ final class FFITests: XCTestCase {
         XCTAssertEqual(st, noErr)
         // Nothing is playing: every sample was written (silence), none left as NaN.
         XCTAssertTrue(samples.allSatisfy { $0 == 0 })
+        XCTAssertEqual(cc_io_context_render_count(ctx), 1)
+        withExtendedLifetime(port) {}
+    }
+
+    /// The context's counters: render callbacks counted (any buffer layout), the input peak reads 0
+    /// with no capture, and a context without a unit refuses to install callbacks.
+    @MainActor
+    func testContextCountersAndInstall() throws {
+        let client = ConnectClient(origin: "https://connect.corevideo.io", listener: PanelStore())
+        let port = client.audioPort()
+        let ctx = try XCTUnwrap(cc_io_context_create(nil, OpaquePointer(bitPattern: UInt(port.raw()))))
+        defer { cc_io_context_destroy(ctx) }
+
+        XCTAssertEqual(cc_io_context_render_count(ctx), 0)
+        XCTAssertEqual(cc_io_context_take_input_peak(ctx), 0)
+        XCTAssertEqual(cc_io_install_callbacks(ctx), OSStatus(kAudio_ParamError))
+
+        var flags = AudioUnitRenderActionFlags()
+        var ts = AudioTimeStamp()
+        var mono = [Float](repeating: 0, count: 64)
+        let st = mono.withUnsafeMutableBytes { raw -> OSStatus in
+            // One mono buffer: not the stereo layout, so silence and a counted fault.
+            var abl = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
+            return cc_render_proc(ctx, &flags, &ts, 0, 64, &abl)
+        }
+        XCTAssertEqual(st, noErr)
+        XCTAssertEqual(cc_io_context_render_count(ctx), 1)
+        XCTAssertEqual(cc_io_context_render_count(nil), 0)
+        XCTAssertEqual(cc_io_context_take_input_peak(nil), 0)
         withExtendedLifetime(port) {}
     }
 }
