@@ -152,6 +152,8 @@ enum Typeface {
     static let key = Font.system(.body, design: .default, weight: .bold).width(.condensed)
     static let keyLarge = Font.system(.title2, design: .default, weight: .bold).width(.condensed)
     static let keyState = Font.system(.caption2, design: .default, weight: .bold)
+    /// "TALKING" / "LATCHED" under TALK.
+    static let keyMode = Font.system(.caption, design: .default, weight: .bold)
     static let badge = Font.system(.body, design: .default, weight: .bold).width(.condensed)
     static let chip = Font.system(.subheadline, design: .default, weight: .semibold)
     static let status = Font.system(.callout, design: .default, weight: .bold).width(.condensed)

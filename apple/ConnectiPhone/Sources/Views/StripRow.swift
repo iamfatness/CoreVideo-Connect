@@ -63,7 +63,7 @@ struct TalkKey: View {
             }
             if on {
                 Text(strip.keyStateText.uppercased())
-                    .font(Typeface.keyState)
+                    .font(Typeface.keyMode)
                     .tracking(0.6)
             }
         }
