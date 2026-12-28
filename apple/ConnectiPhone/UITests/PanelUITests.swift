@@ -63,19 +63,7 @@ final class PanelUITests: XCTestCase {
                     let app = launch(fixture, theme: theme)
                     // Every issue is collected with the element it names and fails the test below
                     // (the handler only takes over the reporting, so the log says what to fix).
-                    var issues: [String] = []
-                    do {
-                        try app.performAccessibilityAudit { issue in
-                            let e = issue.element
-                            issues.append(
-                                "\(issue.compactDescription) [\(issue.detailedDescription)] element type "
-                                    + "\(e?.elementType.rawValue ?? 0) id '\(e?.identifier ?? "")' label "
-                                    + "'\(e?.label ?? "")' frame \(e.map { "\($0.frame)" } ?? "-")")
-                            return true
-                        }
-                    } catch {
-                        issues.append("audit error: \(error)")
-                    }
+                    let issues = audit(app)
                     if !issues.isEmpty {
                         // The tree, for issues the audit reports without an element.
                         print(app.debugDescription)
@@ -127,6 +115,35 @@ final class PanelUITests: XCTestCase {
             XCTAssertTrue(app.buttons["Retry"].exists)
             app.terminate()
         }
+    }
+
+    /// Runs the audit and returns every issue with the element it names (the handler only takes
+    /// over the reporting; any issue fails the caller). An audit that did not finish in time
+    /// (XCTest error -56, seen once on a cold iPad simulator) is run again once; an audit that still
+    /// does not finish is itself an issue.
+    private func audit(_ app: XCUIApplication) -> [String] {
+        for attempt in 1...2 {
+            var issues: [String] = []
+            do {
+                try app.performAccessibilityAudit { issue in
+                    let e = issue.element
+                    issues.append(
+                        "\(issue.compactDescription) [\(issue.detailedDescription)] element type "
+                            + "\(e?.elementType.rawValue ?? 0) id '\(e?.identifier ?? "")' label "
+                            + "'\(e?.label ?? "")' frame \(e.map { "\($0.frame)" } ?? "-")")
+                    return true
+                }
+                return issues
+            } catch let error as NSError
+                where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 && attempt == 1
+            {
+                print("audit did not finish in time; running it again: \(error)")
+                continue
+            } catch {
+                return issues + ["audit error: \(error)"]
+            }
+        }
+        return ["audit error: unreachable"]
     }
 
     // MARK: -
