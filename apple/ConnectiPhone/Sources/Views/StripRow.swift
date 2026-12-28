@@ -9,15 +9,97 @@ struct StripActions {
     let latch: (UInt16) -> Void
     let listen: (UInt16, Bool) -> Void
     let level: (UInt16, Double) -> Void
+    /// Sends a call signal on the channel (its strip's "Call": context menu and VoiceOver action).
+    var signal: (UInt16) -> Void = { _ in }
+    /// Acknowledges a received call signal (a tap on its strip).
+    var ack: (UInt16) -> Void = { _ in }
+}
+
+/// How a strip shows a received call signal (web R41): it flashes 3 s (2 Hz; a static highlight
+/// under Reduce Motion), then holds a steady tint and a 3 pt border until acknowledged. The value is
+/// the strip container's accessibility value, read by the UI tests.
+enum SignalLook: Equatable {
+    case none
+    case flashing
+    case highlighted
+    case held
+
+    init(_ s: StripSnapshot, reduceMotion: Bool) {
+        if s.signalFrom == nil {
+            self = .none
+        } else if s.signalFlashing {
+            self = reduceMotion ? .highlighted : .flashing
+        } else {
+            self = .held
+        }
+    }
+
+    var value: String {
+        switch self {
+        case .none: return ""
+        case .flashing: return "Flashing"
+        case .highlighted: return "Highlighted"
+        case .held: return "Held"
+        }
+    }
+}
+
+/// Reduce Motion (Debug UI tests may force it with `-reduce-motion YES`).
+func motionReduced(_ env: Bool) -> Bool {
+    #if DEBUG
+    return env || UserDefaults.standard.bool(forKey: "reduce-motion")
+    #else
+    return env
+    #endif
+}
+
+/// A strip's background and border: the surface, the active tint, or the call signal's look.
+struct StripBackground: View {
+    let strip: StripSnapshot
+    let look: SignalLook
+    let corner: CGFloat
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: corner)
+        let ch = theme.channel(strip.color)
+        let base = strip.active ? theme.tint(strip.color, 0.16) : theme.surface
+        Group {
+            switch look {
+            case .none:
+                shape.fill(base)
+                    .overlay(shape.strokeBorder(strip.active ? ch : theme.line, lineWidth: strip.active ? 2 : 1))
+            case .held:
+                shape.fill(theme.tint(strip.color, 0.30))
+                    .overlay(shape.strokeBorder(ch, lineWidth: 3))
+            case .highlighted:
+                shape.fill(theme.tint(strip.color, 0.42))
+                    .overlay(shape.strokeBorder(ch, lineWidth: 3))
+            case .flashing:
+                TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
+                    let lit = Int(ctx.date.timeIntervalSinceReferenceDate * 4) % 2 == 0
+                    shape.fill(lit ? theme.tint(strip.color, 0.42) : base)
+                        .overlay(shape.strokeBorder(ch, lineWidth: 3))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
 }
 
 extension StripSnapshot {
     /// The secondary line: who talks, else the listen state.
     var detailText: String {
         if !talkers.isEmpty { return talkers.joined(separator: ", ") }
+        if let s = signalText { return s }
         if !talkAllowed && listenAllowed { return "Listen only" }
         if listenAllowed { return listening ? "Listen \(Level.percent(levelDb))" : "Listen off" }
         return ""
+    }
+
+    /// "Call · <name>" (or "Call") while a received call signal is not acknowledged.
+    var signalText: String? {
+        signalFrom.map { $0.isEmpty ? "Call" : "Call · \($0)" }
     }
 
     var keyStateText: String {
@@ -178,6 +260,7 @@ private func adjust(_ strip: StripSnapshot, _ direction: AccessibilityAdjustment
 /// The secondary line's colour: talkers in the channel colour; otherwise the third ink, the second
 /// on an active (tinted) strip so it keeps its contrast there.
 private func detailInk(_ strip: StripSnapshot, _ theme: Theme) -> Color {
+    if strip.signalFrom != nil { return theme.ink }
     if !strip.talkers.isEmpty { return theme.channelText(strip.color) }
     return strip.active ? theme.ink2 : theme.ink3
 }
@@ -185,6 +268,7 @@ private func detailInk(_ strip: StripSnapshot, _ theme: Theme) -> Color {
 private func listenValue(_ strip: StripSnapshot) -> String {
     var parts: [String] = []
     if !strip.talkers.isEmpty { parts.append(strip.talkers.joined(separator: ", ")) }
+    if let s = strip.signalText { parts.append(s) }
     if strip.listenAllowed {
         parts.append(strip.listening ? "Listen \(Level.percent(strip.levelDb))" : "Listen off")
     }
@@ -200,10 +284,20 @@ struct StripRow: View {
     let strip: StripSnapshot
     let actions: StripActions
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragStartDb: Double?
 
+    /// The name area's tap: acknowledges a received call signal, else toggles listening.
+    private func nameTap() {
+        if strip.signalFrom != nil {
+            actions.ack(strip.channel)
+        } else if strip.listenAllowed {
+            actions.listen(strip.channel, !strip.listening)
+        }
+    }
+
     var body: some View {
-        let ch = theme.channel(strip.color)
+        let look = SignalLook(strip, reduceMotion: motionReduced(reduceMotion))
         HStack(spacing: 12) {
             HStack(spacing: 12) {
                 StripBadge(strip: strip, size: 36)
@@ -221,18 +315,25 @@ struct StripRow: View {
             }
             .frame(minHeight: 56)
             .contentShape(Rectangle())
-            .onTapGesture {
-                if strip.listenAllowed { actions.listen(strip.channel, !strip.listening) }
-            }
+            .onTapGesture(perform: nameTap)
             .simultaneousGesture(levelDrag)
+            .contextMenu {
+                if strip.talkAllowed {
+                    Button {
+                        actions.signal(strip.channel)
+                    } label: {
+                        Label("Call", systemImage: "bolt.fill")
+                    }
+                    .disabled(!strip.canSignal)
+                }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(strip.strip) \(strip.name)")
             .accessibilityValue(listenValue(strip))
-            .accessibilityAddTraits(strip.listenAllowed ? [.isButton, .isToggle] : [])
-            .accessibilityAction {
-                if strip.listenAllowed { actions.listen(strip.channel, !strip.listening) }
-            }
+            .accessibilityAddTraits(strip.listenAllowed || strip.signalFrom != nil ? [.isButton, .isToggle] : [])
+            .accessibilityAction { nameTap() }
             .accessibilityAdjustableAction { adjust(strip, $0, actions) }
+            .modifier(SignalAction(strip: strip, actions: actions))
             .accessibilityIdentifier("listen-\(strip.strip)")
 
             Group {
@@ -248,12 +349,9 @@ struct StripRow: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .frame(minHeight: 72)
-        .background(RoundedRectangle(cornerRadius: 12).fill(strip.active ? theme.tint(strip.color, 0.16) : theme.surface))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(strip.active ? ch : theme.line, lineWidth: strip.active ? 2 : 1)
-        )
+        .background(StripBackground(strip: strip, look: look, corner: 12))
         .accessibilityElement(children: .contain)
+        .accessibilityValue(look.value)
         .accessibilityIdentifier("strip-\(strip.strip)")
     }
 
@@ -287,9 +385,11 @@ struct StripTile: View {
     let showsQuiet: Bool
     let actions: StripActions
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let ch = theme.channel(strip.color)
+        let look = SignalLook(strip, reduceMotion: motionReduced(reduceMotion))
+        let pending = strip.signalFrom != nil
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 StripBadge(strip: strip, size: 34)
@@ -298,9 +398,25 @@ struct StripTile: View {
                     .foregroundStyle(strip.listening || !strip.listenAllowed ? theme.ink : theme.ink3)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { if pending { actions.ack(strip.channel) } }
+            .contextMenu {
+                if strip.talkAllowed {
+                    Button {
+                        actions.signal(strip.channel)
+                    } label: {
+                        Label("Call", systemImage: "bolt.fill")
+                    }
+                    .disabled(!strip.canSignal)
+                }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(strip.strip) \(strip.name)")
-            .accessibilityAddTraits(.isHeader)
+            .accessibilityValue(strip.signalText ?? "")
+            .accessibilityAddTraits(pending ? [.isHeader, .isButton] : .isHeader)
+            .accessibilityAction { if pending { actions.ack(strip.channel) } }
+            .modifier(SignalAction(strip: strip, actions: actions))
+            .accessibilityIdentifier("head-\(strip.strip)")
 
             if let line = talkerLine {
                 Text(line)
@@ -326,18 +442,16 @@ struct StripTile: View {
         // At least the mockup's height (the ideal height is offered when the grid leaves the height
         // open, so the key sits at the foot); taller under large Dynamic Type instead of clipping.
         .frame(maxWidth: .infinity, minHeight: minHeight, idealHeight: minHeight, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(strip.active ? theme.tint(strip.color, 0.16) : theme.surface))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(strip.active ? ch : theme.line, lineWidth: strip.active ? 2 : 1)
-        )
+        .background(StripBackground(strip: strip, look: look, corner: 14))
         .accessibilityElement(children: .contain)
+        .accessibilityValue(look.value)
         .accessibilityIdentifier("strip-\(strip.strip)")
     }
 
-    /// Talkers, "Listen only", or "Quiet" (landscape mockup; portrait shows no line).
+    /// Talkers, "Call · <name>", "Listen only", or "Quiet" (landscape mockup; portrait shows no line).
     private var talkerLine: String? {
         if !strip.talkers.isEmpty { return strip.talkers.joined(separator: ", ") }
+        if let s = strip.signalText { return s }
         if !strip.talkAllowed && strip.listenAllowed { return "Listen only" }
         return showsQuiet ? "Quiet" : nil
     }
@@ -400,6 +514,21 @@ struct ListenRow: View {
             .accessibilityValue("\(pct)")
             .accessibilityAdjustableAction { adjust(strip, $0, actions) }
             .accessibilityIdentifier("level-\(strip.strip)")
+        }
+    }
+}
+
+/// The strip's "Call" VoiceOver action: sends a call signal on its channel (when the member may
+/// talk there and the 3 s lock allows).
+struct SignalAction: ViewModifier {
+    let strip: StripSnapshot
+    let actions: StripActions
+
+    func body(content: Content) -> some View {
+        if strip.talkAllowed && strip.canSignal {
+            content.accessibilityAction(named: "Call") { actions.signal(strip.channel) }
+        } else {
+            content
         }
     }
 }

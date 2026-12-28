@@ -25,7 +25,7 @@ final class JoinFlowTests: XCTestCase {
         let rig = Rig()
         JoinFlow.joinGuest(
             link, name: "Grace", rejoin: nil, micPermission: .undetermined, audio: rig.audio, client: rig.client)
-        XCTAssertEqual(rig.log.entries.first, "mic(false)")
+        XCTAssertEqual(rig.log.entries.first { $0.hasPrefix("mic(") }, "mic(false)")
     }
 
     func testGrantedWithoutInputIsListenOnly() {
@@ -33,7 +33,7 @@ final class JoinFlowTests: XCTestCase {
         rig.session.inputAvailable = false
         JoinFlow.joinGuest(
             link, name: "Grace", rejoin: nil, micPermission: .granted, audio: rig.audio, client: rig.client)
-        XCTAssertEqual(rig.log.entries.first, "mic(false)")
+        XCTAssertEqual(rig.log.entries.first { $0.hasPrefix("mic(") }, "mic(false)")
     }
 
     func testGrantedJoinsWithMicAndRejoin() throws {

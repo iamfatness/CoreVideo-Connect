@@ -7,6 +7,10 @@ public protocol ClientControl: AnyObject {
     func joinGuest(code: String, name: String, rejoin: String?)
     func input(e: PanelInput)
     func setMic(available: Bool)
+    /// The Comms ear (Both, or the whole output folded to one ear).
+    func setEar(ear: Ear)
+    /// Sidetone level in dB, nil = off (the core applies it on headset routes only).
+    func setSidetoneDb(db: Float?)
     func setNetwork(kind: NetworkKind)
     func networkChanged()
     func audioInterrupted(began: Bool)

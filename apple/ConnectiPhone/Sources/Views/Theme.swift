@@ -16,8 +16,15 @@ struct Theme {
     let ok: Color
     let warn: Color
     let bad: Color
-    /// Text on a filled channel colour.
+    /// Text on a filled channel colour (also on IFB, call and tally fills).
     let onChannel: Color
+    /// IFB keys and the talent's IFB chip (violet, hue 300).
+    let ifb: Color
+    /// Private calls: the call bar, the incoming-call sheet, Answer, the call key (blue, hue 250).
+    let call: Color
+    /// Tally program (red: on air only) and preview (green).
+    let tallyProgram: Color
+    let tallyPreview: Color
     let channelL: Double
     let channelC: Double
     let dark: Bool
@@ -27,14 +34,18 @@ struct Theme {
         line: oklch(0.30, 0.035, 262), ink: oklch(0.95, 0.01, 255), ink2: oklch(0.78, 0.02, 255),
         ink3: oklch(0.68, 0.025, 255), inverse: oklch(0.97, 0.005, 255), onInverse: oklch(0.16, 0.03, 262),
         ok: oklch(0.78, 0.15, 150), warn: oklch(0.82, 0.14, 80), bad: oklch(0.72, 0.17, 25),
-        onChannel: oklch(0.16, 0.03, 262), channelL: 0.76, channelC: 0.15, dark: true)
+        onChannel: oklch(0.16, 0.03, 262), ifb: oklch(0.76, 0.14, 300), call: oklch(0.76, 0.13, 250),
+        tallyProgram: oklch(0.66, 0.22, 27), tallyPreview: oklch(0.76, 0.19, 148),
+        channelL: 0.76, channelC: 0.15, dark: true)
 
     static let lightTheme = Theme(
         ground: oklch(0.975, 0.006, 255), surface: oklch(1.0, 0, 0), raise: oklch(0.95, 0.01, 255),
         line: oklch(0.86, 0.015, 255), ink: oklch(0.22, 0.03, 260), ink2: oklch(0.44, 0.03, 260),
         ink3: oklch(0.52, 0.025, 260), inverse: oklch(0.18, 0.03, 260), onInverse: oklch(0.98, 0, 0),
         ok: oklch(0.52, 0.13, 150), warn: oklch(0.55, 0.14, 70), bad: oklch(0.53, 0.19, 25),
-        onChannel: oklch(0.99, 0, 0), channelL: 0.50, channelC: 0.16, dark: false)
+        onChannel: oklch(0.99, 0, 0), ifb: oklch(0.50, 0.17, 300), call: oklch(0.50, 0.15, 250),
+        tallyProgram: oklch(0.55, 0.22, 27), tallyPreview: oklch(0.50, 0.16, 148),
+        channelL: 0.50, channelC: 0.16, dark: false)
 
     static func of(_ scheme: ColorScheme) -> Theme {
         scheme == .dark ? darkTheme : lightTheme
@@ -154,6 +165,16 @@ enum Typeface {
     static let keyState = Font.system(.caption2, design: .default, weight: .bold)
     /// "TALKING" / "LATCHED" under TALK.
     static let keyMode = Font.system(.caption, design: .default, weight: .bold)
+    /// A key's second line (the Reply target).
+    static let keySub = Font.system(.caption, design: .default, weight: .semibold)
+    /// IFB keys and crew names (the person, not a function: not condensed).
+    static let nameKey = Font.system(.subheadline, design: .default, weight: .bold)
+    /// Section labels: "IFB", "CREW", "CALL".
+    static let section = Font.system(.footnote, design: .default, weight: .bold).width(.condensed)
+    /// The tally bar and chip, the call sheet's buttons.
+    static let tally = Font.system(.headline, design: .default, weight: .bold).width(.condensed)
+    /// The caller on the incoming-call sheet.
+    static let caller = Font.system(.largeTitle, design: .default, weight: .bold).width(.condensed)
     static let badge = Font.system(.body, design: .default, weight: .bold).width(.condensed)
     static let chip = Font.system(.subheadline, design: .default, weight: .semibold)
     static let status = Font.system(.callout, design: .default, weight: .bold).width(.condensed)

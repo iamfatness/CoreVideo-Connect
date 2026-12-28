@@ -4,11 +4,9 @@ import SwiftUI
 
 /// The channel panel. One `PanelStore` drives both layouts: the iPhone layout (full-width strips;
 /// approved mockup "Main") in a compact width, the iPad layout in a regular width (landscape: the
-/// channel tile grid, mockup "Pad"; portrait: two-column tiles, mockup "PadPortrait").
-///
-/// Seams for the next tasks: the tally edge and chip, the Comms ear, the keys row (Reply, All
-/// talk, IFB), calls and the crew (Task 10) go in `PanelChrome`'s slots and the iPad sidebar;
-/// sign-in and Your shows (Task 11) are screens of their own.
+/// tile grid and the sidebar, mockup "Pad"; portrait: two-column tiles and the IFB + CALL strip,
+/// mockup "PadPortrait"). Over both: the tally edge and the incoming-call sheet (mockup "Call").
+/// Every control sends `PanelInput` only (`model.input`).
 struct PanelView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var store: PanelStore
@@ -18,31 +16,43 @@ struct PanelView: View {
 
     var body: some View {
         if let panel = store.panel {
+            let send: Send = { model.input($0) }
             let actions = StripActions(
-                press: { model.input(.press(channel: $0)) },
-                release: { model.input(.release(channel: $0)) },
-                latch: { model.input(.latch(channel: $0)) },
-                listen: { model.input(.listen(channel: $0, on: $1)) },
-                level: { model.input(.level(channel: $0, levelDb: $1)) })
+                press: { send(.press(channel: $0)) },
+                release: { send(.release(channel: $0)) },
+                latch: { send(.latch(channel: $0)) },
+                listen: { send(.listen(channel: $0, on: $1)) },
+                level: { send(.level(channel: $0, levelDb: $1)) },
+                signal: { send(.callSignal(channel: $0)) },
+                ack: { send(.signalAck(channel: $0)) })
             let status = PanelStatus.items(state: store.state, panel: panel, audio: model.audioStatus)
-            Group {
-                if sizeClass == .regular {
-                    PadPanel(
-                        model: model, panel: panel, status: status, actions: actions,
-                        showSettings: $showSettings)
-                } else {
-                    PhonePanel(
-                        model: model, panel: panel, status: status, actions: actions,
-                        showSettings: $showSettings)
+            let ringing = panel.ringingCall
+            ZStack {
+                Group {
+                    if sizeClass == .regular {
+                        PadPanel(
+                            model: model, panel: panel, status: status, actions: actions, send: send,
+                            showSettings: $showSettings)
+                    } else {
+                        PhonePanel(
+                            model: model, panel: panel, status: status, actions: actions, send: send,
+                            showSettings: $showSettings)
+                    }
+                }
+                .accessibilityHidden(ringing != nil)
+                TallyEdge(tally: panel.tally)
+                if let call = ringing {
+                    IncomingCallSheet(call: call, show: panel.showName, send: send)
+                        .transition(.move(edge: .bottom))
                 }
             }
             .background(theme.ground.ignoresSafeArea())
             .sheet(isPresented: $showSettings) {
-                SettingsSheet(show: panel.showName) {
+                SettingsSheet(model: model, show: panel.showName) {
                     showSettings = false
                     model.leave()
                 }
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
             }
         }
     }
@@ -54,7 +64,44 @@ func runStatus(_ item: StatusItem, _ model: AppModel) {
     switch item.id {
     case "audio": model.resumeAudio()
     case "link": model.retry()
+    case "killed": model.input(.killDismiss)
     default: break
+    }
+}
+
+/// The talent's IFB chip: solid IFB colour, "IFB" and who talks into this member's ear, while any
+/// IFB to this member is keyed (web `IfbEar`).
+struct IfbEarChip: View {
+    let names: [String]
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        if !names.isEmpty {
+            let who = names.filter { !$0.isEmpty }.joined(separator: ", ")
+            HStack(spacing: 6) {
+                Image(systemName: "ear")
+                    .font(Typeface.keyState)
+                    .accessibilityHidden(true)
+                Text("IFB")
+                    .font(Typeface.status)
+                    .tracking(1.0)
+                if !who.isEmpty {
+                    Text(who)
+                        .font(Typeface.label)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(theme.onChannel)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(minHeight: 36)
+            .background(RoundedRectangle(cornerRadius: 8).fill(theme.ifb))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("IFB")
+            .accessibilityValue(who)
+            .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityIdentifier("ifb-ear")
+        }
     }
 }
 
@@ -72,8 +119,7 @@ struct LinkIcon: View {
     }
 }
 
-/// The settings button (sliders icon, 44 pt). Its sheet holds Leave; Task 10 adds the Comms ear
-/// and sidetone.
+/// The settings button (sliders icon, 44 pt). Its sheet holds Sidetone, Torch and Leave.
 struct SettingsButton: View {
     @Binding var shown: Bool
     @Environment(\.theme) private var theme
@@ -92,45 +138,6 @@ struct SettingsButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Settings")
         .accessibilityIdentifier("settings")
-    }
-}
-
-struct SettingsSheet: View {
-    let show: String
-    let leave: () -> Void
-    @Environment(\.colorScheme) private var scheme
-    @State private var confirming = false
-
-    var body: some View {
-        let theme = Theme.of(scheme)
-        VStack(alignment: .leading, spacing: 20) {
-            Text(show)
-                .font(Typeface.showName)
-                .foregroundStyle(theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Button(role: .destructive) { confirming = true } label: {
-                Text("Leave")
-                    .font(Typeface.status)
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .foregroundStyle(theme.bad)
-                    .frame(maxWidth: .infinity, minHeight: 56)
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.bad, lineWidth: 2))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Leave")
-            .accessibilityIdentifier("leave")
-        }
-        .padding(24)
-        .alert(leaveTitle(show), isPresented: $confirming) {
-            Button("Cancel", role: .cancel) {}
-            Button("Leave", role: .destructive, action: leave)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(theme.ground.ignoresSafeArea())
-        .environment(\.theme, theme)
     }
 }
 
@@ -190,17 +197,39 @@ struct MeterBar: View {
     }
 }
 
-/// iPhone (mockup "Main"): header (show name, link, settings), the mic row, status bars, the strips.
+
+/// A card on the iPad (sidebar sections, the portrait IFB strip).
+private struct Card<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) { content }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line, lineWidth: 1))
+    }
+}
+
+/// iPhone (mockup "Main"): the tally bar, the header (show name, IFB chip, link, settings), the
+/// Comms ear and mic row, status bars, the strips, feeds and crew (scrolling), then at the foot the
+/// IFB keys, the calls and the dock (REPLY, ALL).
 struct PhonePanel: View {
     @ObservedObject var model: AppModel
     let panel: PanelSnapshot
     let status: [StatusItem]
     let actions: StripActions
+    let send: Send
     @Binding var showSettings: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
+        let ducked = !panel.ifbToMe.isEmpty
         VStack(spacing: 0) {
+            if let t = panel.tally {
+                TallyBar(tally: t, torch: model.torchLit)
+            }
             HStack(spacing: 10) {
                 Text(panel.showName)
                     .font(Typeface.showName)
@@ -208,6 +237,7 @@ struct PhonePanel: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
+                IfbEarChip(names: panel.ifbToMe)
                 LinkIcon(up: isUp)
                 SettingsButton(shown: $showSettings)
             }
@@ -216,9 +246,18 @@ struct PhonePanel: View {
             .padding(.bottom, 10)
             .overlay(alignment: .bottom) { Rectangle().fill(theme.line).frame(height: 1) }
 
-            MicChip(model: model, panel: panel)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    EarPicker(model: model)
+                    MicChip(model: model, panel: panel)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    EarPicker(model: model)
+                    MicChip(model: model, panel: panel)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
 
             StatusBars(items: status) { runStatus($0, model) }
                 .padding(.horizontal, 16)
@@ -231,11 +270,37 @@ struct PhonePanel: View {
                     ForEach(panel.strips, id: \.channel) { strip in
                         StripRow(strip: strip, actions: actions)
                     }
+                    ForEach(Array(panel.feeds.enumerated()), id: \.element.feed) { i, f in
+                        FeedRow(feed: f, index: i, ducked: ducked, send: send)
+                    }
+                    CrewPills(panel: panel, send: send)
+                        .padding(.top, 8)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 16)
             }
+
+            foot
+        }
+    }
+
+    @ViewBuilder private var foot: some View {
+        if !panel.ifbs.isEmpty || !panel.callBars.isEmpty {
+            VStack(spacing: 10) {
+                IfbRow(panel: panel, send: send)
+                CallBars(panel: panel, send: send)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        if panel.showReply || panel.allTalkGrant {
+            KeysDock(panel: panel, send: send)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 12)
+                .background(theme.surface.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
         }
     }
 
@@ -245,75 +310,203 @@ struct PhonePanel: View {
     }
 }
 
-/// iPad (mockups "Pad", "PadPortrait"): one header row (show name, mic chip, link, member, settings),
-/// status bars, then the tile grid: 3 columns in landscape, 2 in portrait. Task 10 adds the tally
-/// chip, the Comms ear, the sidebar (landscape: IFB, crew, Reply, All-talk) and the IFB/call strip
-/// (portrait).
+/// iPad (mockups "Pad", "PadPortrait"). Landscape: the header (tally chip, show name, Comms ear,
+/// mic, link, member, settings), the 3-column tile grid and the sidebar (IFB, CREW, calls, REPLY,
+/// ALL-TALK). Portrait: the tally bar, the header, the 2-column grid, then the IFB + CALL strip, the
+/// calls and REPLY / ALL-TALK.
 struct PadPanel: View {
     @ObservedObject var model: AppModel
     let panel: PanelSnapshot
     let status: [StatusItem]
     let actions: StripActions
+    let send: Send
     @Binding var showSettings: Bool
     @Environment(\.theme) private var theme
 
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
-            let columns = landscape ? 3 : 2
             VStack(spacing: 0) {
-                header
+                if !landscape, let t = panel.tally {
+                    TallyBar(tally: t, torch: model.torchLit)
+                }
+                header(landscape: landscape)
                 StatusBars(items: status) { runStatus($0, model) }
                     .padding(.horizontal, 20)
                     .padding(.top, status.isEmpty ? 0 : 12)
-                grid(columns: columns, landscape: landscape, size: geo.size)
+                if landscape {
+                    HStack(alignment: .top, spacing: 12) {
+                        grid(columns: 3, rows: 2, keyHeight: 96, quiet: true)
+                        sidebar
+                            .frame(width: 300)
+                            .padding(.vertical, 16)
+                            .padding(.trailing, 20)
+                    }
+                } else {
+                    grid(columns: 2, rows: 3, keyHeight: 84, quiet: false)
+                    portraitFoot
+                }
             }
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Text(panel.showName)
-                .font(Typeface.showName)
-                .foregroundStyle(theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            MicChip(model: model, panel: panel)
-                .frame(minWidth: 150, idealWidth: 190, maxWidth: 190)
-            LinkIcon(up: isUp)
-            if !model.memberName.isEmpty {
-                Text(model.memberName)
-                    .font(Typeface.chip)
-                    .foregroundStyle(theme.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
+    // MARK: Header
+
+    private func header(landscape: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                if landscape, let t = panel.tally { TallyChip(tally: t, torch: model.torchLit) }
+                showName
+                Spacer(minLength: 0)
+                IfbEarChip(names: panel.ifbToMe)
+                EarPicker(model: model)
+                mic
+                trailing
             }
-            SettingsButton(shown: $showSettings)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    if landscape, let t = panel.tally { TallyChip(tally: t, torch: model.torchLit) }
+                    showName
+                    Spacer(minLength: 0)
+                    trailing
+                }
+                HStack(spacing: 12) {
+                    IfbEarChip(names: panel.ifbToMe)
+                    EarPicker(model: model)
+                    mic
+                    Spacer(minLength: 0)
+                }
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .overlay(alignment: .bottom) { Rectangle().fill(theme.line).frame(height: 1) }
     }
 
-    private func grid(columns: Int, landscape: Bool, size: CGSize) -> some View {
+    private var showName: some View {
+        Text(panel.showName)
+            .font(Typeface.showName)
+            .foregroundStyle(theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var mic: some View {
+        MicChip(model: model, panel: panel)
+            .frame(minWidth: 150, idealWidth: 190, maxWidth: 190)
+    }
+
+    @ViewBuilder private var trailing: some View {
+        LinkIcon(up: isUp)
+        if !model.memberName.isEmpty {
+            Text(model.memberName)
+                .font(Typeface.chip)
+                .foregroundStyle(theme.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        SettingsButton(shown: $showSettings)
+    }
+
+    // MARK: Grid
+
+    private func grid(columns: Int, rows: CGFloat, keyHeight: CGFloat, quiet: Bool) -> some View {
         let gap: CGFloat = 12
-        let visibleRows: CGFloat = landscape ? 2 : 3
-        // The mockups fill the screen with 2 rows (landscape) or 3 (portrait); more channels scroll.
-        let available = max(size.height - 120, 400)
-        let rowHeight = max(220, (available - gap * (visibleRows - 1)) / visibleRows)
-        let keyHeight: CGFloat = landscape ? 96 : 84
-        return ScrollView {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap
-            ) {
-                ForEach(panel.strips, id: \.channel) { strip in
-                    StripTile(
-                        strip: strip, keyHeight: keyHeight, minHeight: rowHeight, showsQuiet: landscape,
-                        actions: actions)
+        let ducked = !panel.ifbToMe.isEmpty
+        return GeometryReader { g in
+            // The mockups fill the visible area with 2 rows (landscape) or 3 (portrait); more scroll.
+            let rowHeight = max(220, (g.size.height - 32 - gap * (rows - 1)) / rows)
+            ScrollView {
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap
+                ) {
+                    ForEach(panel.strips, id: \.channel) { strip in
+                        StripTile(
+                            strip: strip, keyHeight: keyHeight, minHeight: rowHeight, showsQuiet: quiet,
+                            actions: actions)
+                    }
+                    ForEach(Array(panel.feeds.enumerated()), id: \.element.feed) { i, f in
+                        FeedTile(
+                            feed: f, index: i, ducked: ducked, keyHeight: keyHeight, minHeight: rowHeight, send: send)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+            }
+        }
+    }
+
+    // MARK: Landscape sidebar
+
+    private var sidebar: some View {
+        VStack(spacing: 12) {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if !panel.ifbs.isEmpty {
+                        Card {
+                            SectionLabel("IFB")
+                            IfbKeys(panel: panel, minHeight: 52, minWidth: 110, send: send)
+                        }
+                    }
+                    if !panel.crew.isEmpty {
+                        Card { CrewList(panel: panel, send: send) }
+                    }
+                    CallBars(panel: panel, send: send)
+                }
+            }
+            if panel.showReply {
+                ReplyKey(panel: panel, label: "REPLY", minHeight: 72, send: send)
+            }
+            if panel.allTalkGrant {
+                AllKey(panel: panel, label: "ALL-TALK", minHeight: 64, send: send)
+            }
+        }
+    }
+
+    // MARK: Portrait foot
+
+    @ViewBuilder private var portraitFoot: some View {
+        let hasStrip = !panel.ifbs.isEmpty || !panel.crew.isEmpty
+        let hasKeys = panel.showReply || panel.allTalkGrant
+        if hasStrip || hasKeys || !panel.callBars.isEmpty {
+            VStack(spacing: 12) {
+                CallBars(panel: panel, send: send)
+                if hasStrip {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 12) { ifbGroup; crewGroup }
+                        VStack(spacing: 12) { ifbGroup; crewGroup }
+                    }
+                }
+                if hasKeys {
+                    HStack(spacing: 12) {
+                        if panel.showReply {
+                            ReplyKey(panel: panel, label: "REPLY", minHeight: 72, send: send)
+                        }
+                        if panel.allTalkGrant {
+                            AllKey(panel: panel, label: "ALL-TALK", minHeight: 72, send: send)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.vertical, 12)
+            .overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
+        }
+    }
+
+    @ViewBuilder private var ifbGroup: some View {
+        if !panel.ifbs.isEmpty {
+            Card {
+                HStack(spacing: 8) {
+                    SectionLabel("IFB")
+                    IfbKeys(panel: panel, minHeight: 52, minWidth: 96, send: send)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var crewGroup: some View {
+        if !panel.crew.isEmpty {
+            Card { CrewPills(panel: panel, send: send) }
         }
     }
 

@@ -83,10 +83,58 @@ Design calls made while building (Task 9):
   "Listen only".
 - **Activity.** A channel with talkers is tinted and bordered in its colour and names the talkers;
   a channel not listened to dims its name and reads "Listen off".
-- **Tally never colour only** (Task 10): the tally bar and chip carry the text "ON AIR" / "PREVIEW"
-  and the source name, as the mockups.
+- **Tally never colour only** (Task 10): the tally bar and chip carry the text "ON AIR" / "PREVIEW";
+  "NO SIGNAL" is a neutral dashed bar or chip with no edge (never a colour from stale data). The
+  source name the mockups show ("CAM 2") is not in the panel snapshot, so it is not shown.
+- **Latched vs momentary on every key** (Task 10): Reply, All talk, IFB and call keys fill while on
+  and carry "TALKING" or "LATCHED", as the talk keys.
+- **Hold-only keys** (Task 10): IFB keys and All talk never latch on a tap; All talk latches on a
+  1.5 s long press (a haptic and "LATCHED" while the finger is still down), IFB only by VoiceOver's
+  Latch action. Reply binds at the press: its release goes to the key the press held, even when the
+  target moves meanwhile.
 - **Loud failure.** Status bars are in the alert colour with the state in capitals and one action;
   the link icon turns to "Offline" in the alert colour.
+
+## Pro panel (as built in Task 10)
+
+- **iPhone.** A tally bar over the header when the member is bound to a tally source (red "ON AIR",
+  green "PREVIEW", dashed "NO SIGNAL", an empty slot on clear), its colour running under the status
+  bar, and a 6 pt edge around the screen on program and preview. The Comms ear (Both / Left / Right)
+  beside the mic chip. The talent's IFB chip (violet "IFB" and who talks) in the header while an IFB
+  to them is keyed. Feeds as rows after the strips (badge "F1", name, "Listen 50" / "No source" /
+  "Duck", LISTEN on the trailing side; the name area sets the level as on a strip), then the crew
+  ("CALL": first names that call, a Mic off key beside each for a controller; a person transmitting
+  is lit). At the foot: the IFB row ("IFB" and the keys, named by talent), the call bars (peer,
+  "Calling" while an outgoing call rings, TALK and Hang up once active), the dock (REPLY with its
+  target, twice the width of ALL).
+- **iPad landscape.** The header adds the tally chip, the IFB chip and the Comms ear; feeds are
+  tiles in the grid ("F1 Program", "Feed", LISTEN, the level); the 300 pt sidebar holds IFB, CREW
+  (name, call, Mic off), the call bars, REPLY (72 pt) and ALL-TALK (64 pt).
+- **iPad portrait.** The tally bar, the header with the Comms ear, the 2-column grid, then the
+  IFB + CALL strip, the call bars and REPLY / ALL-TALK (72 pt).
+- **Incoming call** (all layouts): the sheet of the mockup over the dimmed panel (CALL and the show,
+  the caller, DECLINE / ANSWER); the ring tone is the core's.
+- **Call signal received:** the strip flashes 3 s (2 Hz; a static highlight under Reduce Motion),
+  then holds a 30% tint and a 3 pt border with "Call · <name>" until a tap on the strip (or talking
+  on it); the tone is the core's. Sending one: "Call" in the strip's context menu (long press on the
+  name area) and its VoiceOver action.
+- **Mic killed:** the status bar "MIC OFF · <who>" with OK; the next key press clears it too.
+- **Settings sheet:** the show, Sidetone (switch and level, -40 to 0 dB, `connect.sidetone`), Torch
+  (only on a device with one; `connect.torch`: lit on program in the foreground), Leave.
+
+Design calls made while building (Task 10):
+
+- The source name ("CAM 2") and the crew's and caller's roles ("Producer", "TD") of the mockups are
+  not in the panel snapshot (the roster has no role, tally no source name); they are left out rather
+  than invented.
+- Reply is outlined in its target channel's colour (the call colour for a call target; web
+  parity, and blue stays private calls), not always blue as drawn; with no target it is dashed and
+  disabled.
+- The mic-killed bar has OK (the web's kill bar) besides "any press clears it".
+- iPhone: the crew row is a "CALL" row of first names (as iPad portrait), scrolling with the strips;
+  the IFB row is fixed above the dock so it is never scrolled away (web R37).
+- No call duration clock: the snapshot carries no call start time.
+- The Comms ear is on the panel (as the mockups), not in the Settings sheet.
 
 ## VoiceOver plan
 
@@ -107,11 +155,26 @@ as an iPhone does.
 | Leave prompt | "Leave <show>?" | | alert | "Cancel", "Leave" |
 | Join | "Guest link", "Name" fields; "Join" / "Joining" / "Starting" | | | |
 
-Task 10 adds: the keys row (Reply with its target, All talk, IFB keys: same pattern as talk keys,
-with a latch action), calls (Answer / Decline / Hang up, the call talk key), the crew (call and
-controllers' Mic off), tally ("On air, <source>" / "Preview, <source>"), Comms ear (a three-way
-picker: "Both", "Left", "Right") and sidetone.
+Task 10 adds:
 
-The UI tests run `performAccessibilityAudit()` on the Debug fixtures `panel-busy`, `panel-idle` and
-`panel-talking`, dark and light, on an iPhone and on an iPad in landscape and portrait
-(`apple/ConnectiPhone/UITests/PanelUITests.swift`).
+| Control | Label | Value | Traits | Actions |
+| --- | --- | --- | --- | --- |
+| Reply | "Reply" | "Talking" / "Latched", the target ("Maya Okafor · Production") | button | activate = tap (latch toggle); "Latch" / "Unlatch" |
+| All talk | "All talk" | "Talking" / "Latched" | button | activate = latch toggle; "Latch" / "Unlatch" |
+| IFB key | "IFB <talent>" | state, the IFB's name | button | activate = latch toggle; "Latch" / "Unlatch" |
+| Call bar talk key | "Talk to <peer>" | "Talking" / "Latched" | button | activate = latch toggle |
+| Hang up / Answer / Decline | "Hang up", "Answer", "Decline" | | button (the sheet is modal) | |
+| Crew | "Call <name>", "Mic off <name>" | "Talking" | button; Mic off selected for 3 s after the kill | |
+| Feed | "F1 <feed>" (iPhone name area) / "<feed> level" (iPad) | "No source" / "Duck", "Listen 50" | adjustable | ±3 dB |
+| Feed listen | "Listen <feed>" | the level or "Off" | button, toggle | |
+| Tally | "On air", "Preview", "No signal" | | updates frequently | |
+| Comms ear | group "Comms ear": "Both", "Left", "Right" | | button; the choice selected | |
+| Strip with a call signal | "<n> <channel>" | adds "Call · <name>" | button | activate = acknowledge; "Call" sends one |
+| Talent IFB chip | "IFB" | who talks | updates frequently | |
+| Settings | "Sidetone", "Sidetone level", "Torch", "Leave" | | switch, adjustable | |
+
+The UI tests run `performAccessibilityAudit()` on the Debug fixtures `panel-busy`, `panel-idle`,
+`panel-talking` and `audio-interrupted` (`PanelUITests.swift`) and on `panel-pro`,
+`panel-tally-program`, `panel-tally-nosignal`, `panel-killed` and `panel-ringing` at the default size
+and at Dynamic Type XL (`ProPanelUITests.swift`), dark and light, on an iPhone and on an iPad in
+landscape and portrait (`apple/ConnectiPhone/UITests/`).

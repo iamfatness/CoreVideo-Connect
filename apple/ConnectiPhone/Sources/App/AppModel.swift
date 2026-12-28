@@ -43,6 +43,30 @@ final class AppModel: ObservableObject {
     @Published private(set) var linkRefused = false
     /// "Leave <show>?" for a universal link opened during a show.
     @Published var leavePrompt: LeavePrompt?
+    /// The Comms ear (`connect.ear`, the web's key): to the core at once and before every join.
+    @Published var ear: Ear {
+        didSet {
+            CommsPrefs.setEar(ear, defaults)
+            backend?.client.setEar(ear: ear)
+        }
+    }
+    /// Sidetone in dB, nil = off (`connect.sidetone`).
+    @Published var sidetoneDb: Float? {
+        didSet {
+            CommsPrefs.setSidetoneDb(sidetoneDb, defaults)
+            backend?.client.setSidetoneDb(db: sidetoneDb)
+        }
+    }
+    /// The tally torch is switched on (`connect.torch`, off by default).
+    @Published var torchEnabled: Bool {
+        didSet {
+            CommsPrefs.setTorch(torchEnabled, defaults)
+            updateTorch()
+        }
+    }
+    /// The torch is lit now.
+    @Published private(set) var torchLit = false
+    let torch: TorchControl
 
     /// The mic meter reads the IO thread's peak (false in UI fixtures: a fixed level, so the UI
     /// stays idle for XCUITest).
@@ -65,6 +89,9 @@ final class AppModel: ObservableObject {
     private let rejoins = RejoinStore()
     private let allowAnyHTTPSOrigin: Bool
     private let defaults: UserDefaults
+    private var foreground = true
+    /// The tally the torch follows (nil when unbound or not in a show).
+    private var tally: Tally?
 
     private static let nameKey = "guestName"
 
@@ -73,13 +100,18 @@ final class AppModel: ObservableObject {
         micPermission: @escaping @MainActor () async -> MicPermission,
         liveMeter: Bool = true,
         monitorNetwork: Bool = true,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        torch: TorchControl? = nil
     ) {
         self.makeBackend = makeBackend
         self.micPermission = micPermission
         self.liveMeter = liveMeter
         self.defaults = defaults
+        self.torch = torch ?? Torch()
         name = defaults.string(forKey: Self.nameKey) ?? ""
+        ear = CommsPrefs.ear(defaults)
+        sidetoneDb = CommsPrefs.sidetoneDb(defaults)
+        torchEnabled = CommsPrefs.torch(defaults)
         #if DEBUG
         allowAnyHTTPSOrigin = true
         #else
@@ -88,6 +120,12 @@ final class AppModel: ObservableObject {
         store.rejoinHandler = { [rejoins] code, rejoin in rejoins.set(code: code, rejoin: rejoin) }
         store.$state
             .sink { [weak self] s in self?.stateChanged(s) }
+            .store(in: &subscriptions)
+        store.$panel
+            .sink { [weak self] p in
+                self?.tally = p?.tally
+                self?.updateTorch()
+            }
             .store(in: &subscriptions)
         if monitorNetwork {
             startNetworkMonitor()
@@ -209,6 +247,8 @@ final class AppModel: ObservableObject {
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         let active = phase == .active
+        foreground = active
+        updateTorch()
         backend?.audio.setForeground(active)
         if !active {
             // As the web panel on blur: momentary keys release, latches stay.
@@ -232,7 +272,7 @@ final class AppModel: ObservableObject {
             everLive = false
             JoinFlow.joinGuest(
                 link, name: name, rejoin: rejoins.get(code: link.code), micPermission: permission,
-                audio: b.audio, client: b.client)
+                ear: ear, sidetoneDb: sidetoneDb, audio: b.audio, client: b.client)
             // joinPending stays set until the client's first state arrives (it hops through the
             // main queue), so a second tap cannot start the join twice.
         }
@@ -259,6 +299,8 @@ final class AppModel: ObservableObject {
             everLive = true
         case .stopped(let reason):
             backend?.audio.stop()
+            tally = nil
+            updateTorch()
             if reason == .left, let next = afterLeave {
                 afterLeave = nil
                 linkText = Self.text(of: next)
@@ -273,6 +315,14 @@ final class AppModel: ObservableObject {
         default:
             break
         }
+    }
+
+    /// Lights the torch on program when switched on, in the foreground, during a show; else off.
+    private func updateTorch() {
+        let on = TorchPolicy.lit(tally: tally, enabled: torchEnabled && torch.available, foreground: foreground)
+        guard on != torchLit else { return }
+        torch.flash(on: on)
+        torchLit = on
     }
 
     private func startNetworkMonitor() {
