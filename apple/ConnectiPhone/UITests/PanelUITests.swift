@@ -145,10 +145,14 @@ final class PanelUITests: XCTestCase {
 
     /// Runs the audit and returns every issue with the element it names (the handler only takes
     /// over the reporting; any issue fails the caller). An audit that did not finish in time
-    /// (XCTest error -56, seen once on a cold iPad simulator) is run again once; an audit that still
-    /// does not finish is itself an issue.
+    /// (XCTest error -56: the first audit on a cold simulator, seen on the iPad and on the iPhone) is
+    /// run again, up to three attempts; one that still does not finish is itself an issue.
     private func audit(_ app: XCUIApplication) -> [String] {
-        for attempt in 1...2 {
+        // Let the launch settle (first frames, the fixture's join) before the audit walks the tree.
+        _ = app.wait(for: .runningForeground, timeout: 10)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        let attempts = 3
+        for attempt in 1...attempts {
             var issues: [String] = []
             do {
                 try app.performAccessibilityAudit { issue in
@@ -161,7 +165,7 @@ final class PanelUITests: XCTestCase {
                 }
                 return issues
             } catch let error as NSError
-                where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 && attempt == 1
+                where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 && attempt < attempts
             {
                 print("audit did not finish in time; running it again: \(error)")
                 continue
