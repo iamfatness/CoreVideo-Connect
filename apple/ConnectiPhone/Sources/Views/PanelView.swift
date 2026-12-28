@@ -28,7 +28,7 @@ struct PanelView: View {
             let status = PanelStatus.items(state: store.state, panel: panel, audio: model.audioStatus)
             let ringing = panel.ringingCall
             ZStack {
-                Group {
+                if ringing == nil {
                     if sizeClass == .regular {
                         PadPanel(
                             model: model, panel: panel, status: status, actions: actions, send: send,
@@ -38,10 +38,7 @@ struct PanelView: View {
                             model: model, panel: panel, status: status, actions: actions, send: send,
                             showSettings: $showSettings)
                     }
-                }
-                .opacity(ringing == nil ? 1 : 0)
-                .accessibilityHidden(ringing != nil)
-                if ringing != nil {
+                } else {
                     RingingGhost()
                 }
                 TallyEdge(tally: panel.tally)
@@ -51,6 +48,11 @@ struct PanelView: View {
                 }
             }
             .background(theme.ground.ignoresSafeArea())
+            // The sheet replaces the panel: a held key's touch ends with its view, so momentary keys
+            // are released (as when the app leaves the foreground); latches stay.
+            .onChange(of: ringing?.call) { _, now in
+                if now != nil { send(.releaseMomentary) }
+            }
             .sheet(isPresented: $showSettings) {
                 SettingsSheet(model: model, show: panel.showName) {
                     showSettings = false
@@ -63,7 +65,7 @@ struct PanelView: View {
 }
 
 /// The panel's outline behind the incoming-call sheet (mockup "Call": rows without text), drawn
-/// instead of the panel so no dimmed text is left on screen.
+/// instead of the panel while the call rings.
 struct RingingGhost: View {
     @Environment(\.theme) private var theme
 

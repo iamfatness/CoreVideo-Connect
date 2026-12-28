@@ -112,8 +112,10 @@ Design calls made while building (Task 9):
   (name, call, Mic off), the call bars, REPLY (72 pt) and ALL-TALK (64 pt).
 - **iPad portrait.** The tally bar, the header with the Comms ear, the 2-column grid, then the
   IFB + CALL strip, the call bars and REPLY / ALL-TALK (72 pt).
-- **Incoming call** (all layouts): the sheet of the mockup over the dimmed panel (CALL and the show,
-  the caller, DECLINE / ANSWER); the ring tone is the core's.
+- **Incoming call** (all layouts): the sheet of the mockup (CALL and the show, the caller, DECLINE /
+  ANSWER) over the panel's outline (the mockup's text-less rows); the ring tone is the core's. While
+  it rings the sheet is the screen: momentary keys are released when it appears (as when the app
+  leaves the foreground; latches stay), so no key stays held under it.
 - **Call signal received:** the strip flashes 3 s (2 Hz; a static highlight under Reduce Motion),
   then holds a 30% tint and a 3 pt border with "Call · <name>" until a tap on the strip (or talking
   on it); the tone is the core's. Sending one: "Call" in the strip's context menu (long press on the

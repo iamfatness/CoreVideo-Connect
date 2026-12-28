@@ -170,9 +170,10 @@ final class ProPanelUITests: XCTestCase {
         for o in orientations {
             XCUIDevice.shared.orientation = o
             let app = launch("panel-pro")
-            let listen = app.buttons["Listen Program"]
+            let listen = any(app, "feed-listen-1")
             reveal(listen, in: app)
             XCTAssertTrue(listen.exists, "(\(o.rawValue))")
+            XCTAssertEqual(listen.label, "Listen Program")
             XCTAssertEqual(text(listen), "50")
             listen.tap()
             XCTAssertTrue(waitFor(listen, value: "Off"), "(\(o.rawValue))")

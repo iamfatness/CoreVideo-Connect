@@ -137,10 +137,10 @@ struct CrewList: View {
                             .foregroundStyle(theme.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(m.name)
                     .accessibilityValue(m.talking ? "Talking" : "")
-                    Spacer(minLength: 0)
                     CallMemberButton(member: m, enabled: up, pill: false, send: send)
                     if panel.controller {
                         MicOffKey(member: m, enabled: up, send: send)

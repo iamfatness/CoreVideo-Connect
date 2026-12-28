@@ -247,7 +247,7 @@ struct FeedLevelBar: View {
                             if db != feed.levelDb.rounded() { send(.feedLevel(feed: feed.feed, levelDb: db)) }
                         })
             }
-            .frame(minHeight: 44)
+            .frame(height: 44)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(feed.name) level")
