@@ -32,6 +32,19 @@ final class KeyTouchTests: XCTestCase {
         XCTAssertNil(t.cancelled())
     }
 
+    /// A double tap: the first touch's late cancel (the gesture state's reset, a run-loop turn
+    /// later) arrives while the second touch is down and must not cancel it.
+    func testALateCancelForAnEarlierTouchDoesNothing() {
+        var t = KeyTouch()
+        XCTAssertEqual(t.began(), .press)
+        let first = t.touch
+        XCTAssertEqual(t.lifted(), .release)
+        XCTAssertEqual(t.began(), .press)
+        XCTAssertNil(t.cancelled(touch: first))
+        XCTAssertTrue(t.down)
+        XCTAssertEqual(t.lifted(), .release)
+    }
+
     func testNothingWithoutATouch() {
         var t = KeyTouch()
         XCTAssertNil(t.lifted())

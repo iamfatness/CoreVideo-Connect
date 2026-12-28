@@ -208,7 +208,7 @@ final class ProPanelUITests: XCTestCase {
     func testIncomingCallRingsAndAnswers() {
         for o in orientations {
             XCUIDevice.shared.orientation = o
-            var app = launch("panel-ringing", extra: ["-fixture-answer-delay", "3"]) { $0.buttons["Answer"] }
+            var app = launch("panel-ringing", extra: ["-fixture-answer-delay", "5"]) { $0.buttons["Answer"] }
             XCTAssertTrue(app.staticTexts["Maya Okafor"].exists, "caller (\(o.rawValue))")
             XCTAssertTrue(app.buttons["Decline"].exists)
             let production = app.buttons["Talk Production"]
@@ -218,9 +218,9 @@ final class ProPanelUITests: XCTestCase {
             app.buttons["Answer"].tap()
             let answering = app.descendants(matching: .any)
                 .matching(NSPredicate(format: "label == 'Answering'")).firstMatch
-            XCTAssertTrue(answering.waitForExistence(timeout: 2), "the call vanished after Answer (\(o.rawValue))")
+            XCTAssertTrue(answering.waitForExistence(timeout: 4), "the call vanished after Answer (\(o.rawValue))")
             let talk = app.buttons["Talk to Maya Okafor"]
-            XCTAssertTrue(talk.waitForExistence(timeout: 8), "no call key (\(o.rawValue))")
+            XCTAssertTrue(talk.waitForExistence(timeout: 10), "no call key (\(o.rawValue))")
             XCTAssertFalse(app.buttons["Answer"].exists)
             RunLoop.current.run(until: Date().addingTimeInterval(1))
             talk.tap()

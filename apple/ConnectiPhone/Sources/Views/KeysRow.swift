@@ -39,13 +39,18 @@ enum KeyTouchAction: Equatable {
 }
 
 /// The touch state machine of a key: one press per touch, then exactly one release or cancel.
+/// Each touch has its own number, so a late cancel meant for an earlier touch (the gesture state's
+/// reset is seen a run-loop turn later, when a quick second tap may already be down) does nothing.
 struct KeyTouch {
     private(set) var down = false
+    /// The current (or last) touch's number.
+    private(set) var touch = 0
 
     /// The touch began (or moved; only its first change counts).
     mutating func began() -> KeyTouchAction? {
         guard !down else { return nil }
         down = true
+        touch += 1
         return .press
     }
 
@@ -61,6 +66,12 @@ struct KeyTouch {
         guard down else { return nil }
         down = false
         return .cancel
+    }
+
+    /// As `cancelled()`, only if touch number `n` is still the one down.
+    mutating func cancelled(touch n: Int) -> KeyTouchAction? {
+        guard n == touch else { return nil }
+        return cancelled()
     }
 }
 
@@ -99,7 +110,8 @@ struct PressRelease: ViewModifier {
                 // The gesture state resets on every end; a lift has already been handled by
                 // `onEnded` by the next turn of the run loop, so only a cancelled touch is left.
                 if !now {
-                    DispatchQueue.main.async { run(touch.cancelled()) }
+                    let n = touch.touch
+                    DispatchQueue.main.async { run(touch.cancelled(touch: n)) }
                 }
             }
             .onDisappear { run(touch.cancelled()) }
