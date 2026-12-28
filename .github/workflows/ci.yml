@@ -457,7 +457,12 @@ jobs:
             -configuration Release -destination generic/platform=iOS \
             -derivedDataPath "$RUNNER_TEMP/release" CODE_SIGNING_ALLOWED=NO | tail -n 5
           bin="$RUNNER_TEMP/release/Build/Products/Release-iphoneos/ConnectiPhone.app/ConnectiPhone"
-          syms=$(nm -u "$bin" | grep -E '_(mach_absolute_time|stat|stat64|fstat|fstat64|fstatat|lstat|lstat64|getattrlist|getattrlistbulk|fgetattrlist|getattrlistat|statfs|fstatfs|statvfs|fstatvfs)$' || true)
+          [ -f "$bin" ] || { echo "no Release binary at $bin"; exit 1; }
+          all=$(nm -u "$bin")
+          [ -n "$all" ] || { echo "nm listed no undefined symbols for $bin"; exit 1; }
+          # grep exits 1 for "no match", which is the good outcome here; only that is tolerated.
+          syms=$(printf '%s
+' "$all" | grep -E '_(mach_absolute_time|stat|stat64|fstat|fstat64|fstatat|lstat|lstat64|getattrlist|getattrlistbulk|fgetattrlist|getattrlistat|statfs|fstatfs|statvfs|fstatvfs)$' || [ $? -eq 1 ])
           echo "required-reason symbols in the Release device binary:"
           echo "${syms:-none}"
           if echo "$syms" | grep -qE '_(mach_absolute_time|statfs|fstatfs|statvfs|fstatvfs)$'; then

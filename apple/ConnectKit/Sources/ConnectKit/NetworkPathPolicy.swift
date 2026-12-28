@@ -48,8 +48,8 @@ public enum PathChange: Sendable, Equatable {
 public struct NetworkPathPolicy: Sendable {
     public private(set) var reported: NetworkKind?
     private var lost = false
-    private var interfaces: [String] = []
-    private var gateways: [String] = []
+    private var primary: String?
+    private var gateways: Set<String> = []
 
     public init() {}
 
@@ -61,14 +61,17 @@ public struct NetworkPathPolicy: Sendable {
         }
         defer {
             lost = false
-            interfaces = sample.interfaces
-            gateways = sample.gateways
+            primary = sample.interfaces.first
+            gateways = Set(sample.gateways)
         }
         if kind != reported {
             reported = kind
             return .kind(kind)
         }
-        if lost || sample.interfaces != interfaces || sample.gateways != gateways {
+        // Only the primary path counts: the first interface (the one in use) and the gateway set
+        // (unordered). Secondary interfaces (cellular data, VPN utun, Wi-Fi Calling ipsec) coming
+        // or going leave a working path alone.
+        if lost || sample.interfaces.first != primary || Set(sample.gateways) != gateways {
             return .changed
         }
         return nil

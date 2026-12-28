@@ -52,6 +52,25 @@ final class NetworkPathPolicyTests: XCTestCase {
             ["network(wiFi)", "networkChanged", "networkChanged"])
     }
 
+    /// A secondary interface (cellular data, VPN, Wi-Fi Calling) appearing or disappearing, or the
+    /// same gateways in another order, leaves the primary path alone: nothing.
+    func testSecondaryInterfaceAndGatewayOrderAreNothing() {
+        let a = PathSample(satisfied: true, wifi: true, interfaces: ["en0#1"], gateways: ["10.0.0.1", "fe80::1"])
+        let withCell = PathSample(
+            satisfied: true, wifi: true, interfaces: ["en0#1", "pdp_ip0#3"], gateways: ["10.0.0.1", "fe80::1"])
+        let withVPN = PathSample(
+            satisfied: true, wifi: true, interfaces: ["en0#1", "utun4#9", "pdp_ip0#3"], gateways: ["10.0.0.1", "fe80::1"])
+        let reordered = PathSample(satisfied: true, wifi: true, interfaces: ["en0#1"], gateways: ["fe80::1", "10.0.0.1"])
+        XCTAssertEqual(run([a, withCell, withVPN, a, reordered, withCell]), ["network(wiFi)"])
+    }
+
+    /// The primary path's gateway set changing is a network change.
+    func testPrimaryGatewayChangeIsANetworkChange() {
+        let a = PathSample(satisfied: true, wifi: true, interfaces: ["en0#1"], gateways: ["10.0.0.1", "fe80::1"])
+        let b = PathSample(satisfied: true, wifi: true, interfaces: ["en0#1"], gateways: ["10.0.0.254", "fe80::1"])
+        XCTAssertEqual(run([a, b]), ["network(wiFi)", "networkChanged"])
+    }
+
     func testNoConnectivityBeforeTheFirstPathIsNothing() {
         XCTAssertEqual(run([down, wifi()]), ["network(wiFi)"])
     }
