@@ -178,7 +178,9 @@ final class ProPanelUITests: XCTestCase {
             XCTAssertTrue(waitFor(listen, value: "50"))
             let level = any(app, "feed-level-1")
             reveal(level, in: app)
-            level.increment()
+            // iPhone: a sideways drag on the feed's name area; iPad: a drag along the level bar.
+            level.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: level.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)))
             XCTAssertTrue(waitNot(listen, value: "50"), "level did not move (\(o.rawValue))")
             XCTAssertTrue(showing(app, "No source").exists, "feed without a source (\(o.rawValue))")
             app.terminate()
