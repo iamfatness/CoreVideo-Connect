@@ -91,14 +91,17 @@ struct TalkKey: View {
                 actions.release(strip.channel)
             }
         }
-        .accessibilityRepresentation {
-            Button("Talk \(strip.name)") { actions.latch(strip.channel) }
-                .disabled(!enabled)
-                .accessibilityValue(strip.keyStateText)
-                .accessibilityAction(named: strip.talk == .latched ? "Unlatch" : "Latch") {
-                    actions.latch(strip.channel)
-                }
+        // One element on the key itself (not a stand-in view: the audit lays a stand-in's label out
+        // in the key's frame and reports it clipped).
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Talk \(strip.name)")
+        .accessibilityValue(strip.keyStateText)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { if enabled { actions.latch(strip.channel) } }
+        .accessibilityAction(named: strip.talk == .latched ? "Unlatch" : "Latch") {
+            if enabled { actions.latch(strip.channel) }
         }
+        .disabled(!enabled)
         .accessibilityIdentifier("talk-\(strip.strip)")
     }
 }
@@ -158,6 +161,13 @@ private func adjust(_ strip: StripSnapshot, _ direction: AccessibilityAdjustment
     }
 }
 
+/// The secondary line's colour: talkers in the channel colour; otherwise the third ink, the second
+/// on an active (tinted) strip so it keeps its contrast there.
+private func detailInk(_ strip: StripSnapshot, _ theme: Theme) -> Color {
+    if !strip.talkers.isEmpty { return theme.channelText(strip.color) }
+    return strip.active ? theme.ink2 : theme.ink3
+}
+
 private func listenValue(_ strip: StripSnapshot) -> String {
     var parts: [String] = []
     if !strip.talkers.isEmpty { parts.append(strip.talkers.joined(separator: ", ")) }
@@ -190,7 +200,7 @@ struct StripRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text(strip.detailText)
                         .font(Typeface.detail)
-                        .foregroundStyle(strip.talkers.isEmpty ? theme.ink3 : theme.channelText(strip.color))
+                        .foregroundStyle(detailInk(strip, theme))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -278,7 +288,7 @@ struct StripTile: View {
 
             Text(talkerLine)
                 .font(Typeface.label)
-                .foregroundStyle(strip.talkers.isEmpty ? theme.ink3 : theme.channelText(strip.color))
+                .foregroundStyle(detailInk(strip, theme))
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 0)

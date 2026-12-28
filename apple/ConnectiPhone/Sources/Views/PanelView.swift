@@ -220,7 +220,9 @@ struct PhonePanel: View {
                 .padding(.bottom, status.isEmpty ? 0 : 8)
 
             ScrollView {
-                LazyVStack(spacing: 8) {
+                // Not lazy: every strip stays laid out (a recycled row cannot answer the Dynamic Type
+                // audit, and a show has at most 128 channels).
+                VStack(spacing: 8) {
                     ForEach(panel.strips, id: \.channel) { strip in
                         StripRow(strip: strip, actions: actions)
                     }
