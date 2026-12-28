@@ -20,7 +20,7 @@ pages without it):
 | iPad portrait: two-column tiles + IFB/call strip | [PadPortrait.dc.html](mockups/PadPortrait.dc.html) | Task 9 (header, tiles), Task 10 (tally bar, Comms ear, IFB + CALL strip, Reply, All-talk) |
 | Sign in (Google, Microsoft, Guest link + JOIN) | [Signin.dc.html](mockups/Signin.dc.html) | Task 9 (the guest-link join), Task 11 (sign-in) |
 | Your shows | [Shows.dc.html](mockups/Shows.dc.html) | Task 11 |
-| Incoming call (sheet: DECLINE / ANSWER) | [Call.dc.html](mockups/Call.dc.html) | Task 10 |
+| Incoming call (DECLINE / ANSWER; built as a card with the calls, the panel stays live) | [Call.dc.html](mockups/Call.dc.html) | Task 10 |
 | Mic killed ("MIC OFF · <who>" bar; keys released; any key reopens) | [Killed.dc.html](mockups/Killed.dc.html) | Task 9 (the bar), Task 10 (the crew's Mic off keys) |
 
 No screen is left unmocked. The PNG set the plan listed for Task 8 is no longer a gate.
@@ -74,7 +74,9 @@ Design calls made while building (Task 9):
   at least 104 x 56 pt; the iPad keys span the tile (at least 96 / 84 pt tall). Hold talks, a tap under 260 ms
   latches, a press on a latched key unlatches (the core's rule, as the web panel). Touches in the
   strip list are delivered at once (`delaysContentTouches` off) so a held key never starts late;
-  a cancelled touch releases the key. Leaving the foreground releases momentary keys; latches stay.
+  a cancelled touch releases the key, and so does a key whose view goes away mid-hold (rotation,
+  Split View, Stage Manager rebuild the layout). Leaving the foreground releases momentary keys;
+  latches stay. An incoming call never releases a key.
 - **Latched vs momentary without colour.** A keyed talk key is filled and carries "TALKING" or
   "LATCHED" under "TALK"; VoiceOver reads the value "Talking" / "Latched".
 - **Listen-only and disabled keys without colour.** A strip the member may not talk on shows a
@@ -88,9 +90,10 @@ Design calls made while building (Task 9):
   source name the mockups show ("CAM 2") is not in the panel snapshot, so it is not shown.
 - **Latched vs momentary on every key** (Task 10): Reply, All talk, IFB and call keys fill while on
   and carry "TALKING" or "LATCHED", as the talk keys.
-- **Hold-only keys** (Task 10): IFB keys and All talk never latch on a tap; All talk latches on a
-  1.5 s long press (a haptic and "LATCHED" while the finger is still down), IFB only by VoiceOver's
-  Latch action. Reply binds at the press: its release goes to the key the press held, even when the
+- **Hold-only keys** (Task 10): IFB keys and All talk never latch on a tap or a hold: any hold, of
+  any length, releases on lift. All talk latches on a deliberate double tap (the touch stand-in for
+  the web's Shift+A; a haptic) or VoiceOver's Latch action, and a press while latched unlatches; IFB
+  latches only by VoiceOver's Latch action. Nothing latches later than the touch that asked for it. Reply binds at the press: its release goes to the key the press held, even when the
   target moves meanwhile.
 - **Loud failure.** Status bars are in the alert colour with the state in capitals and one action;
   the link icon turns to "Offline" in the alert colour.
@@ -105,17 +108,19 @@ Design calls made while building (Task 9):
   "Duck", LISTEN on the trailing side; the name area sets the level as on a strip), then the crew
   ("CALL": first names that call, a Mic off key beside each for a controller; a person transmitting
   is lit). At the foot: the IFB row ("IFB" and the keys, named by talent), the call bars (peer,
-  "Calling" while an outgoing call rings, TALK and Hang up once active), the dock (REPLY with its
+  "Calling" while an outgoing call rings, TALK and Hang up once active; an incoming call's card), the dock (REPLY with its
   target, twice the width of ALL).
 - **iPad landscape.** The header adds the tally chip, the IFB chip and the Comms ear; feeds are
   tiles in the grid ("F1 Program", "Feed", LISTEN, the level); the 300 pt sidebar holds IFB, CREW
-  (the name with its phone icon is one call button, then Mic off), the call bars, REPLY (72 pt) and ALL-TALK (64 pt).
+  (the name with its phone icon is one call button, then Mic off), with the calls (bars and an
+  incoming call's card) at the top, REPLY (72 pt) and ALL-TALK (64 pt).
 - **iPad portrait.** The tally bar, the header with the Comms ear, the 2-column grid, then the
   IFB + CALL strip, the call bars and REPLY / ALL-TALK (72 pt).
-- **Incoming call** (all layouts): the sheet of the mockup (CALL and the show, the caller, DECLINE /
-  ANSWER) over the panel's outline (the mockup's text-less rows); the ring tone is the core's. While
-  it rings the sheet is the screen: momentary keys are released when it appears (as when the app
-  leaves the foreground; latches stay), so no key stays held under it.
+- **Incoming call** (all layouts): a card in the look of the mockup (CALL and the show, the caller,
+  DECLINE / ANSWER) with the calls, over nothing: the panel stays mounted, undimmed and live, so a
+  held key stays held (as the web, controller ruling 2026-12-28). The card stays until the node ends
+  the call: the core's 30 s ring timeout stops only the tone, as on the web. Between Answer and the
+  call going active the button reads "ANSWERING". The ring tone is the core's.
 - **Call signal received:** the strip flashes 3 s (2 Hz; a static highlight under Reduce Motion),
   then holds a 30% tint and a 3 pt border with "Call · <name>" until a tap on the strip (or talking
   on it); the tone is the core's. Sending one: "Call" in the strip's context menu (long press on the
@@ -165,7 +170,7 @@ Task 10 adds:
 | All talk | "All talk" | "Talking" / "Latched" | button | activate = latch toggle; "Latch" / "Unlatch" |
 | IFB key | "IFB <talent>" | state, the IFB's name | button | activate = latch toggle; "Latch" / "Unlatch" |
 | Call bar talk key | "Talk to <peer>" | "Talking" / "Latched" | button | activate = latch toggle |
-| Hang up / Answer / Decline | "Hang up", "Answer", "Decline" | | button (the sheet is modal) | |
+| Hang up / Answer / Decline | "Hang up", "Answer" ("Answering" once answered), "Decline" | | button | |
 | Crew | "Call <name>", "Mic off <name>" | "Talking" | button; Mic off selected for 3 s after the kill | |
 | Feed | "F1 <feed>" (iPhone name area) / "<feed> level" (iPad) | "No source" / "Duck", "Listen 50" | adjustable | ±3 dB |
 | Feed listen | "Listen <feed>" | the level or "Off" | button, toggle | |

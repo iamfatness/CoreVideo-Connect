@@ -66,6 +66,9 @@ final class AppModel: ObservableObject {
     }
     /// The torch is lit now.
     @Published private(set) var torchLit = false
+    /// The panel's identity: bumped only by the Debug fixture `-fixture-rebuild-on-press` to rebuild
+    /// the layout mid-hold, as a rotation or a Split View resize does (always 0 in a show).
+    @Published var layoutGeneration = 0
     let torch: TorchControl
 
     /// The mic meter reads the IO thread's peak (false in UI fixtures: a fixed level, so the UI

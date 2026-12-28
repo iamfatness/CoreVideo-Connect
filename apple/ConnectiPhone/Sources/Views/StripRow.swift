@@ -187,6 +187,13 @@ struct TalkKey: View {
                 actions.release(strip.channel)
             }
         }
+        // The key's view goes away mid-hold (rotation, Split View: the layout is rebuilt): release.
+        .onDisappear {
+            if down {
+                down = false
+                actions.release(strip.channel)
+            }
+        }
         // One element on the key itself (not a stand-in view: the audit lays a stand-in's label out
         // in the key's frame and reports it clipped).
         .accessibilityElement(children: .ignore)

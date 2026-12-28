@@ -7,7 +7,8 @@ import Foundation
 /// UI fixtures for the XCUITests and the accessibility audit (Debug builds only): launched with
 /// `-fixture <name>` (and optionally `-theme light|dark`, `-fixture-open-link <url>`,
 /// `-reduce-motion YES`, `-fixture-keep-defaults YES`, `-fixture-expect-ear both|left|right`,
-/// `-fixture-signal-flash <seconds>`), the
+/// `-fixture-signal-flash <seconds>`, `-fixture-rebuild-on-press YES`, `-fixture-kill-on-all-press YES`,
+/// `-fixture-ring-timeout <seconds>`, `-fixture-answer-delay <seconds>`), the
 /// app runs a scripted panel on a `PreviewClient` instead of a `ConnectClient`, with no audio
 /// device. The fixtures' preferences live in their own defaults suite, cleared at every launch
 /// unless `-fixture-keep-defaults YES`.
@@ -139,6 +140,11 @@ final class PreviewClient: ClientControl {
     private var replyMoved = false
     private var ear: Ear?
     private var firstCode: String?
+    /// `-fixture-rebuild-on-press`: called 0.7 s after the first talk press (the model rebuilds the
+    /// panel's layout while the key is held).
+    var onFirstPress: (() -> Void)?
+    private var pressedOnce = false
+    private let defaults = UserDefaults.standard
 
     init(fixture: Fixture) {
         self.fixture = fixture
@@ -169,6 +175,11 @@ final class PreviewClient: ClientControl {
                 for i in c.snapshot.strips.indices { c.snapshot.strips[i].signalFlashing = false }
             }
         }
+        // `-fixture-ring-timeout`: the core's ring timeout (it stops the tone; the call still rings).
+        let ringTimeout = defaults.double(forKey: "fixture-ring-timeout")
+        if ringTimeout > 0, snapshot.ringingFrom != nil {
+            after(ringTimeout) { c in c.snapshot.ringingFrom = nil }
+        }
     }
 
     func input(e: PanelInput) {
@@ -177,6 +188,10 @@ final class PreviewClient: ClientControl {
             touched()
             ack(ch)
             pressKey("c\(ch)", key(ch)) { self.setKey(ch, $0) }
+            if !pressedOnce, defaults.bool(forKey: "fixture-rebuild-on-press") {
+                pressedOnce = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.onFirstPress?() }
+            }
         case .release(let ch):
             releaseKey("c\(ch)", key(ch)) { self.setKey(ch, $0) }
         case .latch(let ch):
@@ -209,6 +224,14 @@ final class PreviewClient: ClientControl {
             } else if canKey && snapshot.allTalkGrant && snapshot.allTalk == .off {
                 snapshot.allTalk = .held
                 touched()
+                // `-fixture-kill-on-all-press`: a controller kills this mic 0.5 s into the hold (the
+                // core's MicKilled: every key off, the bar until the next press).
+                if defaults.bool(forKey: "fixture-kill-on-all-press") {
+                    after(0.5) { c in
+                        c.allOff()
+                        c.snapshot.killedBy = "Owen Price"
+                    }
+                }
             }
         case .allRelease:
             if snapshot.allTalk == .held { snapshot.allTalk = .off }
@@ -239,7 +262,8 @@ final class PreviewClient: ClientControl {
             guard let i = snapshot.calls.firstIndex(where: { $0.call == id }) else { break }
             snapshot.calls[i].answering = true
             snapshot.ringingFrom = nil
-            after(0.3) { c in
+            let delay = defaults.double(forKey: "fixture-answer-delay")
+            after(delay > 0 ? delay : 0.3) { c in
                 if let j = c.snapshot.calls.firstIndex(where: { $0.call == id }) {
                     c.snapshot.calls[j].state = .active
                     c.snapshot.calls[j].answering = false
@@ -470,6 +494,9 @@ extension AppModel {
             monitorNetwork: false,
             defaults: UserDefaults(suiteName: Fixture.suite) ?? .standard,
             torch: PreviewTorch())
+        client.onFirstPress = { [weak model] in
+            MainActor.assumeIsolated { model?.layoutGeneration += 1 }
+        }
         model.name = Fixture.memberName
         model.linkText = "https://connect.corevideo.io/j#fixturefixturefixture00"
         model.join()

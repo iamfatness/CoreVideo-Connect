@@ -29,7 +29,9 @@ func joined(_ parts: [String]) -> String {
 }
 
 /// Press on touch down, release on touch up; a cancelled touch (no `onEnded`) releases through the
-/// gesture state.
+/// gesture state, and a key whose view goes away mid-hold (rotation, Split View, Stage Manager: the
+/// layout is rebuilt) releases as it goes, so a momentary key never stays keyed. Latches are the
+/// core's and stay.
 struct PressRelease: ViewModifier {
     let enabled: Bool
     let press: () -> Void
@@ -59,6 +61,12 @@ struct PressRelease: ViewModifier {
             )
             .onChange(of: pressing) { _, now in
                 if !now, down {
+                    down = false
+                    release()
+                }
+            }
+            .onDisappear {
+                if down {
                     down = false
                     release()
                 }
@@ -177,18 +185,25 @@ struct ReplyKey: View {
     }
 }
 
-/// All talk: hold talks on every channel the member may talk on; a tap never latches it. A long
-/// press (`latchAfter`) latches it on purpose (a haptic, "LATCHED"); the next press unlatches.
+/// All talk: any hold, of any length, talks on every channel the member may talk on and releases
+/// on lift; a tap never latches it. A double tap latches it on purpose (the touch stand-in for the
+/// web's Shift+A; VoiceOver: the "Latch" action); a press while latched unlatches. Nothing latches
+/// later than the touch that asked for it (no timer).
 struct AllKey: View {
     let panel: PanelSnapshot
     let label: String
     var minHeight: CGFloat = 60
     let send: Send
-    @StateObject private var latchTimer = LatchTimer()
+    /// When the last tap (a short press from unlatched) ended.
+    @State private var lastTapEnd: Date?
+    @State private var pressStart: Date?
+    @State private var pressWasLatched = false
     @Environment(\.theme) private var theme
 
-    /// How long a press must be held to latch All talk.
-    static let latchAfter: TimeInterval = 1.5
+    /// A press shorter than this is a tap (the core's `TAP_LATCH_MS`).
+    static let tapMax: TimeInterval = 0.26
+    /// The second tap of a double tap starts within this of the first tap's end.
+    static let doubleTapGap: TimeInterval = 0.35
 
     var body: some View {
         let enabled = panel.mic == .ok && panel.link == .up
@@ -203,38 +218,27 @@ struct AllKey: View {
     }
 
     private func press() {
-        let wasLatched = panel.allTalk == .latched
+        let now = Date()
+        pressWasLatched = panel.allTalk == .latched
+        pressStart = now
         send(.allPress)
-        guard !wasLatched else { return }
-        latchTimer.start(after: Self.latchAfter) {
+        // The second tap of a double tap, from unlatched: latch now, at this touch (the press just
+        // keyed All talk momentarily; the latch makes it stay; its release is then a no-op).
+        if !pressWasLatched, let end = lastTapEnd, now.timeIntervalSince(end) < Self.doubleTapGap {
+            lastTapEnd = nil
+            // This press ends latched: its release never starts another double tap.
+            pressWasLatched = true
             send(.allLatch)
             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
         }
     }
 
     private func release() {
-        latchTimer.cancel()
+        let now = Date()
+        let short = pressStart.map { now.timeIntervalSince($0) < Self.tapMax } ?? false
+        lastTapEnd = short && !pressWasLatched && panel.allTalk != .latched ? now : nil
+        pressStart = nil
         send(.allRelease)
-    }
-}
-
-/// A one-shot timer on the main actor (All talk's long press), cancelled by the release.
-@MainActor
-final class LatchTimer: ObservableObject {
-    private var task: Task<Void, Never>?
-
-    func start(after seconds: TimeInterval, _ fire: @escaping @MainActor () -> Void) {
-        task?.cancel()
-        task = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            fire()
-        }
-    }
-
-    func cancel() {
-        task?.cancel()
-        task = nil
     }
 }
 

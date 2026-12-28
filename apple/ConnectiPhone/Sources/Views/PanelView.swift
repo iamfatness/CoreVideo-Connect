@@ -5,8 +5,10 @@ import SwiftUI
 /// The channel panel. One `PanelStore` drives both layouts: the iPhone layout (full-width strips;
 /// approved mockup "Main") in a compact width, the iPad layout in a regular width (landscape: the
 /// tile grid and the sidebar, mockup "Pad"; portrait: two-column tiles and the IFB + CALL strip,
-/// mockup "PadPortrait"). Over both: the tally edge and the incoming-call sheet (mockup "Call").
-/// Every control sends `PanelInput` only (`model.input`).
+/// mockup "PadPortrait"). Over both: the tally edge. An incoming call rings as a card with the calls
+/// (iPhone foot, iPad sidebar or portrait foot; the look of mockup "Call"): the panel stays mounted
+/// and live, so a held key stays held, as on the web. Every control sends `PanelInput` only
+/// (`model.input`).
 struct PanelView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var store: PanelStore
@@ -26,9 +28,8 @@ struct PanelView: View {
                 signal: { send(.callSignal(channel: $0)) },
                 ack: { send(.signalAck(channel: $0)) })
             let status = PanelStatus.items(state: store.state, panel: panel, audio: model.audioStatus)
-            let ringing = panel.ringingCall
             ZStack {
-                if ringing == nil {
+                Group {
                     if sizeClass == .regular {
                         PadPanel(
                             model: model, panel: panel, status: status, actions: actions, send: send,
@@ -38,21 +39,13 @@ struct PanelView: View {
                             model: model, panel: panel, status: status, actions: actions, send: send,
                             showSettings: $showSettings)
                     }
-                } else {
-                    RingingGhost()
                 }
+                // Debug fixtures only: `-fixture-rebuild-on-press` rebuilds the panel mid-hold, as a
+                // rotation or a Split View resize does (always 0 otherwise).
+                .id(model.layoutGeneration)
                 TallyEdge(tally: panel.tally)
-                if let call = ringing {
-                    IncomingCallSheet(call: call, show: panel.showName, send: send)
-                        .transition(.move(edge: .bottom))
-                }
             }
             .background(theme.ground.ignoresSafeArea())
-            // The sheet replaces the panel: a held key's touch ends with its view, so momentary keys
-            // are released (as when the app leaves the foreground); latches stay.
-            .onChange(of: ringing?.call) { _, now in
-                if now != nil { send(.releaseMomentary) }
-            }
             .sheet(isPresented: $showSettings) {
                 SettingsSheet(model: model, show: panel.showName) {
                     showSettings = false
@@ -61,28 +54,6 @@ struct PanelView: View {
                 .presentationDetents([.medium, .large])
             }
         }
-    }
-}
-
-/// The panel's outline behind the incoming-call sheet (mockup "Call": rows without text), drawn
-/// instead of the panel while the call rings.
-struct RingingGhost: View {
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        VStack(spacing: 8) {
-            ForEach(0..<4, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(theme.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.line, lineWidth: 1))
-                    .frame(height: 72)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 72)
-        .opacity(0.35)
-        .accessibilityHidden(true)
     }
 }
 
@@ -308,10 +279,10 @@ struct PhonePanel: View {
     }
 
     @ViewBuilder private var foot: some View {
-        if !panel.ifbs.isEmpty || !panel.callBars.isEmpty {
+        if !panel.ifbs.isEmpty || !panel.calls.isEmpty {
             VStack(spacing: 10) {
                 IfbRow(panel: panel, send: send)
-                CallBars(panel: panel, send: send)
+                CallBars(panel: panel, show: panel.showName, send: send)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -447,6 +418,7 @@ struct PadPanel: View {
         VStack(spacing: 12) {
             ScrollView {
                 VStack(spacing: 12) {
+                    CallBars(panel: panel, show: panel.showName, send: send)
                     if !panel.ifbs.isEmpty {
                         Card {
                             SectionLabel("IFB")
@@ -456,7 +428,6 @@ struct PadPanel: View {
                     if !panel.crew.isEmpty {
                         Card { CrewList(panel: panel, send: send) }
                     }
-                    CallBars(panel: panel, send: send)
                 }
             }
             if panel.showReply {
@@ -473,9 +444,9 @@ struct PadPanel: View {
     @ViewBuilder private var portraitFoot: some View {
         let hasStrip = !panel.ifbs.isEmpty || !panel.crew.isEmpty
         let hasKeys = panel.showReply || panel.allTalkGrant
-        if hasStrip || hasKeys || !panel.callBars.isEmpty {
+        if hasStrip || hasKeys || !panel.calls.isEmpty {
             VStack(spacing: 12) {
-                CallBars(panel: panel, send: send)
+                CallBars(panel: panel, show: panel.showName, send: send)
                 if hasStrip {
                     HStack(alignment: .top, spacing: 12) {
                         ifbGroup

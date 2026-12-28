@@ -72,24 +72,55 @@ final class ProPanelUITests: XCTestCase {
         }
     }
 
-    /// All talk is hold only (a tap or a hold never leaves it on); a long press latches it, and the
-    /// next press unlatches.
-    func testAllTalkHoldOnlyAndLatchByLongPress() {
+    /// All talk: a tap or a hold of any length (well past 1.5 s) never stays on; a double tap
+    /// latches; a tap unlatches.
+    func testAllTalkHoldReleasesAndDoubleTapLatches() {
         for o in orientations {
             XCUIDevice.shared.orientation = o
             let app = launch("panel-pro")
             let all = app.buttons["All talk"]
             XCTAssertTrue(all.exists)
             all.tap()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             XCTAssertEqual(text(all), "", "a tap latched all talk (\(o.rawValue))")
-            all.press(forDuration: 0.8)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            XCTAssertEqual(text(all), "", "a hold stayed on (\(o.rawValue))")
             all.press(forDuration: 2.5)
-            XCTAssertTrue(waitFor(all, value: "Latched"), "a long press did not latch (\(o.rawValue))")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(text(all), "", "a long hold stayed on after the lift (\(o.rawValue))")
+            all.doubleTap()
+            XCTAssertTrue(waitFor(all, value: "Latched"), "a double tap did not latch (\(o.rawValue))")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             all.tap()
-            XCTAssertTrue(waitNot(all, value: "Latched"), "a press did not unlatch (\(o.rawValue))")
+            XCTAssertTrue(waitNot(all, value: "Latched"), "a tap did not unlatch (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    /// A controller's mic kill 0.5 s into an All talk hold: All talk is off after the lift and
+    /// stays off, and the kill bar shows (nothing latches it again).
+    func testMicKillDuringAllHoldLeavesAllTalkOff() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro", extra: ["-fixture-kill-on-all-press", "YES"])
+            let all = app.buttons["All talk"]
+            all.press(forDuration: 2.5)
+            RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+            XCTAssertEqual(text(all), "", "All talk on after the kill (\(o.rawValue))")
+            XCTAssertTrue(app.staticTexts["Mic off"].exists, "no kill bar (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    /// A key held while the layout is rebuilt (rotation, Split View: here the fixture rebuilds the
+    /// panel 0.7 s into the hold) is released, never left keyed.
+    func testHeldKeyReleasesWhenTheLayoutIsRebuilt() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro", extra: ["-fixture-rebuild-on-press", "YES"])
+            app.buttons["Talk Camera"].press(forDuration: 2.0)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let talk = app.buttons["Talk Camera"]
+            XCTAssertTrue(talk.waitForExistence(timeout: 5))
+            XCTAssertEqual(text(talk), "", "the key stayed keyed after its view went (\(o.rawValue))")
             app.terminate()
         }
     }
@@ -115,16 +146,25 @@ final class ProPanelUITests: XCTestCase {
 
     // MARK: - Calls
 
+    /// The call rings as a card over the live panel (a key still works while it rings), reads
+    /// "Answering" until the node makes it active, then has its talk key and Hang up; Decline ends it.
     func testIncomingCallRingsAndAnswers() {
         for o in orientations {
             XCUIDevice.shared.orientation = o
-            var app = launch("panel-ringing") { $0.buttons["Answer"] }
+            var app = launch("panel-ringing", extra: ["-fixture-answer-delay", "3"]) { $0.buttons["Answer"] }
             XCTAssertTrue(app.staticTexts["Maya Okafor"].exists, "caller (\(o.rawValue))")
             XCTAssertTrue(app.buttons["Decline"].exists)
+            let production = app.buttons["Talk Production"]
+            XCTAssertTrue(production.exists, "the panel is not there while it rings (\(o.rawValue))")
+            production.tap()
+            XCTAssertTrue(waitFor(production, value: "Latched"), "a key did not work while ringing (\(o.rawValue))")
             app.buttons["Answer"].tap()
-            XCTAssertTrue(waitGone(app.buttons["Answer"]), "the sheet stayed (\(o.rawValue))")
+            let answering = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == 'Answering'")).firstMatch
+            XCTAssertTrue(answering.waitForExistence(timeout: 2), "the call vanished after Answer (\(o.rawValue))")
             let talk = app.buttons["Talk to Maya Okafor"]
-            XCTAssertTrue(talk.waitForExistence(timeout: 5), "no call key (\(o.rawValue))")
+            XCTAssertTrue(talk.waitForExistence(timeout: 8), "no call key (\(o.rawValue))")
+            XCTAssertFalse(app.buttons["Answer"].exists)
             RunLoop.current.run(until: Date().addingTimeInterval(1))
             talk.tap()
             XCTAssertTrue(waitFor(talk, value: "Latched"), "call key tap did not latch (\(o.rawValue))")
@@ -136,7 +176,22 @@ final class ProPanelUITests: XCTestCase {
             app.buttons["Decline"].tap()
             XCTAssertTrue(waitGone(app.buttons["Answer"]))
             XCTAssertFalse(app.buttons["Talk to Maya Okafor"].exists)
-            XCTAssertTrue(app.buttons["Talk Production"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Talk Production"].exists)
+            app.terminate()
+        }
+    }
+
+    /// The core's 30 s ring timeout stops the tone only: the call still rings until the node ends
+    /// it, and can be answered (the fixture times the ring out after 2 s).
+    func testIncomingCallStaysAnswerableAfterTheRingTimeout() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-ringing", extra: ["-fixture-ring-timeout", "2"]) { $0.buttons["Answer"] }
+            RunLoop.current.run(until: Date().addingTimeInterval(4))
+            XCTAssertTrue(app.buttons["Answer"].exists, "the call vanished at the ring timeout (\(o.rawValue))")
+            XCTAssertTrue(app.buttons["Decline"].exists)
+            app.buttons["Answer"].tap()
+            XCTAssertTrue(app.buttons["Talk to Maya Okafor"].waitForExistence(timeout: 8), "(\(o.rawValue))")
             app.terminate()
         }
     }
