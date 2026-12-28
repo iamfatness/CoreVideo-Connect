@@ -44,12 +44,10 @@ struct MicOffKey: View {
     }
 }
 
-/// The call button for one member: a phone icon (the list) or the first name (the CALL row).
+/// The CALL row's pill for one member: the first name; lit (inverse) while they transmit.
 struct CallMemberButton: View {
     let member: CrewSnapshot
     let enabled: Bool
-    /// The CALL row's pill (first name) instead of the list's icon.
-    let pill: Bool
     let send: Send
     @Environment(\.theme) private var theme
 
@@ -58,25 +56,17 @@ struct CallMemberButton: View {
         Button {
             send(.callStart(to: member.session))
         } label: {
-            Group {
-                if pill {
-                    Text(firstName(member.name))
-                        .font(Typeface.nameKey)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                } else {
-                    Image(systemName: "phone")
-                        .font(Typeface.keyState)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-            }
-            .foregroundStyle(lit && pill ? theme.onInverse : theme.call)
-            .background(RoundedRectangle(cornerRadius: 10).fill(lit && pill ? theme.inverse : theme.raise))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
-            .contentShape(Rectangle())
+            Text(firstName(member.name))
+                .font(Typeface.nameKey)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(lit ? theme.onInverse : theme.call)
+                .background(RoundedRectangle(cornerRadius: 10).fill(lit ? theme.inverse : theme.raise))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -99,7 +89,7 @@ struct CrewPills: View {
                 EqualRows(minItemWidth: panel.controller ? 150 : 96, spacing: 8) {
                     ForEach(panel.crew, id: \.session) { m in
                         HStack(spacing: 4) {
-                            CallMemberButton(member: m, enabled: up, pill: true, send: send)
+                            CallMemberButton(member: m, enabled: up, send: send)
                             if panel.controller {
                                 MicOffKey(member: m, enabled: up, send: send)
                             }
@@ -111,7 +101,8 @@ struct CrewPills: View {
     }
 }
 
-/// iPad landscape sidebar (mockup "Pad"): "CREW" and a row per member: name, call, Mic off.
+/// iPad landscape sidebar (mockup "Pad"): "CREW" and a row per member: the name with the phone
+/// icon (one call button, a row high), then Mic off for a controller.
 struct CrewList: View {
     let panel: PanelSnapshot
     let send: Send
@@ -123,25 +114,37 @@ struct CrewList: View {
             SectionLabel("CREW")
             ForEach(panel.crew, id: \.session) { m in
                 HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        if m.talking {
-                            Image(systemName: "waveform")
+                    Button {
+                        send(.callStart(to: m.session))
+                    } label: {
+                        HStack(spacing: 8) {
+                            if m.talking {
+                                Image(systemName: "waveform")
+                                    .font(Typeface.keyState)
+                                    .foregroundStyle(theme.onInverse)
+                                    .padding(4)
+                                    .background(Circle().fill(theme.inverse))
+                            }
+                            Text(m.name)
+                                .font(Typeface.label)
+                                .foregroundStyle(theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Image(systemName: "phone")
                                 .font(Typeface.keyState)
-                                .foregroundStyle(theme.onInverse)
-                                .padding(4)
-                                .background(Circle().fill(theme.inverse))
-                                .accessibilityHidden(true)
+                                .foregroundStyle(theme.call)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(theme.raise))
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
                         }
-                        Text(m.name)
-                            .font(Typeface.label)
-                            .foregroundStyle(theme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(m.name)
+                    .buttonStyle(.plain)
+                    .disabled(!up)
+                    .accessibilityLabel("Call \(m.name)")
                     .accessibilityValue(m.talking ? "Talking" : "")
-                    CallMemberButton(member: m, enabled: up, pill: false, send: send)
+                    .accessibilityIdentifier("call-member-\(m.session)")
                     if panel.controller {
                         MicOffKey(member: m, enabled: up, send: send)
                     }

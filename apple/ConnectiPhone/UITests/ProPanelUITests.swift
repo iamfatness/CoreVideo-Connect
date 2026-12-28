@@ -125,6 +125,7 @@ final class ProPanelUITests: XCTestCase {
             XCTAssertTrue(waitGone(app.buttons["Answer"]), "the sheet stayed (\(o.rawValue))")
             let talk = app.buttons["Talk to Maya Okafor"]
             XCTAssertTrue(talk.waitForExistence(timeout: 5), "no call key (\(o.rawValue))")
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
             talk.tap()
             XCTAssertTrue(waitFor(talk, value: "Latched"), "call key tap did not latch (\(o.rawValue))")
             app.buttons["Hang up"].tap()

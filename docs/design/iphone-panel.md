@@ -109,7 +109,7 @@ Design calls made while building (Task 9):
   target, twice the width of ALL).
 - **iPad landscape.** The header adds the tally chip, the IFB chip and the Comms ear; feeds are
   tiles in the grid ("F1 Program", "Feed", LISTEN, the level); the 300 pt sidebar holds IFB, CREW
-  (name, call, Mic off), the call bars, REPLY (72 pt) and ALL-TALK (64 pt).
+  (the name with its phone icon is one call button, then Mic off), the call bars, REPLY (72 pt) and ALL-TALK (64 pt).
 - **iPad portrait.** The tally bar, the header with the Comms ear, the 2-column grid, then the
   IFB + CALL strip, the call bars and REPLY / ALL-TALK (72 pt).
 - **Incoming call** (all layouts): the sheet of the mockup (CALL and the show, the caller, DECLINE /
