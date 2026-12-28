@@ -30,6 +30,8 @@ final class FakeClient: ClientControl {
     func joinGuest(code: String, name: String, rejoin: String?) { add("join(\(code),\(name),\(rejoin ?? "-"))") }
     func input(e: PanelInput) { add("input(\(e))") }
     func setMic(available: Bool) { add("mic(\(available))") }
+    func setEar(ear: Ear) { add("ear(\(ear))") }
+    func setSidetoneDb(db: Float?) { add("sidetone(\(db.map { "\($0)" } ?? "off"))") }
     func setNetwork(kind: NetworkKind) { add("network(\(kind))") }
     func networkChanged() { add("networkChanged") }
     func audioInterrupted(began: Bool) { add("interrupted(\(began))") }

@@ -1,0 +1,330 @@
+import UIKit
+import XCTest
+
+/// The pro panel (Task 10) on UI fixtures: keys row (Reply, All talk, IFB), calls, call signal,
+/// feeds, tally and torch, the crew's Mic off, the mic-killed bar, the Comms ear. Debug fixtures
+/// (`Fixtures.swift`) emulate the core's panel model on a `PreviewClient`; every fixture launch
+/// starts from cleared fixture defaults unless `-fixture-keep-defaults YES` is passed. On an iPad
+/// every check runs in landscape and in portrait.
+final class ProPanelUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    private func launch(
+        _ fixture: String, theme: String = "dark", extra: [String] = [],
+        ready: (XCUIApplication) -> XCUIElement = { $0.buttons["Talk Production"] }
+    ) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture", fixture, "-theme", theme] + extra
+        app.launch()
+        XCTAssertTrue(ready(app).waitForExistence(timeout: 15), "\(fixture) did not show")
+        return app
+    }
+
+    private func any(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id]
+    }
+
+    /// Something whose label or value contains `s`.
+    private func showing(_ app: XCUIApplication, _ s: String) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", s, s)).firstMatch
+    }
+
+    /// Scrolls the panel until `e` can be touched (the iPhone strip list scrolls under the dock).
+    private func reveal(_ e: XCUIElement, in app: XCUIApplication) {
+        var n = 0
+        while !e.isHittable && n < 6 {
+            app.scrollViews.firstMatch.swipeUp()
+            n += 1
+        }
+    }
+
+    // MARK: - Keys row
+
+    /// Reply binds at the press: the target moving during the hold (the fixture moves it to Owen
+    /// Price on Director 0.3 s into the first press) neither keys Director nor leaves Production on.
+    func testReplyBindsAtPressAndReleasesSameKey() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro")
+            let reply = app.buttons["Reply"]
+            XCTAssertTrue(reply.exists)
+            XCTAssertTrue(reply.isEnabled)
+            XCTAssertTrue(text(reply).contains("Maya Okafor"), "reply target (\(o.rawValue)): \(text(reply))")
+            reply.press(forDuration: 1.2)
+            XCTAssertTrue(waitFor(reply, valueContains: "Owen Price"), "target did not move (\(o.rawValue))")
+            XCTAssertEqual(text(app.buttons["Talk Production"]), "", "the release missed the key the press held")
+            XCTAssertEqual(text(app.buttons["Talk Director"]), "", "the moved target was keyed")
+            // A tap binds to the target now and latches, as a tap on that strip's key.
+            reply.tap()
+            XCTAssertTrue(waitFor(app.buttons["Talk Director"], value: "Latched"), "(\(o.rawValue))")
+            XCTAssertEqual(text(app.buttons["Talk Production"]), "")
+            app.terminate()
+        }
+    }
+
+    /// All talk is hold only (a tap or a hold never leaves it on); a long press latches it, and the
+    /// next press unlatches.
+    func testAllTalkHoldOnlyAndLatchByLongPress() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro")
+            let all = app.buttons["All talk"]
+            XCTAssertTrue(all.exists)
+            all.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(text(all), "", "a tap latched all talk (\(o.rawValue))")
+            all.press(forDuration: 0.8)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(text(all), "", "a hold stayed on (\(o.rawValue))")
+            all.press(forDuration: 2.5)
+            XCTAssertTrue(waitFor(all, value: "Latched"), "a long press did not latch (\(o.rawValue))")
+            all.tap()
+            XCTAssertTrue(waitNot(all, value: "Latched"), "a press did not unlatch (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    /// IFB keys carry the talent's name (the IFB's own name is the value); hold only.
+    func testIfbKeyNamedByTalent() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro")
+            let alex = app.buttons["IFB Alex"]
+            XCTAssertTrue(alex.exists, "(\(o.rawValue))")
+            XCTAssertTrue(text(alex).contains("Host"), text(alex))
+            XCTAssertTrue(app.buttons["IFB Dr. Kemi"].exists)
+            XCTAssertTrue(app.staticTexts["Alex"].exists, "the talent's name is the key's text")
+            alex.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertFalse(text(alex).contains("Latched"), "a tap latched an IFB (\(o.rawValue))")
+            alex.press(forDuration: 1.0)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertFalse(text(alex).contains("Talking"), "the IFB stayed keyed (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    // MARK: - Calls
+
+    func testIncomingCallRingsAndAnswers() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            var app = launch("panel-ringing") { $0.buttons["Answer"] }
+            XCTAssertTrue(app.staticTexts["Maya Okafor"].exists, "caller (\(o.rawValue))")
+            XCTAssertTrue(app.buttons["Decline"].exists)
+            app.buttons["Answer"].tap()
+            XCTAssertTrue(waitGone(app.buttons["Answer"]), "the sheet stayed (\(o.rawValue))")
+            let talk = app.buttons["Talk to Maya Okafor"]
+            XCTAssertTrue(talk.waitForExistence(timeout: 5), "no call key (\(o.rawValue))")
+            talk.tap()
+            XCTAssertTrue(waitFor(talk, value: "Latched"), "call key tap did not latch (\(o.rawValue))")
+            app.buttons["Hang up"].tap()
+            XCTAssertTrue(waitGone(talk), "hang up left the call (\(o.rawValue))")
+            app.terminate()
+
+            app = launch("panel-ringing") { $0.buttons["Decline"] }
+            app.buttons["Decline"].tap()
+            XCTAssertTrue(waitGone(app.buttons["Answer"]))
+            XCTAssertFalse(app.buttons["Talk to Maya Okafor"].exists)
+            XCTAssertTrue(app.buttons["Talk Production"].waitForExistence(timeout: 5))
+            app.terminate()
+        }
+    }
+
+    /// A received call signal flashes its strip (3 s), then holds until the strip is tapped. Under
+    /// Reduce Motion the flash is a static highlight.
+    func testCallSignalFlashThenHeldUntilTapped() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            var app = launch("panel-pro")
+            let strip = any(app, "strip-2")
+            XCTAssertTrue(waitFor(strip, value: "Flashing", timeout: 3), "no flash (\(o.rawValue)): \(text(strip))")
+            XCTAssertTrue(showing(app, "Call · Owen Price").exists, "(\(o.rawValue))")
+            XCTAssertTrue(waitFor(strip, value: "Held", timeout: 10), "did not hold (\(o.rawValue))")
+            XCTAssertTrue(showing(app, "Call · Owen Price").exists, "the hold dropped the caller")
+            any(app, isPad ? "head-2" : "listen-2").tap()
+            XCTAssertTrue(waitNot(strip, value: "Held"), "a tap did not acknowledge (\(o.rawValue))")
+            XCTAssertFalse(showing(app, "Call · Owen Price").exists)
+            app.terminate()
+
+            app = launch("panel-pro", extra: ["-reduce-motion", "YES"])
+            XCTAssertTrue(
+                waitFor(any(app, "strip-2"), value: "Highlighted", timeout: 3),
+                "Reduce Motion still flashes (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    // MARK: - Feeds
+
+    func testFeedListenLevelAndNoSource() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro")
+            let listen = app.buttons["Listen Program"]
+            reveal(listen, in: app)
+            XCTAssertTrue(listen.exists, "(\(o.rawValue))")
+            XCTAssertEqual(text(listen), "50")
+            listen.tap()
+            XCTAssertTrue(waitFor(listen, value: "Off"), "(\(o.rawValue))")
+            listen.tap()
+            XCTAssertTrue(waitFor(listen, value: "50"))
+            let level = any(app, "feed-level-1")
+            reveal(level, in: app)
+            level.increment()
+            XCTAssertTrue(waitNot(listen, value: "50"), "level did not move (\(o.rawValue))")
+            XCTAssertTrue(showing(app, "No source").exists, "feed without a source (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    // MARK: - Tally and torch
+
+    /// Program: the edge and the "On air" chip; no signal: the dashed "No signal" chip and never a
+    /// colour (no edge).
+    func testTallyProgramEdgeAndChip() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            var app = launch("panel-tally-program")
+            let program = any(app, "tally-program-edge")
+            XCTAssertTrue(program.exists, "(\(o.rawValue))")
+            XCTAssertEqual(program.label, "On air")
+            app.terminate()
+
+            app = launch("panel-tally-nosignal")
+            let none = any(app, "tally-nosignal")
+            XCTAssertTrue(none.exists, "(\(o.rawValue))")
+            XCTAssertEqual(none.label, "No signal")
+            XCTAssertFalse(any(app, "tally-nosignal-edge").exists, "a colour on no signal")
+            app.terminate()
+        }
+    }
+
+    /// The torch lights on program only once it is switched on in Settings; never on no signal.
+    func testTorchOnlyWhenEnabled() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            var app = launch("panel-tally-program")
+            XCTAssertTrue(any(app, "tally-program-edge").exists, "torch lit by default (\(o.rawValue))")
+            app.buttons["Settings"].tap()
+            let torch = app.switches["Torch"]
+            XCTAssertTrue(torch.waitForExistence(timeout: 5))
+            XCTAssertEqual(text(torch), "0")
+            torch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertTrue(waitFor(torch, value: "1"), "(\(o.rawValue))")
+            torch.swipeDown(velocity: .fast)
+            XCTAssertTrue(any(app, "tally-program-edge-torch").waitForExistence(timeout: 5), "(\(o.rawValue))")
+            app.terminate()
+
+            // Kept on, and the tally has no signal: never lit.
+            app = launch("panel-tally-nosignal", extra: ["-fixture-keep-defaults", "YES"])
+            XCTAssertTrue(any(app, "tally-nosignal").exists)
+            XCTAssertFalse(any(app, "tally-nosignal-torch").exists)
+            app.terminate()
+        }
+    }
+
+    // MARK: - Crew and mic kill
+
+    func testControllerMicKillFromCrewRow() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro")
+            let kill = app.buttons["Mic off Owen Price"]
+            reveal(kill, in: app)
+            XCTAssertTrue(kill.exists, "(\(o.rawValue))")
+            XCTAssertFalse(kill.isSelected)
+            XCTAssertTrue(app.buttons["Call Owen Price"].exists)
+            kill.tap()
+            XCTAssertTrue(waitFor(kill, selected: true), "no kill confirmation (\(o.rawValue))")
+            XCTAssertTrue(waitFor(kill, selected: false, timeout: 8), "the confirmation stayed")
+            app.terminate()
+        }
+    }
+
+    func testKilledBarClearsOnNextPress() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            var app = launch("panel-killed")
+            XCTAssertTrue(app.staticTexts["Mic off"].exists, "(\(o.rawValue))")
+            XCTAssertTrue(showing(app, "Owen Price").exists)
+            app.buttons["Talk Camera"].tap()
+            XCTAssertTrue(waitGone(app.staticTexts["Mic off"]), "the next press kept the bar (\(o.rawValue))")
+            app.terminate()
+
+            app = launch("panel-killed")
+            app.buttons["OK"].tap()
+            XCTAssertTrue(waitGone(app.staticTexts["Mic off"]), "OK kept the bar (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    // MARK: - Comms ear
+
+    /// Left survives a relaunch, and the fixture's client refuses the join (no panel) unless
+    /// `set_ear(.left)` reached it before the join.
+    func testEarPersistsAndReachesCore() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            var app = launch("panel-pro")
+            XCTAssertTrue(app.buttons["Both"].isSelected, "(\(o.rawValue))")
+            app.buttons["Left"].tap()
+            XCTAssertTrue(waitFor(app.buttons["Left"], selected: true))
+            XCTAssertFalse(app.buttons["Both"].isSelected)
+            app.terminate()
+
+            app = launch(
+                "panel-pro", extra: ["-fixture-keep-defaults", "YES", "-fixture-expect-ear", "left"])
+            XCTAssertTrue(app.buttons["Left"].isSelected, "Left did not survive a relaunch (\(o.rawValue))")
+            app.terminate()
+
+            app = launch("panel-pro")
+            XCTAssertTrue(app.buttons["Both"].isSelected)
+            app.terminate()
+        }
+    }
+
+    // MARK: - Accessibility
+
+    /// Every Task 10 fixture, dark and light, at the default text size and at Dynamic Type XL.
+    func testAccessibilityAuditProPanel() {
+        continueAfterFailure = true
+        let fixtures: [(String, (XCUIApplication) -> XCUIElement)] = [
+            ("panel-pro", { $0.buttons["Talk Production"] }),
+            ("panel-tally-program", { $0.buttons["Talk Production"] }),
+            ("panel-tally-nosignal", { $0.buttons["Talk Production"] }),
+            ("panel-killed", { $0.buttons["Talk Production"] }),
+            ("panel-ringing", { $0.buttons["Answer"] }),
+        ]
+        let sizes: [(String, [String])] = [
+            ("default", []),
+            ("XL", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXL"]),
+        ]
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            for (fixture, ready) in fixtures {
+                for theme in ["dark", "light"] {
+                    for (size, args) in sizes {
+                        let app = launch(fixture, theme: theme, extra: args, ready: ready)
+                        // panel-pro flashes a call signal for 3 s: audit the settled panel.
+                        let issues = audit(app, settle: 4)
+                        if !issues.isEmpty {
+                            print(app.debugDescription)
+                        }
+                        XCTAssertTrue(
+                            issues.isEmpty,
+                            "audit \(fixture) \(theme) \(size) \(o.rawValue):\n" + issues.joined(separator: "\n"))
+                        app.terminate()
+                    }
+                }
+            }
+        }
+    }
+}

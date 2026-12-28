@@ -44,4 +44,26 @@ final class JoinFlowTests: XCTestCase {
         let join = try XCTUnwrap(rig.log.index("join(abcdefghijklmnopqrstuv,Grace,r1)"))
         XCTAssertLessThan(mic, join)
     }
+
+    /// The Comms ear and the sidetone reach the core before the join (Task 10): the first audio the
+    /// member hears is already in the chosen ear.
+    func testEarAndSidetoneGoToCoreBeforeJoin() throws {
+        let rig = Rig()
+        JoinFlow.joinGuest(
+            link, name: "Grace", rejoin: nil, micPermission: .granted, ear: .left, sidetoneDb: -18,
+            audio: rig.audio, client: rig.client)
+        let ear = try XCTUnwrap(rig.log.index("ear(left)"))
+        let sidetone = try XCTUnwrap(rig.log.index("sidetone(-18.0)"))
+        let join = try XCTUnwrap(rig.log.index("join(abcdefghijklmnopqrstuv,Grace,-)"))
+        XCTAssertLessThan(ear, join)
+        XCTAssertLessThan(sidetone, join)
+    }
+
+    func testDefaultsAreBothEarsAndNoSidetone() throws {
+        let rig = Rig()
+        JoinFlow.joinGuest(
+            link, name: "Grace", rejoin: nil, micPermission: .granted, audio: rig.audio, client: rig.client)
+        XCTAssertNotNil(rig.log.index("ear(both)"))
+        XCTAssertNotNil(rig.log.index("sidetone(off)"))
+    }
 }
