@@ -22,14 +22,13 @@ struct StatusItem: Identifiable, Equatable {
 }
 
 /// What the panel shows as status bars, most urgent first. An audio interruption shows as "Audio
-/// interrupted", never as a missing mic (the core reports it as one: Task 6 carry-over).
+/// interrupted", never as a missing mic (the core reports it as one: Task 6 carry-over), always with
+/// Resume (iOS may never send the interruption's end).
 enum PanelStatus {
     static func items(state: ClientState, panel: PanelSnapshot?, audio: AudioStatus) -> [StatusItem] {
         var out: [StatusItem] = []
         switch audio {
-        case .interrupted:
-            out.append(StatusItem(id: "audio", text: "Audio interrupted"))
-        case .resumeNeeded:
+        case .interrupted, .resumeNeeded:
             out.append(StatusItem(id: "audio", text: "Audio interrupted", action: "Resume"))
         case .idle, .running:
             break

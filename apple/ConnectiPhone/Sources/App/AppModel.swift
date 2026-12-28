@@ -186,6 +186,8 @@ final class AppModel: ObservableObject {
             }
             return
         }
+        // A join waiting for the microphone answer keeps its link (the field never shows another).
+        guard !joinPending else { return }
         if sessionActive {
             guard link != target?.link else { return }
             leavePrompt = LeavePrompt(show: store.panel?.showName ?? "", link: link)
@@ -221,14 +223,18 @@ final class AppModel: ObservableObject {
         joinPending = true
         Task { @MainActor in
             let permission = await micPermission()
-            joinPending = false
-            guard !sessionActive else { return }
+            guard !sessionActive else {
+                joinPending = false
+                return
+            }
             let b = backend(for: link.origin)
             target = (link, name)
             everLive = false
             JoinFlow.joinGuest(
                 link, name: name, rejoin: rejoins.get(code: link.code), micPermission: permission,
                 audio: b.audio, client: b.client)
+            // joinPending stays set until the client's first state arrives (it hops through the
+            // main queue), so a second tap cannot start the join twice.
         }
     }
 
@@ -247,6 +253,7 @@ final class AppModel: ObservableObject {
     }
 
     private func stateChanged(_ s: ClientState) {
+        joinPending = false
         switch s {
         case .live:
             everLive = true
@@ -275,7 +282,9 @@ final class AppModel: ObservableObject {
                 satisfied: path.status == .satisfied,
                 wired: path.usesInterfaceType(.wiredEthernet),
                 wifi: path.usesInterfaceType(.wifi),
-                cellular: path.usesInterfaceType(.cellular))
+                cellular: path.usesInterfaceType(.cellular),
+                interfaces: path.availableInterfaces.map { "\($0.name)#\($0.index)" },
+                gateways: path.gateways.map { "\($0)" })
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.pathChanged(sample) }
             }
@@ -285,9 +294,7 @@ final class AppModel: ObservableObject {
     }
 
     private func pathChanged(_ sample: PathSample) {
-        if let kind = network.update(sample) {
-            backend?.client.setNetwork(kind: kind)
-        }
+        network.apply(sample, to: backend?.client)
     }
 
     private static func text(of link: GuestLink) -> String {

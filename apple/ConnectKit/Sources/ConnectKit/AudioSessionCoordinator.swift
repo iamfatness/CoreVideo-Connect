@@ -179,6 +179,15 @@ public final class AudioSessionCoordinator: ObservableObject {
         }
     }
 
+    /// Media services were lost: the unit is dead until the reset that follows. Keys are released
+    /// now, so the core never stays keyed with no frames.
+    public func mediaServicesLost() {
+        guard status == .running else { return }
+        client.audioInterrupted(began: true)
+        engine.stop()
+        status = .interrupted
+    }
+
     /// Media services were reset: every audio object is gone. Keys released, then the whole
     /// session and unit are built again.
     public func mediaServicesReset() {
@@ -193,11 +202,20 @@ public final class AudioSessionCoordinator: ObservableObject {
 
     /// The scene's phase: on becoming active a reactivation that failed in the background is
     /// tried once more.
+    ///
+    /// An interruption that began is not guaranteed an end event (iOS may suspend the app during a
+    /// call, or end it with `.appWasSuspended`): returning to the foreground while interrupted
+    /// reactivates once too. A refusal there leaves `resumeNeeded` (the Resume action).
     public func setForeground(_ foreground: Bool) {
+        let returning = foreground && !isForeground
         isForeground = foreground
-        guard foreground, retryOnForeground, status == .resumeNeeded else { return }
-        retryOnForeground = false
-        resume()
+        guard foreground else { return }
+        if status == .resumeNeeded, retryOnForeground {
+            retryOnForeground = false
+            resume()
+        } else if status == .interrupted, returning {
+            resume()
+        }
     }
 
     /// Reactivates the session and starts the unit (also the "Resume" action).

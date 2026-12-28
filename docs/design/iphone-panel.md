@@ -31,28 +31,33 @@ No screen is left unmocked. The PNG set the plan listed for Task 8 is no longer 
 
 - **iPhone (compact width; portrait only).** Header: show name, link icon ("Connected" / "Offline"),
   Settings (44 pt; its sheet holds Leave, Task 10 adds Comms ear and sidetone). Mic chip ("Mic" with a
-  live meter, or "Listen only"). Status bars. Strips as full-width rows (72 pt): number badge in the
+  live meter, or "Listen only"). Status bars. Strips as full-width rows (at least 72 pt): number badge in the
   channel colour, channel name, the secondary line (talkers in the channel colour, else
-  "Listen 80" / "Listen off" / "Listen only"), the talk key on the trailing side (104 x 56 pt). The
+  "Listen 80" / "Listen off" / "Listen only"), the talk key on the trailing side (at least 104 x 56 pt). The
   name area is the listen control: a tap toggles listening, a sideways drag sets the level (0-100
   over the node's -60 to +6 dB, as the web panel's slider).
 - **iPad (regular width; all four orientations).** One header row: show name, mic chip, link icon,
   the member's name, Settings. Status bars. The tile grid: 3 columns in landscape (2 rows fill the
   screen, as the mockup), 2 columns in portrait (3 rows). Tile: badge and name, the talker line
-  ("Quiet" when nobody talks), the talk key (96 pt landscape, 84 pt portrait), the listen row (the
+  ("Quiet" when nobody talks, landscape only, as the mockups), the talk key (at least 96 pt landscape, 84 pt portrait), the listen row (the
   level value is the listen toggle; the bar is tap or drag). A split-view iPad in a compact width
   gets the iPhone layout.
 - **Join** (Task 9): "CoreVideo Connect", "Join", Guest link, Name, JOIN ("Joining", "Starting"),
   in the guest-link part of the approved Sign in screen; a universal link fills the link and joins
   when the name is known. A universal link during a show asks "Leave <show>?" (Cancel keeps the
   session).
-- **Status bars** (alert colour, one action at most): "Audio interrupted" (+ "Resume" when iOS
-  refused to reactivate), "Reconnecting" (attempt), "Media blocked" + "Retry", "No connection" +
+- **Status bars** (alert colour, one action at most): "Audio interrupted" + "Resume" (the app also
+  reactivates once on returning to the foreground: iOS may never end an interruption), "Reconnecting" (attempt), "Media blocked" + "Retry", "No connection" +
   "Retry", "Not started" / "Show full" / "Server error" + "Try again", "Link not valid", "Name not
   accepted", "Update required", "Mic off · <who>". An audio interruption is shown as "Audio
   interrupted", never as a missing mic (the core reports an interruption as a missing mic).
 
 Design calls made while building (Task 9):
+
+- The mockup sizes (rows, keys, tiles) are minimums: no text is truncated, so rows, keys and tiles
+  grow under large Dynamic Type sizes (the accessibility audit).
+- Leave in the Settings sheet asks "Leave <show>?" (Cancel, Leave), as a universal link during a
+  show does.
 
 - Type is the system face (SF Pro) on Dynamic Type text styles, condensed width where the mockup
   uses Barlow Semi Condensed; the app bundles no fonts. Colours are the web tokens (OKLCH, light and
@@ -66,7 +71,7 @@ Design calls made while building (Task 9):
 ## Comms-domain check
 
 - **One-handed with a headset on.** Talk keys are on the trailing (thumb) side of every iPhone row,
-  104 x 56 pt; the iPad keys span the tile (96 / 84 pt tall). Hold talks, a tap under 260 ms
+  at least 104 x 56 pt; the iPad keys span the tile (at least 96 / 84 pt tall). Hold talks, a tap under 260 ms
   latches, a press on a latched key unlatches (the core's rule, as the web panel). Touches in the
   strip list are delivered at once (`delaysContentTouches` off) so a held key never starts late;
   a cancelled touch releases the key. Leaving the foreground releases momentary keys; latches stay.
@@ -93,7 +98,7 @@ as an iPhone does.
 | Talk key | "Talk <channel>" | "Talking", "Latched" or none | button; not enabled when it cannot be pressed | activate = latch toggle; "Latch" / "Unlatch" |
 | Strip listen (iPhone name area) | "<n> <channel>" | talkers, "Listen 80" / "Listen off", "Listen only" | button, toggle | activate = listen on/off; adjustable = level ±3 dB |
 | Tile header (iPad) | "<n> <channel>" | | header | |
-| Listen toggle (iPad) | "Listen <channel>" | "On" / "Off" | button, toggle | activate |
+| Listen toggle (iPad) | "Listen <channel>" | the level (0-100) or "Off" | button, toggle | activate |
 | Level bar (iPad) | "<channel> level" | 0-100 | adjustable | ±3 dB |
 | Mic chip | "Mic" or "Listen only" | | | |
 | Link icon | "Connected" / "Offline" | | image | |

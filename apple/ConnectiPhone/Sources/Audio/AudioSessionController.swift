@@ -34,6 +34,12 @@ final class AudioSessionController: AudioSessionDriver {
             })
         observers.append(
             center.addObserver(
+                forName: AVAudioSession.mediaServicesWereLostNotification, object: session, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.coordinator?.mediaServicesLost() }
+            })
+        observers.append(
+            center.addObserver(
                 forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.coordinator?.mediaServicesReset() }

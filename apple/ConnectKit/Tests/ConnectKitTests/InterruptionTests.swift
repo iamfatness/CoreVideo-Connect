@@ -101,6 +101,63 @@ final class InterruptionTests: XCTestCase {
         XCTAssertEqual(rig.log.count("interrupted(false)"), 1)
     }
 
+    /// iOS may never deliver `.ended` (the app was suspended during the call): coming back to the
+    /// foreground reactivates once.
+    func testBeganWithoutEndedReactivatesOnForeground() {
+        let rig = Rig()
+        rig.audio.start(micPermission: .granted)
+        rig.audio.setForeground(false)
+        rig.audio.interruptionBegan()
+        rig.log.clear()
+        rig.audio.setForeground(true)
+        XCTAssertEqual(rig.audio.status, .running)
+        XCTAssertEqual(
+            rig.log.entries,
+            ["session.activate", "engine.start(headset)", "session.latency", "interrupted(false)"])
+    }
+
+    /// The same, refused (the call is still holding the session): Resume, never a dead end.
+    func testBeganWithoutEndedRefusedOnForegroundOffersResume() {
+        let rig = Rig()
+        rig.audio.start(micPermission: .granted)
+        rig.audio.setForeground(false)
+        rig.audio.interruptionBegan()
+        rig.session.failActivations = 1
+        rig.audio.setForeground(true)
+        XCTAssertEqual(rig.audio.status, .resumeNeeded)
+        XCTAssertEqual(rig.log.count("interrupted(false)"), 0)
+        rig.audio.resume()
+        XCTAssertEqual(rig.audio.status, .running)
+        XCTAssertEqual(rig.log.count("interrupted(false)"), 1)
+    }
+
+    /// An `.ended` that arrives after the foreground reactivation changes nothing.
+    func testLateEndedAfterForegroundResumeIsHarmless() {
+        let rig = Rig()
+        rig.audio.start(micPermission: .granted)
+        rig.audio.setForeground(false)
+        rig.audio.interruptionBegan()
+        rig.audio.setForeground(true)
+        rig.log.clear()
+        rig.audio.interruptionEnded(shouldResume: true)
+        XCTAssertEqual(rig.log.entries, [])
+        XCTAssertEqual(rig.audio.status, .running)
+    }
+
+    func testMediaServicesLostReleasesKeysUntilTheReset() {
+        let rig = Rig()
+        rig.audio.start(micPermission: .granted)
+        rig.log.clear()
+        rig.audio.mediaServicesLost()
+        XCTAssertEqual(rig.log.entries, ["interrupted(true)", "engine.stop"])
+        XCTAssertEqual(rig.audio.status, .interrupted)
+        rig.log.clear()
+        rig.audio.mediaServicesReset()
+        XCTAssertEqual(
+            rig.log.entries,
+            ["engine.stop", "session.activate", "engine.start(headset)", "session.latency", "interrupted(false)"])
+    }
+
     func testOldDeviceUnavailableReportsLostRouteBeforeRebuild() {
         let rig = Rig(decision: .headset)
         rig.audio.start(micPermission: .granted)

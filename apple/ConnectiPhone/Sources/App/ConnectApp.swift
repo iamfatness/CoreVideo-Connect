@@ -45,7 +45,7 @@ struct RootView: View {
         }
         .environment(\.theme, Theme.of(scheme))
         .alert(
-            "Leave \(model.leavePrompt?.show ?? "")?",
+            leaveTitle(model.leavePrompt?.show ?? ""),
             isPresented: Binding(
                 get: { model.leavePrompt != nil },
                 set: { if !$0 { model.leavePrompt = nil } }),
@@ -56,6 +56,11 @@ struct RootView: View {
         }
         .modifier(FixtureTheme())
     }
+}
+
+/// "Leave <show>?", or "Leave show?" before the show's name is known (still joining).
+func leaveTitle(_ show: String) -> String {
+    show.isEmpty ? "Leave show?" : "Leave \(show)?"
 }
 
 /// `-theme light|dark` (Debug UI tests): forces the colour scheme.

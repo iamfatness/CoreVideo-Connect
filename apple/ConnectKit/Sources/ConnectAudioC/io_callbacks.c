@@ -17,6 +17,8 @@ typedef struct CcIoContextImpl {
     _Atomic uint64_t renders;
     // Bits of a float: the input peak since the last cc_io_context_take_input_peak.
     _Atomic uint32_t peak_bits;
+    // Interleaved stereo for CC_IO_MAX_FRAMES frames: the core's render before the mono fold.
+    float *stereo;
 } CcIoContextImpl;
 
 static inline CcIoContextImpl *cc_impl(const CcIoContext *ctx) {
@@ -51,11 +53,14 @@ CcIoContext *cc_io_context_create(AudioUnit unit, CcAudio *audio) {
     pthread_once(&cc_timebase_once, cc_timebase_init);
     CcIoContextImpl *impl = calloc(1, sizeof *impl);
     AudioBufferList *abl = calloc(1, sizeof(AudioBufferList) + CC_IO_MAX_FRAMES * sizeof(float));
-    if (impl == NULL || abl == NULL) {
+    float *stereo = calloc(2 * CC_IO_MAX_FRAMES, sizeof(float));
+    if (impl == NULL || abl == NULL || stereo == NULL) {
         free(impl);
         free(abl);
+        free(stereo);
         return NULL;
     }
+    impl->stereo = stereo;
     atomic_init(&impl->renders, 0);
     atomic_init(&impl->peak_bits, 0);
     CcIoContext *ctx = &impl->pub;
@@ -74,6 +79,7 @@ void cc_io_context_destroy(CcIoContext *ctx) {
         return;
     }
     free(ctx->scratch);
+    free(cc_impl(ctx)->stereo);
     free(cc_impl(ctx));
 }
 
@@ -88,6 +94,21 @@ OSStatus cc_io_install_callbacks(CcIoContext *ctx) {
         return st;
     }
     AURenderCallbackStruct out = {cc_render_proc, ctx};
+    return AudioUnitSetProperty(ctx->unit, kAudioUnitProperty_SetRenderCallback,
+                                kAudioUnitScope_Input, 0, &out, sizeof out);
+}
+
+OSStatus cc_io_install_callbacks_mono(CcIoContext *ctx) {
+    if (ctx == NULL || ctx->unit == NULL) {
+        return kAudio_ParamError;
+    }
+    AURenderCallbackStruct in = {cc_input_proc, ctx};
+    OSStatus st = AudioUnitSetProperty(ctx->unit, kAudioOutputUnitProperty_SetInputCallback,
+                                       kAudioUnitScope_Global, 1, &in, sizeof in);
+    if (st != noErr) {
+        return st;
+    }
+    AURenderCallbackStruct out = {cc_render_mono_proc, ctx};
     return AudioUnitSetProperty(ctx->unit, kAudioUnitProperty_SetRenderCallback,
                                 kAudioUnitScope_Input, 0, &out, sizeof out);
 }
@@ -176,6 +197,43 @@ OSStatus cc_render_proc(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlag
         return noErr;
     }
     // Not the interleaved stereo float layout the unit is configured with: silence, counted.
+    for (UInt32 i = 0; i < ioData->mNumberBuffers; i++) {
+        if (ioData->mBuffers[i].mData != NULL) {
+            memset(ioData->mBuffers[i].mData, 0, ioData->mBuffers[i].mDataByteSize);
+        }
+    }
+    if (ctx != NULL) {
+        cc_audio_render(ctx->audio, NULL, inNumberFrames, 0);
+    }
+    if (ioActionFlags != NULL) {
+        *ioActionFlags |= kAudioUnitRenderAction_OutputIsSilence;
+    }
+    return noErr;
+}
+
+OSStatus cc_render_mono_proc(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags,
+                             const AudioTimeStamp *inTimeStamp, UInt32 inBusNumber,
+                             UInt32 inNumberFrames, AudioBufferList *ioData) {
+    (void)inBusNumber;
+    CcIoContext *ctx = (CcIoContext *)inRefCon;
+    if (ctx != NULL) {
+        atomic_fetch_add_explicit(&cc_impl(ctx)->renders, 1, memory_order_relaxed);
+    }
+    if (ioData == NULL) {
+        return kAudio_ParamError;
+    }
+    AudioBuffer *b = &ioData->mBuffers[0];
+    if (ctx != NULL && ioData->mNumberBuffers == 1 && b->mNumberChannels == 1 && b->mData != NULL &&
+        inNumberFrames <= CC_IO_MAX_FRAMES &&
+        (uint64_t)b->mDataByteSize >= (uint64_t)inNumberFrames * sizeof(float)) {
+        float *lr = cc_impl(ctx)->stereo;
+        float *out = (float *)b->mData;
+        cc_audio_render(ctx->audio, lr, inNumberFrames, cc_host_ns(inTimeStamp));
+        for (UInt32 i = 0; i < inNumberFrames; i++) {
+            out[i] = 0.5f * (lr[2 * i] + lr[2 * i + 1]);
+        }
+        return noErr;
+    }
     for (UInt32 i = 0; i < ioData->mNumberBuffers; i++) {
         if (ioData->mBuffers[i].mData != NULL) {
             memset(ioData->mBuffers[i].mData, 0, ioData->mBuffers[i].mDataByteSize);

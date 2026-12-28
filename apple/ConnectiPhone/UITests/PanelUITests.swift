@@ -58,7 +58,7 @@ final class PanelUITests: XCTestCase {
         continueAfterFailure = true
         for o in orientations {
             XCUIDevice.shared.orientation = o
-            for fixture in ["panel-busy", "panel-idle", "panel-talking"] {
+            for fixture in ["panel-busy", "panel-idle", "panel-talking", "audio-interrupted"] {
                 for theme in ["dark", "light"] {
                     let app = launch(fixture, theme: theme)
                     // Every issue is collected with the element it names and fails the test below
@@ -103,6 +103,32 @@ final class PanelUITests: XCTestCase {
             XCTAssertTrue(waitGone(alert))
             XCTAssertTrue(app.buttons["Talk Production"].exists, "Cancel left the show")
             XCTAssertTrue(app.staticTexts["Late Night Live"].exists)
+            app.terminate()
+        }
+    }
+
+    /// "Leave" in the prompt leaves and joins the new link.
+    func testUniversalLinkWhileLiveLeaveJoinsTheNewLink() {
+        let app = launch(
+            "panel-busy", extra: ["-fixture-open-link", "https://connect.corevideo.io/j#anotherlinkanotherlink00"])
+        let alert = app.alerts["Leave Late Night Live?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "no Leave prompt")
+        alert.buttons["Leave"].tap()
+        XCTAssertTrue(app.staticTexts["Second Show"].waitForExistence(timeout: 10), "the new link was not joined")
+        app.terminate()
+    }
+
+    /// An interruption iOS never ended (activation refused): "Audio interrupted" always offers
+    /// Resume, and Resume brings the audio back.
+    func testAudioInterruptedOffersResume() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("audio-interrupted")
+            XCTAssertTrue(app.staticTexts["Audio interrupted"].waitForExistence(timeout: 10), "(\(o.rawValue))")
+            let resume = app.buttons["Resume"]
+            XCTAssertTrue(resume.exists)
+            resume.tap()
+            XCTAssertTrue(waitGone(app.staticTexts["Audio interrupted"]), "Resume did not clear it")
             app.terminate()
         }
     }

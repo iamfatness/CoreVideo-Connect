@@ -427,14 +427,21 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   start joins anyway with `audio_interrupted(true)` and "Resume". Interruption began ->
   `audio_interrupted(true)` before the unit stops; ended (with or without `shouldResume`) -> reactivate,
   start, `audio_interrupted(false)`; refused in the background -> `resumeNeeded`, one automatic retry on
-  the next foreground, then the Resume action. Route change: `oldDeviceUnavailable` ->
+  the next foreground, then the Resume action; an interruption with no end event (iOS may suspend the
+  app during a call) reactivates once on returning to the foreground, a refusal there leaves
+  `resumeNeeded` (the UI shows "Audio interrupted" always with Resume). Route change: `oldDeviceUnavailable` ->
   `route_changed(route, lostPrevious: true)` before the rebuild; another change that needs a new unit ->
   `route_changed(.., false)` + `releaseAll` before the rebuild; a change that keeps the decision only
-  reports latency; never a rejoin. Media services reset -> keys released, session and unit rebuilt.
+  reports latency; never a rejoin. Media services lost -> keys released, unit stopped; reset -> session
+  and unit rebuilt.
   `JoinFlow.joinGuest` (`set_mic` and the audio start before the join). `NetworkPathPolicy` /
-  `PathSample` (`set_network` only when the interface type changes: wired, Wi-Fi, cellular, other;
-  no connectivity is not a kind). ConnectAudioC adds `cc_io_install_callbacks(ctx)` (input callback on
-  bus 1, render callback on bus 0), `cc_io_context_render_count`, `cc_io_context_take_input_peak` (the
+  `PathSample` / `PathChange` (`apply(sample, to: client)`): `set_network(kind)` only when the interface
+  type changes (wired, Wi-Fi, cellular, other; no connectivity is not a kind); `network_changed()` when
+  the type stays but the path changed: connectivity back after a gap, other interfaces (name and index)
+  or gateways; identical repeats are nothing. ConnectAudioC adds `cc_io_install_callbacks(ctx)` (input
+  callback on bus 1, render callback on bus 0), `cc_io_install_callbacks_mono` with
+  `cc_render_mono_proc` (a mono output bus: the core's stereo into a preallocated buffer, folded to
+  (L + R) / 2), `cc_io_context_render_count`, `cc_io_context_take_input_peak` (the
   context is a private `CcIoContextImpl` with relaxed atomics behind the public `CcIoContext`). Tests add
   `RoutePolicyTests`, `InterruptionTests`, `JoinFlowTests` (`testMicDeniedJoinsListenOnly`),
   `NetworkPathPolicyTests` (fakes in `Fakes.swift` log every call in order)
@@ -448,17 +455,21 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `Info.plist` (bundle `io.corevideo.connect`, display name Connect, `UIBackgroundModes = audio`, the
   microphone and local network strings, iPhone portrait, iPad all four); `ConnectiPhone.entitlements`
   (`applinks:` and `webcredentials:connect.corevideo.io$(CONNECT_ASSOCIATED_DOMAIN_MODE)`);
-  `PrivacyInfo.xcprivacy` (UserDefaults CA92.1, no tracking, no collected data). Sources: `App/`
+  `ITSAppUsesNonExemptEncryption` = NO (standard protocols only: exempt), `PrivacyInfo.xcprivacy`
+  (UserDefaults CA92.1; FileTimestamp C617.1 for the `stat` / `fstat` / `fstatat` / `lstat` the Rust
+  standard library links into the Release device binary (CI checks the symbols); no tracking, no
+  collected data). Sources: `App/`
   (`ConnectApp`: `onOpenURL`, `onContinueUserActivity`, scene phase, `delaysContentTouches` off;
   `RootView`: join or panel, theme, "Leave <show>?"; `AppModel`: one `PanelStore`, one `Backend`
   (client + `AudioSessionCoordinator` + meter) per origin, guest link and remembered name, `RejoinStore`
   (Keychain account `guest-rejoin.<sha256(code)>`), `NWPathMonitor` -> `NetworkPathPolicy` ->
-  `set_network`, audio stopped on every `Stopped`, momentary keys released off the foreground, Release
+  `set_network` / `network_changed`, audio stopped on every `Stopped`, momentary keys released off the foreground, Release
   accepts only `https://connect.corevideo.io/j#` links, Debug any https origin; `Fixtures.swift`, Debug
-  only: `-fixture panel-busy|panel-idle|panel-talking|panel-nomic|media-blocked`, `-theme light|dark`,
+  only: `-fixture panel-busy|panel-idle|panel-talking|panel-nomic|media-blocked|audio-interrupted`, `-theme light|dark`,
   `-fixture-open-link <url>` run a `PreviewClient` with no network or audio), `Audio/` (`AudioEngine`:
   one IO unit, `kAudioUnitSubType_VoiceProcessingIO` or `RemoteIO`, 48 kHz float, interleaved stereo out
-  and mono in, `MaximumFramesPerSlice` 4096, `rebuild` on the same `AudioPort`, teardown stop ->
+  and mono in; on a VPIO route the modes are tried in order VPIO stereo, VPIO mono
+  (`cc_render_mono_proc`), Remote IO, the one used logged (`mode`; `UnitCalls` injectable for tests), `MaximumFramesPerSlice` 4096, `rebuild` on the same `AudioPort`, teardown stop ->
   uninitialize -> `cc_io_context_destroy` -> dispose; `AudioSessionController`: `.playAndRecord`,
   48 kHz and 5 ms preferred, `cc_audio_set_latency` after each activation and route change,
   notifications forwarded to the coordinator), `Views/` (`JoinView`, `PanelView` with `PhonePanel` and
@@ -466,10 +477,12 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   iPad `StripTile`, `TalkKey`: press/release as touches happen, `@GestureState` so a cancelled touch
   releases; VoiceOver activation = latch), `StatusBars` (`PanelStatus.items`), `Theme` (the web's OKLCH
   tokens, light and dark; system font on text styles)). Tests: `AudioEngineSmokeTests` (simulator,
-  real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `KeychainHostTests` (round trip in
+  real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `AudioEngineFallbackTests` (VPIO
+  stereo refused -> VPIO mono; VPIO refused -> Remote IO; everything refused throws), `KeychainHostTests` (round trip in
   the app host; skips on `errSecMissingEntitlement`), `PanelUITests` (fixtures; on an iPad in landscape
   and portrait: strips, tap latches and press unlatches, accessibility audit on busy/idle/talking dark
-  and light, listen-only keys disabled, universal link while live asks before leaving, media blocked).
+  and light (and audio-interrupted), listen-only keys disabled, universal link while live asks before
+  leaving (Cancel stays, Leave joins the new link), audio interrupted offers Resume, media blocked).
   Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
   `apple/scripts/pick-simulators.py` (CI: newest iOS runtime with an iPhone and an iPad) and
   `package-scheme.py` (the package's `-Package` scheme)
@@ -927,7 +940,8 @@ artifact, and the last step fails), build-core.sh, `cargo build -p connect-core 
 simulators from `xcrun simctl list devices available -j` (`pick-simulators.py`: an iPhone and an iPad of
 the newest runtime; booted, microphone granted), ConnectKit's tests on the iPhone simulator
 (`xcodebuild test` of the package scheme), the app's `xcodebuild test` on the iPhone and on the iPad,
-the required-reason API symbols the app binary imports (informational), `.xcresult` bundles and the
+a Release build for devices with its required-reason API symbols (fails on a category the privacy
+manifest does not declare), the Debug app's symbols (informational), `.xcresult` bundles and the
 XCFramework uploaded as artifacts), both `needs: changes` and skipped through `if:`
 when `apple=false` (GitHub counts a job skipped by its condition as passing for a required check).
 `iPhone app compiles` fails closed: `if: !cancelled() && (needs.changes.result != 'success' ||

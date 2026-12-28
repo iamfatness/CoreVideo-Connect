@@ -22,9 +22,10 @@ the certificate and the provisioning profile on this Mac only. Never export them
 8. Join with a guest link from Manage: open the link on the iPhone (it opens the app once universal
    links work, step 10) or paste it into Guest link, enter a name, tap JOIN.
 9. TestFlight: in Xcode choose Product → Archive, then Distribute App → App Store Connect → Upload.
-   The App Store Connect app record uses the bundle ID `io.corevideo.connect`. At the
-   export-compliance question: the app uses encryption only through standard protocols (HTTPS/TLS
-   and DTLS-SRTP), which qualifies for the exemption.
+   The App Store Connect app record uses the bundle ID `io.corevideo.connect`. Export compliance is
+   answered in `Info.plist` (`ITSAppUsesNonExemptEncryption` = NO: the app uses encryption only
+   through standard protocols, HTTPS/TLS and DTLS-SRTP, which is exempt), so App Store Connect does
+   not ask on each upload; if it asks for the record once, give the same answer.
 10. Universal links work only after the Worker's apple-app-site-association file is deployed, and
     Apple's CDN can take hours to fetch it. Until then, for a Debug build: copy
     `apple/ConnectiPhone/Config/Local.xcconfig.example` to `apple/ConnectiPhone/Config/Local.xcconfig`

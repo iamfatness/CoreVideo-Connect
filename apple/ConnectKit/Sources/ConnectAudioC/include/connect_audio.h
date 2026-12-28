@@ -65,6 +65,10 @@ void cc_io_context_destroy(CcIoContext *ctx);
 /// AudioUnitInitialize. noErr, or the status of the first AudioUnitSetProperty that failed.
 OSStatus cc_io_install_callbacks(CcIoContext *ctx);
 
+/// As cc_io_install_callbacks, with cc_render_mono_proc on the output bus (a unit that refuses the
+/// interleaved stereo output format: Voice-Processing IO on some devices).
+OSStatus cc_io_install_callbacks_mono(CcIoContext *ctx);
+
 /// How many times cc_render_proc has run on this context (diagnostics and the app's smoke tests).
 /// Any thread; NULL reads 0.
 uint64_t cc_io_context_render_count(const CcIoContext *ctx);
@@ -84,6 +88,13 @@ OSStatus cc_input_proc(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags
 OSStatus cc_render_proc(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags,
                         const AudioTimeStamp *inTimeStamp, UInt32 inBusNumber,
                         UInt32 inNumberFrames, AudioBufferList *ioData);
+
+/// kAudioUnitProperty_SetRenderCallback for a mono float output bus: the core's stereo render into
+/// the context's preallocated buffer, folded to (L + R) / 2. Any other layout renders silence and
+/// counts a fault.
+OSStatus cc_render_mono_proc(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags,
+                             const AudioTimeStamp *inTimeStamp, UInt32 inBusNumber,
+                             UInt32 inNumberFrames, AudioBufferList *ioData);
 
 #ifdef __cplusplus
 }

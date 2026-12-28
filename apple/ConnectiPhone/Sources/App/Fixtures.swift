@@ -17,6 +17,9 @@ enum Fixture: String {
     case panelNoMic = "panel-nomic"
     /// A reconnect whose media could not connect (UDP and every relay blocked).
     case mediaBlocked = "media-blocked"
+    /// The audio session refused to activate (an interruption iOS did not end): "Audio
+    /// interrupted" with Resume (Resume works).
+    case audioInterrupted = "audio-interrupted"
 
     static let memberName = "Grace Kim"
     static let showName = "Late Night Live"
@@ -71,7 +74,14 @@ final class PreviewClient: ClientControl {
         store?.onState(state: state)
     }
 
+    private var firstCode: String?
+
     func joinGuest(code: String, name: String, rejoin: String?) {
+        // A second link ("Leave <show>?" then Leave) joins another show.
+        if let first = firstCode, first != code {
+            snapshot.showName = "Second Show"
+        }
+        firstCode = firstCode ?? code
         state = .live(path: .direct)
         emit()
     }
@@ -148,7 +158,21 @@ final class PreviewEngine: AudioEngineControl {
 }
 
 final class PreviewSession: AudioSessionDriver {
-    func activate(mode: SessionMode) throws {}
+    /// The next this many activations are refused.
+    var refusals: Int
+
+    init(refusals: Int = 0) {
+        self.refusals = refusals
+    }
+
+    struct Refused: Error {}
+
+    func activate(mode: SessionMode) throws {
+        if refusals > 0 {
+            refusals -= 1
+            throw Refused()
+        }
+    }
     func deactivate() {}
     func setMode(_ mode: SessionMode) throws {}
     func currentDecision() -> RouteDecision { .headset }
@@ -162,7 +186,8 @@ extension AppModel {
         let model = AppModel(
             makeBackend: { origin, store in
                 client.store = store
-                let audio = AudioSessionCoordinator(client: client, engine: PreviewEngine(), session: PreviewSession())
+                let audio = AudioSessionCoordinator(client: client, engine: PreviewEngine(),
+                    session: PreviewSession(refusals: f == .audioInterrupted ? 1 : 0))
                 return Backend(origin: origin, client: client, audio: audio, meter: { 0.4 })
             },
             micPermission: { f.micPermission },

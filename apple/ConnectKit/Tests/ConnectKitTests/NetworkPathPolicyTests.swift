@@ -3,7 +3,26 @@ import XCTest
 
 @testable import ConnectKit
 
+/// A fake `NWPathMonitor`: path samples in, the calls the client saw out.
+@MainActor
 final class NetworkPathPolicyTests: XCTestCase {
+    private func wifi(_ iface: String = "en0#1", gw: String = "192.168.1.1") -> PathSample {
+        PathSample(satisfied: true, wifi: true, interfaces: [iface], gateways: [gw])
+    }
+
+    private let cell = PathSample(satisfied: true, cellular: true, interfaces: ["pdp_ip0#3"], gateways: ["10.0.0.1"])
+    private let down = PathSample(satisfied: false)
+
+    private func run(_ samples: [PathSample]) -> [String] {
+        let log = CallLog()
+        let client = FakeClient(log: log)
+        var policy = NetworkPathPolicy()
+        for s in samples {
+            policy.apply(s, to: client)
+        }
+        return log.entries
+    }
+
     func testKinds() {
         XCTAssertEqual(PathSample(satisfied: true, wired: true, wifi: true).kind, .wired)
         XCTAssertEqual(PathSample(satisfied: true, wifi: true, cellular: true).kind, .wiFi)
@@ -12,16 +31,38 @@ final class NetworkPathPolicyTests: XCTestCase {
         XCTAssertNil(PathSample(satisfied: false, wifi: true).kind)
     }
 
-    /// `set_network` only on a change of interface type (Task 6 review carry-over).
-    func testReportsOnlyInterfaceTypeChanges() {
+    /// `set_network` only on a change of interface type (Task 6 review carry-over); repeats are
+    /// nothing.
+    func testSetNetworkOnlyOnTypeChange() {
+        XCTAssertEqual(
+            run([wifi(), wifi(), wifi(), cell, cell, wifi()]),
+            ["network(wiFi)", "network(cellular)", "network(wiFi)"])
+    }
+
+    /// Wi-Fi off and on again with no other path (Wi-Fi-only iPad, Control Center toggle): one
+    /// `network_changed` when connectivity returns on the same type.
+    func testGapOnSameTypeIsANetworkChange() {
+        XCTAssertEqual(run([wifi(), down, down, wifi()]), ["network(wiFi)", "networkChanged"])
+    }
+
+    /// Wi-Fi network A to Wi-Fi network B (another interface index or gateway): `network_changed`.
+    func testOtherWiFiNetworkIsANetworkChange() {
+        XCTAssertEqual(
+            run([wifi(), wifi(gw: "10.1.1.1"), wifi(gw: "10.1.1.1"), wifi("en0#2", gw: "10.1.1.1")]),
+            ["network(wiFi)", "networkChanged", "networkChanged"])
+    }
+
+    func testNoConnectivityBeforeTheFirstPathIsNothing() {
+        XCTAssertEqual(run([down, wifi()]), ["network(wiFi)"])
+    }
+
+    func testUpdateResults() {
         var p = NetworkPathPolicy()
-        XCTAssertEqual(p.update(PathSample(satisfied: true, wifi: true)), .wiFi)
-        XCTAssertNil(p.update(PathSample(satisfied: true, wifi: true)), "same Wi-Fi again")
-        XCTAssertNil(p.update(PathSample(satisfied: false, wifi: true)), "no connectivity is not a kind")
-        XCTAssertNil(p.update(PathSample(satisfied: true, wifi: true)), "back on the same type")
-        XCTAssertEqual(p.update(PathSample(satisfied: true, cellular: true)), .cellular)
-        XCTAssertEqual(p.update(PathSample(satisfied: true, wifi: true)), .wiFi)
-        XCTAssertEqual(p.update(PathSample(satisfied: true, wired: true, wifi: true)), .wired)
-        XCTAssertEqual(p.reported, .wired)
+        XCTAssertEqual(p.update(wifi()), .kind(.wiFi))
+        XCTAssertNil(p.update(wifi()))
+        XCTAssertNil(p.update(down))
+        XCTAssertEqual(p.update(wifi()), .changed)
+        XCTAssertEqual(p.update(cell), .kind(.cellular))
+        XCTAssertEqual(p.reported, .cellular)
     }
 }

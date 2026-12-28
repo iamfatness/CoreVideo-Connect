@@ -99,6 +99,7 @@ struct SettingsSheet: View {
     let show: String
     let leave: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @State private var confirming = false
 
     var body: some View {
         let theme = Theme.of(scheme)
@@ -108,7 +109,7 @@ struct SettingsSheet: View {
                 .foregroundStyle(theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button(role: .destructive, action: leave) {
+            Button(role: .destructive) { confirming = true } label: {
                 Text("Leave")
                     .font(Typeface.status)
                     .textCase(.uppercase)
@@ -123,6 +124,10 @@ struct SettingsSheet: View {
             .accessibilityIdentifier("leave")
         }
         .padding(24)
+        .alert(leaveTitle(show), isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Leave", role: .destructive, action: leave)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.ground.ignoresSafeArea())
         .environment(\.theme, theme)
@@ -302,7 +307,9 @@ struct PadPanel: View {
                 columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap
             ) {
                 ForEach(panel.strips, id: \.channel) { strip in
-                    StripTile(strip: strip, keyHeight: keyHeight, minHeight: rowHeight, actions: actions)
+                    StripTile(
+                        strip: strip, keyHeight: keyHeight, minHeight: rowHeight, showsQuiet: landscape,
+                        actions: actions)
                 }
             }
             .padding(.horizontal, 20)

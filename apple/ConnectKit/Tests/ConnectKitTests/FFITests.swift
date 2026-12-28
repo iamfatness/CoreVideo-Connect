@@ -66,6 +66,34 @@ final class FFITests: XCTestCase {
         withExtendedLifetime(port) {}
     }
 
+    /// The mono render callback (Voice-Processing IO fallback) folds the core's stereo into a mono
+    /// buffer: every sample written (silence here), render counted.
+    @MainActor
+    func testMonoRenderProcFillsMonoBuffer() throws {
+        let client = ConnectClient(origin: "https://connect.corevideo.io", listener: PanelStore())
+        let port = client.audioPort()
+        let ctx = try XCTUnwrap(cc_io_context_create(nil, OpaquePointer(bitPattern: UInt(port.raw()))))
+        defer { cc_io_context_destroy(ctx) }
+        XCTAssertEqual(cc_io_install_callbacks_mono(ctx), OSStatus(kAudio_ParamError))
+
+        let frames: UInt32 = 480
+        var mono = [Float](repeating: .nan, count: Int(frames))
+        var flags = AudioUnitRenderActionFlags()
+        var ts = AudioTimeStamp()
+        ts.mFlags = .hostTimeValid
+        ts.mHostTime = mach_absolute_time()
+        let st = mono.withUnsafeMutableBytes { raw -> OSStatus in
+            var abl = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
+            return cc_render_mono_proc(ctx, &flags, &ts, 0, frames, &abl)
+        }
+        XCTAssertEqual(st, noErr)
+        XCTAssertTrue(mono.allSatisfy { $0 == 0 })
+        XCTAssertEqual(cc_io_context_render_count(ctx), 1)
+        withExtendedLifetime(port) {}
+    }
+
     /// The context's counters: render callbacks counted (any buffer layout), the input peak reads 0
     /// with no capture, and a context without a unit refuses to install callbacks.
     @MainActor

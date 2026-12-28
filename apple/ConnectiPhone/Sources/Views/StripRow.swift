@@ -45,6 +45,8 @@ struct TalkKey: View {
     let actions: StripActions
     @Environment(\.theme) private var theme
     @GestureState private var pressing = false
+    /// The press was sent (touch down), its release not yet.
+    @State private var down = false
 
     var body: some View {
         let ch = theme.channel(strip.color)
@@ -81,13 +83,25 @@ struct TalkKey: View {
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
-                .updating($pressing) { _, state, _ in state = true },
+                .updating($pressing) { _, state, _ in state = true }
+                .onChanged { _ in
+                    if !down {
+                        down = true
+                        actions.press(strip.channel)
+                    }
+                }
+                .onEnded { _ in
+                    if down {
+                        down = false
+                        actions.release(strip.channel)
+                    }
+                },
             including: enabled ? .all : .none
         )
-        .onChange(of: pressing) { _, down in
-            if down {
-                actions.press(strip.channel)
-            } else {
+        // A cancelled touch (no onEnded) resets the gesture state: release then.
+        .onChange(of: pressing) { _, now in
+            if !now, down {
+                down = false
                 actions.release(strip.channel)
             }
         }
@@ -269,6 +283,8 @@ struct StripTile: View {
     let keyHeight: CGFloat
     /// The tile's height when its text fits (the mockup fills the screen with 2 or 3 rows).
     let minHeight: CGFloat
+    /// "Quiet" on a channel nobody talks on (landscape).
+    let showsQuiet: Bool
     let actions: StripActions
     @Environment(\.theme) private var theme
 
@@ -286,10 +302,12 @@ struct StripTile: View {
             .accessibilityLabel("\(strip.strip) \(strip.name)")
             .accessibilityAddTraits(.isHeader)
 
-            Text(talkerLine)
-                .font(Typeface.label)
-                .foregroundStyle(detailInk(strip, theme))
-                .fixedSize(horizontal: false, vertical: true)
+            if let line = talkerLine {
+                Text(line)
+                    .font(Typeface.label)
+                    .foregroundStyle(detailInk(strip, theme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Spacer(minLength: 0)
 
@@ -317,10 +335,11 @@ struct StripTile: View {
         .accessibilityIdentifier("strip-\(strip.strip)")
     }
 
-    private var talkerLine: String {
+    /// Talkers, "Listen only", or "Quiet" (landscape mockup; portrait shows no line).
+    private var talkerLine: String? {
         if !strip.talkers.isEmpty { return strip.talkers.joined(separator: ", ") }
         if !strip.talkAllowed && strip.listenAllowed { return "Listen only" }
-        return "Quiet"
+        return showsQuiet ? "Quiet" : nil
     }
 }
 
