@@ -1,0 +1,6 @@
+// Per-Mac overrides for ConnectiPhone. Copy to Local.xcconfig (git-ignored) in this folder.
+//
+// Universal links before Apple's CDN has the Worker's AASA file: developer mode makes the device
+// fetch it from connect.corevideo.io directly. Debug builds only; also turn on Settings ->
+// Developer -> Associated Domains Development on the iPhone.
+CONNECT_ASSOCIATED_DOMAIN_MODE = ?mode=developer

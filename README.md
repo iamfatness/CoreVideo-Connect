@@ -65,10 +65,19 @@ Apple Silicon Macs into `apple/build/ConnectCoreFFI.xcframework` with its UniFFI
 stages both into the `apple/ConnectKit` Swift package (iOS 17.4+, macOS 14+): the bindings, the
 real-time audio callbacks in C, the panel store, guest link parsing and Keychain storage. Then
 `swift build --package-path apple/ConnectKit`; for the tests, `cargo build -p connect-core --example
-core-testnode` first, then `swift test --package-path apple/ConnectKit`. Nothing in the repo or CI signs:
-the app is signed on the owner's Mac. CI's `iPhone app compiles` job (the one required macOS check)
-builds all of this whenever a change touches `apple/`, the core or its crates; every other macOS job is
-advisory.
+core-testnode` first, then `swift test --package-path apple/ConnectKit`.
+
+The iPhone and iPad app is `apple/ConnectiPhone` (one universal app: full-width channel strips on the
+iPhone, a tile grid on the iPad; background audio with the screen off; guest links pasted or opened as
+universal links). Its Xcode project is generated from `project.yml` with XcodeGen and committed; open
+`apple/ConnectiPhone/ConnectiPhone.xcodeproj` after `build-core.sh`. `xcodebuild build -project
+apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination generic/platform=iOS
+CODE_SIGNING_ALLOWED=NO` builds it unsigned; `xcodebuild test` with an iPhone or iPad simulator
+destination runs its unit and UI tests. Nothing in the repo or CI signs: the app is signed on the
+owner's Mac ([build, sign and install](docs/apple/iphone-build-sign-install.md)); the panel design is in
+[docs/design/iphone-panel.md](docs/design/iphone-panel.md). CI's `iPhone app compiles` job (the one
+required macOS check) builds all of this whenever a change touches `apple/`, the core or its crates;
+every other macOS job (simulator tests included) is advisory.
 
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.

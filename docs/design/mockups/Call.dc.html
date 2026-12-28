@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Incoming call</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600;700&amp;family=Barlow+Semi+Condensed:wght@600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#79b8ff}a:hover{color:#a8d0ff}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #0b1020; color: #eef1f6; font-family: Barlow, system-ui, sans-serif; font-weight: 500; font-size: 15px; position: relative; overflow: hidden">
+
+<div aria-hidden="true" style="position: absolute; inset: 0; display: flex; flex-direction: column; opacity: .35">
+<div style="padding: 58px 16px 12px; border-bottom: 1px solid #263049; font-family: 'Barlow Semi Condensed', sans-serif; font-weight: 700; font-size: 20px">Late Night Live</div>
+<div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 8px">
+<div style="height: 72px; border-radius: 12px; background: #121a2c; border: 1px solid #263049"></div>
+<div style="height: 72px; border-radius: 12px; background: #121a2c; border: 1px solid #263049"></div>
+<div style="height: 72px; border-radius: 12px; background: #121a2c; border: 1px solid #263049"></div>
+<div style="height: 72px; border-radius: 12px; background: #121a2c; border: 1px solid #263049"></div>
+</div>
+</div>
+
+<div style="position: absolute; left: 0; right: 0; bottom: 0; background: #121a2c; border: 1px solid #263049; border-bottom: 0; border-radius: 24px 24px 0 0; padding: 28px 20px 40px; display: flex; flex-direction: column; gap: 22px">
+<div style="display: flex; align-items: center; gap: 10px">
+<span style="display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; background: #7fb6f2; color: #0d1322; font-family: 'Barlow Semi Condensed', sans-serif; font-weight: 700; font-size: 14px; letter-spacing: .08em">
+<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"></path></svg>CALL</span>
+<span style="font-size: 13px; color: #b4bccb">Late Night Live</span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-family: 'Barlow Semi Condensed', sans-serif; font-weight: 700; font-size: 34px">Maya Okafor</h1>
+<span style="font-size: 16px; color: #b4bccb">Producer</span>
+</div>
+<div style="display: flex; gap: 12px">
+<button style="flex: 1; height: 64px; border-radius: 14px; border: 2px solid #ff7d6e; background: transparent; color: #ff7d6e; font-family: 'Barlow Semi Condensed', sans-serif; font-weight: 700; font-size: 18px; letter-spacing: .08em">DECLINE</button>
+<button style="flex: 1.4; height: 64px; border-radius: 14px; border: 2px solid #7fb6f2; background: #7fb6f2; color: #0d1322; font-family: 'Barlow Semi Condensed', sans-serif; font-weight: 700; font-size: 18px; letter-spacing: .08em">ANSWER</button>
+</div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
