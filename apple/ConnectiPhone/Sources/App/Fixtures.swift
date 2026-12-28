@@ -1,4 +1,5 @@
 #if DEBUG
+import Combine
 import ConnectCore
 import ConnectKit
 import Foundation
@@ -178,9 +179,16 @@ extension AppModel {
             }
         }
         if let s = UserDefaults.standard.string(forKey: "fixture-open-link"), let url = URL(string: s) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                MainActor.assumeIsolated { model.open(url) }
-            }
+            // As a universal link arriving during the show: once the fixture is live (a slow
+            // simulator can take longer than any fixed delay to get there).
+            model.debugHooks.append(
+                model.store.$state
+                    .first { if case .live = $0 { return true } else { return false } }
+                    .sink { _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            MainActor.assumeIsolated { model.open(url) }
+                        }
+                    })
         }
         return model
     }

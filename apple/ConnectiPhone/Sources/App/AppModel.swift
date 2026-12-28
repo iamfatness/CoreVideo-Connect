@@ -53,6 +53,10 @@ final class AppModel: ObservableObject {
     /// A link to join once the current show has been left.
     private var afterLeave: GuestLink?
     private var subscriptions: Set<AnyCancellable> = []
+    #if DEBUG
+    /// UI fixture hooks (Fixtures.swift).
+    var debugHooks: [AnyCancellable] = []
+    #endif
     private var audioSubscription: AnyCancellable?
     private var network = NetworkPathPolicy()
     private var monitor: NWPathMonitor?
