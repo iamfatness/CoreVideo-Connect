@@ -323,28 +323,38 @@ struct KeysDock: View {
             HStack(spacing: 8) {
                 if panel.showReply {
                     ReplyKey(panel: panel, label: "REPLY", minHeight: 60, send: send)
-                        .layoutPriority(2)
                         .frame(maxWidth: .infinity)
                 }
                 if panel.allTalkGrant {
+                    // A third of the dock beside Reply (the mockup's 2 : 1), never squeezed out.
                     AllKey(panel: panel, label: "ALL", minHeight: 60, send: send)
-                        .frame(maxWidth: panel.showReply ? 140 : .infinity)
+                        .frame(minWidth: 96, maxWidth: panel.showReply ? 120 : .infinity)
                 }
             }
         }
     }
 }
 
-/// Items laid out in rows of equal widths: as many per row as `minItemWidth` allows (at least
-/// one), each row as tall as its tallest item (text wraps, never clips).
+/// Items laid out in rows of equal widths: `columns` per row, or as many as `minItemWidth` allows
+/// (at least one), each row as tall as its tallest item (text wraps, never clips). Not lazy: every
+/// item stays in the accessibility tree.
 struct EqualRows: Layout {
     var minItemWidth: CGFloat
     var spacing: CGFloat
+    var columns: Int?
 
     private func columns(_ width: CGFloat, _ count: Int) -> Int {
-        guard count > 0 else { return 1 }
-        let fit = Int((width + spacing) / (minItemWidth + spacing))
+        if let columns { return max(1, columns) }
+        guard count > 0, width.isFinite else { return max(1, count) }
+        let fit = Int(((width + spacing) / (minItemWidth + spacing)).rounded(.down))
         return max(1, min(count, fit))
+    }
+
+    /// The width to lay out in: the proposal when it is finite, else every item at its smallest.
+    private func layoutWidth(_ proposal: ProposedViewSize, _ count: Int) -> CGFloat {
+        if let w = proposal.width, w.isFinite { return w }
+        let n = CGFloat(columns ?? max(1, count))
+        return minItemWidth * n + spacing * max(0, n - 1)
     }
 
     private func itemWidth(_ width: CGFloat, _ cols: Int) -> CGFloat {
@@ -352,7 +362,7 @@ struct EqualRows: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? (minItemWidth * CGFloat(subviews.count) + spacing * CGFloat(max(0, subviews.count - 1)))
+        let width = layoutWidth(proposal, subviews.count)
         let cols = columns(width, subviews.count)
         let w = itemWidth(width, cols)
         var height: CGFloat = 0

@@ -6,7 +6,8 @@ import Foundation
 
 /// UI fixtures for the XCUITests and the accessibility audit (Debug builds only): launched with
 /// `-fixture <name>` (and optionally `-theme light|dark`, `-fixture-open-link <url>`,
-/// `-reduce-motion YES`, `-fixture-keep-defaults YES`, `-fixture-expect-ear both|left|right`), the
+/// `-reduce-motion YES`, `-fixture-keep-defaults YES`, `-fixture-expect-ear both|left|right`,
+/// `-fixture-signal-flash <seconds>`), the
 /// app runs a scripted panel on a `PreviewClient` instead of a `ConnectClient`, with no audio
 /// device. The fixtures' preferences live in their own defaults suite, cleared at every launch
 /// unless `-fixture-keep-defaults YES`.
@@ -42,9 +43,12 @@ enum Fixture: String {
 
     var micPermission: MicPermission { self == .panelNoMic ? .denied : .granted }
 
-    /// How long a received call signal flashes (the core's `SIGNAL_FLASH_MS`) and a controller's
-    /// kill shows (`KILL_SHOWN_MS`).
-    static let signalFlash: TimeInterval = 3
+    /// How long a received call signal flashes (the core's `SIGNAL_FLASH_MS`, or
+    /// `-fixture-signal-flash <seconds>`) and a controller's kill shows (`KILL_SHOWN_MS`).
+    static var signalFlash: TimeInterval {
+        let s = UserDefaults.standard.double(forKey: "fixture-signal-flash")
+        return s > 0 ? s : 3
+    }
     static let killShown: TimeInterval = 3
 
     var snapshot: PanelSnapshot {

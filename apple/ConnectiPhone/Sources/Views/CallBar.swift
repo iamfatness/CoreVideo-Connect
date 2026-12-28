@@ -30,16 +30,10 @@ struct CallBar: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12)
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                who
-                Spacer(minLength: 0)
-                controls
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                who
-                HStack(spacing: 8) { controls }
-            }
+        HStack(spacing: 10) {
+            who
+            Spacer(minLength: 0)
+            controls
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -159,9 +153,9 @@ struct IncomingCallSheet: View {
                     .foregroundStyle(theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { decline; answer.layoutPriority(1) }
-                    VStack(spacing: 12) { answer; decline }
+                HStack(spacing: 12) {
+                    decline
+                    answer
                 }
             }
             .padding(.horizontal, 20)

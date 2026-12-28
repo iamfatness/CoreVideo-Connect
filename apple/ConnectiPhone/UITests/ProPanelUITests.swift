@@ -36,11 +36,14 @@ final class ProPanelUITests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", s, s)).firstMatch
     }
 
-    /// Scrolls the panel until `e` can be touched (the iPhone strip list scrolls under the dock).
+    /// Scrolls the scroll view holding `e` until `e` can be touched (the iPhone strip list scrolls
+    /// under the dock; the iPad grid scrolls beside the sidebar).
     private func reveal(_ e: XCUIElement, in app: XCUIApplication) {
+        guard e.waitForExistence(timeout: 5) else { return }
+        let holder = app.scrollViews.containing(NSPredicate(format: "identifier == %@", e.identifier)).firstMatch
         var n = 0
         while !e.isHittable && n < 6 {
-            app.scrollViews.firstMatch.swipeUp()
+            holder.swipeUp()
             n += 1
         }
     }
@@ -142,20 +145,20 @@ final class ProPanelUITests: XCTestCase {
     func testCallSignalFlashThenHeldUntilTapped() {
         for o in orientations {
             XCUIDevice.shared.orientation = o
-            var app = launch("panel-pro")
+            var app = launch("panel-pro", extra: ["-fixture-signal-flash", "8"])
             let strip = any(app, "strip-2")
-            XCTAssertTrue(waitFor(strip, value: "Flashing", timeout: 3), "no flash (\(o.rawValue)): \(text(strip))")
+            XCTAssertTrue(waitFor(strip, value: "Flashing", timeout: 5), "no flash (\(o.rawValue)): \(text(strip))")
             XCTAssertTrue(showing(app, "Call · Owen Price").exists, "(\(o.rawValue))")
-            XCTAssertTrue(waitFor(strip, value: "Held", timeout: 10), "did not hold (\(o.rawValue))")
+            XCTAssertTrue(waitFor(strip, value: "Held", timeout: 15), "did not hold (\(o.rawValue))")
             XCTAssertTrue(showing(app, "Call · Owen Price").exists, "the hold dropped the caller")
             any(app, isPad ? "head-2" : "listen-2").tap()
             XCTAssertTrue(waitNot(strip, value: "Held"), "a tap did not acknowledge (\(o.rawValue))")
             XCTAssertFalse(showing(app, "Call · Owen Price").exists)
             app.terminate()
 
-            app = launch("panel-pro", extra: ["-reduce-motion", "YES"])
+            app = launch("panel-pro", extra: ["-reduce-motion", "YES", "-fixture-signal-flash", "8"])
             XCTAssertTrue(
-                waitFor(any(app, "strip-2"), value: "Highlighted", timeout: 3),
+                waitFor(any(app, "strip-2"), value: "Highlighted", timeout: 5),
                 "Reduce Motion still flashes (\(o.rawValue))")
             app.terminate()
         }

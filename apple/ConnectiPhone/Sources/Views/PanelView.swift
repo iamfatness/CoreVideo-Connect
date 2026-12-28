@@ -39,7 +39,11 @@ struct PanelView: View {
                             showSettings: $showSettings)
                     }
                 }
+                .opacity(ringing == nil ? 1 : 0)
                 .accessibilityHidden(ringing != nil)
+                if ringing != nil {
+                    RingingGhost()
+                }
                 TallyEdge(tally: panel.tally)
                 if let call = ringing {
                     IncomingCallSheet(call: call, show: panel.showName, send: send)
@@ -55,6 +59,28 @@ struct PanelView: View {
                 .presentationDetents([.medium, .large])
             }
         }
+    }
+}
+
+/// The panel's outline behind the incoming-call sheet (mockup "Call": rows without text), drawn
+/// instead of the panel so no dimmed text is left on screen.
+struct RingingGhost: View {
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(0..<4, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(theme.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.line, lineWidth: 1))
+                    .frame(height: 72)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 72)
+        .opacity(0.35)
+        .accessibilityHidden(true)
     }
 }
 
@@ -246,15 +272,9 @@ struct PhonePanel: View {
             .padding(.bottom, 10)
             .overlay(alignment: .bottom) { Rectangle().fill(theme.line).frame(height: 1) }
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    EarPicker(model: model)
-                    MicChip(model: model, panel: panel)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    EarPicker(model: model)
-                    MicChip(model: model, panel: panel)
-                }
+            HStack(spacing: 8) {
+                EarPicker(model: model)
+                MicChip(model: model, panel: panel)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -353,30 +373,14 @@ struct PadPanel: View {
     // MARK: Header
 
     private func header(landscape: Bool) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                if landscape, let t = panel.tally { TallyChip(tally: t, torch: model.torchLit) }
-                showName
-                Spacer(minLength: 0)
-                IfbEarChip(names: panel.ifbToMe)
-                EarPicker(model: model)
-                mic
-                trailing
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    if landscape, let t = panel.tally { TallyChip(tally: t, torch: model.torchLit) }
-                    showName
-                    Spacer(minLength: 0)
-                    trailing
-                }
-                HStack(spacing: 12) {
-                    IfbEarChip(names: panel.ifbToMe)
-                    EarPicker(model: model)
-                    mic
-                    Spacer(minLength: 0)
-                }
-            }
+        HStack(spacing: 12) {
+            if landscape, let t = panel.tally { TallyChip(tally: t, torch: model.torchLit) }
+            showName
+            Spacer(minLength: 0)
+            IfbEarChip(names: panel.ifbToMe)
+            EarPicker(model: model)
+            mic
+            trailing
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
@@ -416,9 +420,9 @@ struct PadPanel: View {
             // The mockups fill the visible area with 2 rows (landscape) or 3 (portrait); more scroll.
             let rowHeight = max(220, (g.size.height - 32 - gap * (rows - 1)) / rows)
             ScrollView {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap
-                ) {
+                // Not lazy: every tile stays laid out and in the accessibility tree (a show has at
+                // most 128 channels).
+                EqualRows(minItemWidth: 0, spacing: gap, columns: columns) {
                     ForEach(panel.strips, id: \.channel) { strip in
                         StripTile(
                             strip: strip, keyHeight: keyHeight, minHeight: rowHeight, showsQuiet: quiet,
@@ -471,9 +475,9 @@ struct PadPanel: View {
             VStack(spacing: 12) {
                 CallBars(panel: panel, send: send)
                 if hasStrip {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top, spacing: 12) { ifbGroup; crewGroup }
-                        VStack(spacing: 12) { ifbGroup; crewGroup }
+                    HStack(alignment: .top, spacing: 12) {
+                        ifbGroup
+                        crewGroup
                     }
                 }
                 if hasKeys {
