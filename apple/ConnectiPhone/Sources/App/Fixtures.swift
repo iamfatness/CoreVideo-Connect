@@ -8,7 +8,8 @@ import Foundation
 /// `-fixture <name>` (and optionally `-theme light|dark`, `-fixture-open-link <url>`,
 /// `-reduce-motion YES`, `-fixture-keep-defaults YES`, `-fixture-expect-ear both|left|right`,
 /// `-fixture-signal-flash <seconds>`, `-fixture-rebuild-on-press YES` (and `-fixture-rebuild-delay <s>`), `-fixture-kill-on-all-press YES`,
-/// `-fixture-ring-timeout <seconds>`, `-fixture-answer-delay <seconds>`), the
+/// `-fixture-ring-timeout <seconds>`, `-fixture-answer-delay <seconds>`, `-fixture-active-call YES`,
+/// `-fixture-second-finger-ifb YES`, `-fixture-end-call-on-press YES`), the
 /// app runs a scripted panel on a `PreviewClient` instead of a `ConnectClient`, with no audio
 /// device. The fixtures' preferences live in their own defaults suite, cleared at every launch
 /// unless `-fixture-keep-defaults YES`.
@@ -168,6 +169,12 @@ final class PreviewClient: ClientControl {
             snapshot.showName = "Second Show"
         }
         firstCode = firstCode ?? code
+        // `-fixture-active-call`: a call with Maya Okafor is already active.
+        if defaults.bool(forKey: "fixture-active-call"), snapshot.calls.isEmpty {
+            snapshot.calls = [
+                CallSnapshot(call: 8, peer: 11, peerName: "Maya Okafor", dir: .`in`, state: .active, answering: false, key: .off)
+            ]
+        }
         state = .live(path: .direct)
         emit()
         if snapshot.strips.contains(where: { $0.signalFlashing }) {
@@ -288,6 +295,14 @@ final class PreviewClient: ClientControl {
             else { break }
             touched()
             pressKey("k\(id)", snapshot.calls[i].key) { k in self.updateCall(id) { $0.key = k } }
+            // `-fixture-second-finger-ifb`: another finger holds IFB 1 (momentary) while this call
+            // key is held. `-fixture-end-call-on-press`: the node ends the call 0.5 s into the hold.
+            if defaults.bool(forKey: "fixture-second-finger-ifb"), !snapshot.ifbs.isEmpty {
+                snapshot.ifbs[0].key = .held
+            }
+            if defaults.bool(forKey: "fixture-end-call-on-press") {
+                after(0.5) { c in c.snapshot.calls.removeAll { $0.call == id } }
+            }
         case .callRelease(let id):
             guard let i = snapshot.calls.firstIndex(where: { $0.call == id }) else { break }
             releaseKey("k\(id)", snapshot.calls[i].key) { k in self.updateCall(id) { $0.key = k } }
@@ -320,6 +335,20 @@ final class PreviewClient: ClientControl {
             }
         case .killDismiss:
             touched()
+        case .cancel(let ch):
+            // The core's Cancel: this key off if momentary, never latched; nothing else.
+            if key(ch) == .held { setKey(ch, .off) }
+            pressedAt["c\(ch)"] = nil
+        case .callCancel(let id):
+            updateCall(id) { if $0.key == .held { $0.key = .off } }
+            pressedAt["k\(id)"] = nil
+        case .replyCancel:
+            if let ch = replyHeld {
+                replyHeld = nil
+                if key(ch) == .held { setKey(ch, .off) }
+                pressedAt["c\(ch)"] = nil
+            }
+            snapshot.replyOn = .off
         default:
             break
         }

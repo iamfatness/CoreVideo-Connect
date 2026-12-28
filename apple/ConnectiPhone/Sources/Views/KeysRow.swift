@@ -28,18 +28,62 @@ func joined(_ parts: [String]) -> String {
     parts.filter { !$0.isEmpty }.joined(separator: ", ")
 }
 
-/// Press on touch down, release on touch up; a cancelled touch (no `onEnded`) releases through the
-/// gesture state. A key whose view goes away mid-hold (rotation, Split View, Stage Manager: the layout
-/// is rebuilt) sends `teardown` instead: `releaseMomentary`, which turns every momentary key off and
-/// can never be read as a tap (an ordinary release within 260 ms of the press would latch it).
-/// Latches are the core's and stay.
+/// What a key sends for one touch: `press` at touch down, `release` at the lift, `cancel` when the
+/// touch ends without a lift (the system cancelled it: Notification Center, an alert; or the key's
+/// view went away: a rotation, Split View, a call that ended, a channel made listen-only). A cancel
+/// is never a release: the core would read a release within 260 ms of the press as a tap and latch.
+enum KeyTouchAction: Equatable {
+    case press
+    case release
+    case cancel
+}
+
+/// The touch state machine of a key: one press per touch, then exactly one release or cancel.
+struct KeyTouch {
+    private(set) var down = false
+
+    /// The touch began (or moved; only its first change counts).
+    mutating func began() -> KeyTouchAction? {
+        guard !down else { return nil }
+        down = true
+        return .press
+    }
+
+    /// The finger lifted.
+    mutating func lifted() -> KeyTouchAction? {
+        guard down else { return nil }
+        down = false
+        return .release
+    }
+
+    /// The touch ended without a lift, or the key's view went away.
+    mutating func cancelled() -> KeyTouchAction? {
+        guard down else { return nil }
+        down = false
+        return .cancel
+    }
+}
+
+/// Press on touch down, release on touch up (`KeyTouch`). A touch the system cancels (no `onEnded`:
+/// the gesture state resets) and a key whose view goes away mid-hold send `teardown`: that key only,
+/// off if momentary and never latched (`Cancel`, `CallCancel`, `ReplyCancel`; the hold-only IFB and
+/// All talk releases never latch). Every other key, and every latch, stays.
 struct PressRelease: ViewModifier {
     let enabled: Bool
     let press: () -> Void
     let release: () -> Void
     let teardown: () -> Void
     @GestureState private var pressing = false
-    @State private var down = false
+    @State private var touch = KeyTouch()
+
+    private func run(_ a: KeyTouchAction?) {
+        switch a {
+        case .press: press()
+        case .release: release()
+        case .cancel: teardown()
+        case nil: break
+        }
+    }
 
     func body(content: Content) -> some View {
         content
@@ -47,37 +91,24 @@ struct PressRelease: ViewModifier {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($pressing) { _, state, _ in state = true }
-                    .onChanged { _ in
-                        if !down {
-                            down = true
-                            press()
-                        }
-                    }
-                    .onEnded { _ in
-                        if down {
-                            down = false
-                            release()
-                        }
-                    },
+                    .onChanged { _ in run(touch.began()) }
+                    .onEnded { _ in run(touch.lifted()) },
                 including: enabled ? .all : .none
             )
             .onChange(of: pressing) { _, now in
-                if !now, down {
-                    down = false
-                    release()
+                // The gesture state resets on every end; a lift has already been handled by
+                // `onEnded` by the next turn of the run loop, so only a cancelled touch is left.
+                if !now {
+                    DispatchQueue.main.async { run(touch.cancelled()) }
                 }
             }
-            .onDisappear {
-                if down {
-                    down = false
-                    teardown()
-                }
-            }
+            .onDisappear { run(touch.cancelled()) }
     }
 }
 
 extension View {
-    /// `teardown`: what a key whose view goes away mid-hold sends (`releaseMomentary`: never a tap).
+    /// `teardown`: what a key sends when its touch ends without a lift (that key off if momentary,
+    /// never latched).
     func pressRelease(
         enabled: Bool, press: @escaping () -> Void, release: @escaping () -> Void,
         teardown: @escaping () -> Void
@@ -180,7 +211,7 @@ struct ReplyKey: View {
             micOff: panel.mic != .ok || panel.link != .up)
             .pressRelease(
                 enabled: enabled, press: { send(.replyPress) }, release: { send(.replyRelease) },
-                teardown: { send(.releaseMomentary) })
+                teardown: { send(.replyCancel) })
             .keyAccessibility(
                 label: "Reply", value: joined([panel.replyOn.text, target]), latched: panel.replyOn == .latched,
                 enabled: enabled
@@ -233,10 +264,11 @@ struct AllKey: View {
             .pressRelease(
                 enabled: enabled, press: { press() }, release: { release() },
                 teardown: {
+                    // All talk's release never latches: the cancel is the release, no double tap.
                     pressStart = nil
                     secondPress = false
                     lastTapEnd = nil
-                    send(.releaseMomentary)
+                    send(.allRelease)
                 })
             .keyAccessibility(
                 label: "All talk", value: panel.allTalk.text, latched: panel.allTalk == .latched, enabled: enabled
@@ -287,7 +319,8 @@ struct IfbKey: View {
             titleFont: Typeface.nameKey, capitals: false, minHeight: minHeight, corner: 10, lit: ifb.busy)
             .pressRelease(
                 enabled: enabled, press: { send(.ifbPress(ifb: ifb.ifb)) }, release: { send(.ifbRelease(ifb: ifb.ifb)) },
-                teardown: { send(.releaseMomentary) })
+                // IFB is hold only: its release never latches.
+                teardown: { send(.ifbRelease(ifb: ifb.ifb)) })
             .keyAccessibility(
                 label: "IFB \(title)", value: joined([ifb.key.text, ifb.talent.isEmpty ? "" : ifb.name]),
                 latched: ifb.key == .latched, enabled: enabled

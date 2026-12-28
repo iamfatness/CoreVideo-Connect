@@ -288,7 +288,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   pair's: set from the DTLS handshake's pair at connect, then from the media sent.
   Task 4, `src/panel/` the panel model: a line-for-line port of `web/src/state/panel.ts`
   (`PanelState` field for field, snake_case, records as `BTreeMap`; `PanelEvent` every TS variant, same
-  JSON, plus `RouteLost` = `release_all`; `PanelState::initial(&Welcome, Mic)`, `reduce`, `outbound`,
+  JSON, plus native-only `RouteLost` = `release_all` and `Cancel { channel }` / `CallCancel { call }` /
+  `ReplyCancel` (a held key's touch ended without a lift: that key off if momentary, never the tap latch,
+  nothing else changes); `PanelState::initial(&Welcome, Mic)`, `reduce`, `outbound`,
   `tx_enabled`, the TS helpers in snake_case; times are f64 ms from the caller, no clock). `PanelInput`
   (UniFFI enum, the user events without `at`; `PanelEvent::input(i, at)`) and `snapshot(&PanelState, now)`
   -> `PanelSnapshot` (UniFFI record: strips in show order with talker names and signal flash, calls,
@@ -477,7 +479,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (the fixtures' defaults suite is cleared at every launch otherwise), `-fixture-expect-ear <ear>` (the
   join is refused unless that ear reached the client first), `-fixture-signal-flash <s>`,
   `-fixture-rebuild-on-press YES` (bumps `AppModel.layoutGeneration` mid-hold; `-fixture-rebuild-delay <s>`), `-all-double-tap-gap <s>`, `-fixture-kill-on-all-press YES`,
-  `-fixture-ring-timeout <s>`, `-fixture-answer-delay <s>` run a `PreviewClient` (emulates the core's
+  `-fixture-ring-timeout <s>`, `-fixture-answer-delay <s>`, `-fixture-active-call YES`,
+  `-fixture-second-finger-ifb YES`, `-fixture-end-call-on-press YES` run a `PreviewClient` (emulates the core's
   panel model for every `PanelInput`) and a `PreviewTorch` with no network or audio), `Audio/` (`AudioEngine`:
   one IO unit, `kAudioUnitSubType_VoiceProcessingIO` or `RemoteIO`, 48 kHz float, interleaved stereo out
   and mono in; on a VPIO route the modes are tried in order VPIO stereo, VPIO mono
@@ -491,7 +494,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   Motion), then holds until a tap on the strip; "Call" in the strip's context menu and VoiceOver
   actions sends one), `StatusBars` (`PanelStatus.items`; "Mic off · <who>" with OK), `Theme` (the web's OKLCH
   tokens, light and dark, with IFB, call and tally colours; system font on text styles), Task 10:
-  `KeysRow` (`PressRelease` press/release gesture; a key whose view goes away mid-hold sends `releaseMomentary` (never read as a tap), `KeyFace`, `ReplyKey` (binds at the press, tap
+  `KeysRow` (`PressRelease` press/release gesture over the `KeyTouch` state machine; a touch the system cancels or a key whose view goes away sends that key's cancel (`Cancel`, `CallCancel`, `ReplyCancel`, or the never-latching IFB / All release), never a tap and never another key, `KeyFace`, `ReplyKey` (binds at the press, tap
   latches), `AllKey` (any hold releases on lift; a double tap latches at its second lift when both presses were taps, a press while latched unlatches), `IfbKey` (named by talent, hold only),
   `IfbRow`, `KeysDock`, `EqualRows` layout), `CallBar` (call bars with the call talk key and Hang up;
   `IncomingCallCard`: CALL, DECLINE / ANSWER ("ANSWERING" until active), docked with the calls; the
@@ -502,13 +505,13 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (`EarPicker` Both / Left / Right on the panel; the sheet: Sidetone and its level, Torch on a device
   with one, Leave)). Layouts: iPhone keys row and calls docked at the foot; iPad landscape sidebar
   (IFB, CREW, calls, REPLY, ALL-TALK); iPad portrait IFB + CALL strip and REPLY / ALL-TALK. Tests: `AudioEngineSmokeTests` (simulator,
-  real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `AudioEngineFallbackTests` (VPIO
+  real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `KeyTouchTests` (press, release or cancel; a cancel is never a release), `AudioEngineFallbackTests` (VPIO
   stereo refused -> VPIO mono; VPIO refused -> Remote IO; everything refused throws), `KeychainHostTests` (round trip in
   the app host; skips on `errSecMissingEntitlement`), `PanelUITests` (fixtures; on an iPad in landscape
   and portrait: strips, tap latches and press unlatches, accessibility audit on busy/idle/talking dark
   and light (and audio-interrupted), listen-only keys disabled, universal link while live asks before
   leaving (Cancel stays, Leave joins the new link), audio interrupted offers Resume, media blocked),
-  `ProPanelUITests` (Task 10: Reply binds at the press, All talk: any hold releases on lift, a double tap latches, a mic kill during a hold leaves it off; a tap then a hold stays momentary; a held key released (never latched, also within 260 ms) when the layout is rebuilt; IFB
+  `ProPanelUITests` (Task 10: Reply binds at the press, All talk: any hold releases on lift, a double tap latches, a mic kill during a hold leaves it off; a tap then a hold stays momentary; a held key released (never latched, also within 260 ms) when the layout is rebuilt; an ended call's held TALK lets go of that key only; IFB
   keys, incoming call over the live panel (Answering, still answerable after the ring timeout), call signal flash then held (Reduce Motion: static), feeds, tally edge and chip,
   torch only when enabled, controller Mic off, killed bar, Comms ear persists and reaches the core
   before the join, the audit on every pro fixture dark and light at the default size and Dynamic Type

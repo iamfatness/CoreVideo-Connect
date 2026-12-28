@@ -13,8 +13,9 @@ struct StripActions {
     var signal: (UInt16) -> Void = { _ in }
     /// Acknowledges a received call signal (a tap on its strip).
     var ack: (UInt16) -> Void = { _ in }
-    /// A held key's view went away (the layout is rebuilt): `releaseMomentary`, never read as a tap.
-    var teardown: () -> Void = {}
+    /// A held talk key's touch ended without a lift (cancelled, or its view went away): that key
+    /// off if momentary, never latched (`Cancel`).
+    let teardown: (UInt16) -> Void
 }
 
 /// How a strip shows a received call signal (web R41): it flashes 3 s (2 Hz; a static highlight
@@ -128,9 +129,6 @@ struct TalkKey: View {
     let minHeight: CGFloat
     let actions: StripActions
     @Environment(\.theme) private var theme
-    @GestureState private var pressing = false
-    /// The press was sent (touch down), its release not yet.
-    @State private var down = false
 
     var body: some View {
         let ch = theme.channel(strip.color)
@@ -164,39 +162,11 @@ struct TalkKey: View {
             shape.strokeBorder(
                 enabled ? ch : theme.line, style: StrokeStyle(lineWidth: 2, dash: enabled ? [] : [6, 4]))
         )
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .updating($pressing) { _, state, _ in state = true }
-                .onChanged { _ in
-                    if !down {
-                        down = true
-                        actions.press(strip.channel)
-                    }
-                }
-                .onEnded { _ in
-                    if down {
-                        down = false
-                        actions.release(strip.channel)
-                    }
-                },
-            including: enabled ? .all : .none
-        )
-        // A cancelled touch (no onEnded) resets the gesture state: release then.
-        .onChange(of: pressing) { _, now in
-            if !now, down {
-                down = false
-                actions.release(strip.channel)
-            }
-        }
-        // The key's view goes away mid-hold (rotation, Split View: the layout is rebuilt): release
-        // every momentary key; an ordinary release within 260 ms of the press would latch.
-        .onDisappear {
-            if down {
-                down = false
-                actions.teardown()
-            }
-        }
+        // Press and release as touches happen; a cancelled touch or a key whose view goes away
+        // sends `Cancel` for this channel only (never a tap latch, nothing else released).
+        .pressRelease(
+            enabled: enabled, press: { actions.press(strip.channel) },
+            release: { actions.release(strip.channel) }, teardown: { actions.teardown(strip.channel) })
         // One element on the key itself (not a stand-in view: the audit lays a stand-in's label out
         // in the key's frame and reports it clipped).
         .accessibilityElement(children: .ignore)

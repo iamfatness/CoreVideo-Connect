@@ -74,9 +74,10 @@ Design calls made while building (Task 9):
   at least 104 x 56 pt; the iPad keys span the tile (at least 96 / 84 pt tall). Hold talks, a tap under 260 ms
   latches, a press on a latched key unlatches (the core's rule, as the web panel). Touches in the
   strip list are delivered at once (`delaysContentTouches` off) so a held key never starts late;
-  a cancelled touch releases the key; a key whose view goes away mid-hold (rotation, Split View,
-  Stage Manager rebuild the layout) sends `releaseMomentary`, which turns momentary keys off and,
-  unlike a release within 260 ms of the press, is never read as a tap. Leaving the foreground releases momentary keys;
+  a touch the system cancels (Notification Center, an alert) or a key whose view goes away mid-hold
+  (rotation, Split View, Stage Manager, a call that ended, a channel made listen-only) sends that
+  key's cancel: it goes off if momentary, is never latched by the tap rule (a release within 260 ms
+  would be), and no other held key is touched. Leaving the foreground releases momentary keys;
   latches stay. An incoming call never releases a key.
 - **Latched vs momentary without colour.** A keyed talk key is filled and carries "TALKING" or
   "LATCHED" under "TALK"; VoiceOver reads the value "Talking" / "Latched".

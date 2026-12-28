@@ -330,10 +330,25 @@ pub enum PanelEvent {
     /// The audio route went away (headset unplugged, Bluetooth dropped): the same as `ReleaseAll`,
     /// so a key never stays open into a speaker. Native only (not in `panel.ts`).
     RouteLost,
+    /// A held talk key's touch ended without a lift (its view went away, or the system cancelled
+    /// the touch): that key only goes off if it is momentary, never latched by the tap rule; a
+    /// latched key and every other key stay. Native only (not in `panel.ts`).
+    Cancel {
+        channel: ChannelId,
+    },
+    /// [`PanelEvent::Cancel`] for a call's talk key. Native only.
+    CallCancel {
+        call: CallId,
+    },
+    /// [`PanelEvent::Cancel`] for the Reply press: the key it holds goes off if momentary. Native
+    /// only.
+    ReplyCancel,
 }
 
 /// What the operator does: the user events of [`PanelEvent`] without their time (the app stamps
-/// them with [`PanelEvent::input`]). The Swift side's input type.
+/// them with [`PanelEvent::input`]). The Swift side's input type. `Cancel`, `CallCancel` and
+/// `ReplyCancel`: a held key's touch ended without a lift (its view went away, or the system
+/// cancelled the touch): that key off if momentary, never latched; nothing else changes.
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum PanelInput {
     Press { channel: ChannelId },
@@ -364,6 +379,9 @@ pub enum PanelInput {
     SignalAck { channel: ChannelId },
     MicKill { session: SessionId },
     KillDismiss,
+    Cancel { channel: ChannelId },
+    CallCancel { call: CallId },
+    ReplyCancel,
 }
 
 impl PanelEvent {
@@ -399,6 +417,9 @@ impl PanelEvent {
             I::SignalAck { channel } => PanelEvent::SignalAck { channel },
             I::MicKill { session } => PanelEvent::MicKill { session },
             I::KillDismiss => PanelEvent::KillDismiss,
+            I::Cancel { channel } => PanelEvent::Cancel { channel },
+            I::CallCancel { call } => PanelEvent::CallCancel { call },
+            I::ReplyCancel => PanelEvent::ReplyCancel,
         }
     }
 }
@@ -975,6 +996,33 @@ impl PanelState {
                 self.kill_out = Some(KillOut { session, seq });
             }
             PanelEvent::KillDismiss => self.touched(),
+            PanelEvent::Cancel { channel } => {
+                if matches!(self.talk.get(&channel), Some(Talk::Momentary { .. })) {
+                    self.talk.remove(&channel);
+                }
+            }
+            PanelEvent::CallCancel { call } => {
+                for c in &mut self.calls {
+                    if c.call == call && matches!(c.key, Some(Talk::Momentary { .. })) {
+                        c.key = None;
+                    }
+                }
+            }
+            PanelEvent::ReplyCancel => match self.reply_held.take() {
+                None => {}
+                Some(ReplyHeld::Channel { channel }) => {
+                    if matches!(self.talk.get(&channel), Some(Talk::Momentary { .. })) {
+                        self.talk.remove(&channel);
+                    }
+                }
+                Some(ReplyHeld::Call { call }) => {
+                    for c in &mut self.calls {
+                        if c.call == call && matches!(c.key, Some(Talk::Momentary { .. })) {
+                            c.key = None;
+                        }
+                    }
+                }
+            },
         }
     }
 }

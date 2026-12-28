@@ -143,6 +143,29 @@ final class ProPanelUITests: XCTestCase {
         }
     }
 
+    /// Two keys held, one key's view goes away (the node ends the call while its TALK is held and
+    /// another finger holds IFB Alex): only that key is let go; IFB Alex stays keyed.
+    func testEndedCallKeepsTheOtherHeldKey() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch(
+                "panel-pro",
+                extra: [
+                    "-fixture-active-call", "YES", "-fixture-second-finger-ifb", "YES",
+                    "-fixture-end-call-on-press", "YES",
+                ])
+            let call = app.buttons["Talk to Maya Okafor"]
+            XCTAssertTrue(call.waitForExistence(timeout: 5), "(\(o.rawValue))")
+            call.press(forDuration: 2.0)
+            XCTAssertTrue(waitGone(call), "the call did not end (\(o.rawValue))")
+            let alex = app.buttons["IFB Alex"]
+            XCTAssertTrue(
+                text(alex).contains("Talking"),
+                "the other held key was released with the call (\(o.rawValue)): \(text(alex))")
+            app.terminate()
+        }
+    }
+
     /// A quick press whose view is rebuilt within 260 ms (0.05 s here) is released, never latched:
     /// the teardown is `releaseMomentary`, which the core cannot read as a tap.
     func testQuickPressDuringARebuildReleasesNeverLatches() {
