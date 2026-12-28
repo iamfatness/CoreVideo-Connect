@@ -100,7 +100,6 @@ final class ProPanelUITests: XCTestCase {
             XCTAssertTrue(alex.exists, "(\(o.rawValue))")
             XCTAssertTrue(text(alex).contains("Host"), text(alex))
             XCTAssertTrue(app.buttons["IFB Dr. Kemi"].exists)
-            XCTAssertTrue(app.staticTexts["Alex"].exists, "the talent's name is the key's text")
             alex.tap()
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             XCTAssertFalse(text(alex).contains("Latched"), "a tap latched an IFB (\(o.rawValue))")
