@@ -476,7 +476,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `-theme light|dark`, `-fixture-open-link <url>`, `-reduce-motion YES`, `-fixture-keep-defaults YES`
   (the fixtures' defaults suite is cleared at every launch otherwise), `-fixture-expect-ear <ear>` (the
   join is refused unless that ear reached the client first), `-fixture-signal-flash <s>`,
-  `-fixture-rebuild-on-press YES` (bumps `AppModel.layoutGeneration` mid-hold), `-fixture-kill-on-all-press YES`,
+  `-fixture-rebuild-on-press YES` (bumps `AppModel.layoutGeneration` mid-hold; `-fixture-rebuild-delay <s>`), `-all-double-tap-gap <s>`, `-fixture-kill-on-all-press YES`,
   `-fixture-ring-timeout <s>`, `-fixture-answer-delay <s>` run a `PreviewClient` (emulates the core's
   panel model for every `PanelInput`) and a `PreviewTorch` with no network or audio), `Audio/` (`AudioEngine`:
   one IO unit, `kAudioUnitSubType_VoiceProcessingIO` or `RemoteIO`, 48 kHz float, interleaved stereo out
@@ -491,8 +491,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   Motion), then holds until a tap on the strip; "Call" in the strip's context menu and VoiceOver
   actions sends one), `StatusBars` (`PanelStatus.items`; "Mic off · <who>" with OK), `Theme` (the web's OKLCH
   tokens, light and dark, with IFB, call and tally colours; system font on text styles), Task 10:
-  `KeysRow` (`PressRelease` press/release gesture, released also when its view goes away mid-hold, `KeyFace`, `ReplyKey` (binds at the press, tap
-  latches), `AllKey` (any hold releases on lift; a double tap latches, a press while latched unlatches), `IfbKey` (named by talent, hold only),
+  `KeysRow` (`PressRelease` press/release gesture; a key whose view goes away mid-hold sends `releaseMomentary` (never read as a tap), `KeyFace`, `ReplyKey` (binds at the press, tap
+  latches), `AllKey` (any hold releases on lift; a double tap latches at its second lift when both presses were taps, a press while latched unlatches), `IfbKey` (named by talent, hold only),
   `IfbRow`, `KeysDock`, `EqualRows` layout), `CallBar` (call bars with the call talk key and Hang up;
   `IncomingCallCard`: CALL, DECLINE / ANSWER ("ANSWERING" until active), docked with the calls; the
   panel stays live while it rings and the card stays until the node ends the call), `FeedsSection` (`FeedRow` iPhone, `FeedTile` iPad:
@@ -508,7 +508,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   and portrait: strips, tap latches and press unlatches, accessibility audit on busy/idle/talking dark
   and light (and audio-interrupted), listen-only keys disabled, universal link while live asks before
   leaving (Cancel stays, Leave joins the new link), audio interrupted offers Resume, media blocked),
-  `ProPanelUITests` (Task 10: Reply binds at the press, All talk: any hold releases on lift, a double tap latches, a mic kill during a hold leaves it off; a held key released when the layout is rebuilt; IFB
+  `ProPanelUITests` (Task 10: Reply binds at the press, All talk: any hold releases on lift, a double tap latches, a mic kill during a hold leaves it off; a tap then a hold stays momentary; a held key released (never latched, also within 260 ms) when the layout is rebuilt; IFB
   keys, incoming call over the live panel (Answering, still answerable after the ring timeout), call signal flash then held (Reduce Motion: static), feeds, tally edge and chip,
   torch only when enabled, controller Mic off, killed bar, Comms ear persists and reaches the core
   before the join, the audit on every pro fixture dark and light at the default size and Dynamic Type

@@ -95,6 +95,24 @@ final class ProPanelUITests: XCTestCase {
         }
     }
 
+    /// A tap and then a hold within the double-tap gap is not a double tap: the hold stays
+    /// momentary and releases on lift (`-all-double-tap-gap 3` covers XCUITest's gap between gestures).
+    func testAllTalkTapThenHoldReleasesOnLift() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("panel-pro", extra: ["-all-double-tap-gap", "3"])
+            let all = app.buttons["All talk"]
+            all.tap()
+            all.press(forDuration: 1.5)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(text(all), "", "a tap then a hold latched all talk (\(o.rawValue))")
+            // A real double tap inside the widened gap still latches.
+            all.doubleTap()
+            XCTAssertTrue(waitFor(all, value: "Latched"), "a double tap did not latch (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
     /// A controller's mic kill 0.5 s into an All talk hold: All talk is off after the lift and
     /// stays off, and the kill bar shows (nothing latches it again).
     func testMicKillDuringAllHoldLeavesAllTalkOff() {
@@ -121,6 +139,22 @@ final class ProPanelUITests: XCTestCase {
             let talk = app.buttons["Talk Camera"]
             XCTAssertTrue(talk.waitForExistence(timeout: 5))
             XCTAssertEqual(text(talk), "", "the key stayed keyed after its view went (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    /// A quick press whose view is rebuilt within 260 ms (0.05 s here) is released, never latched:
+    /// the teardown is `releaseMomentary`, which the core cannot read as a tap.
+    func testQuickPressDuringARebuildReleasesNeverLatches() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch(
+                "panel-pro", extra: ["-fixture-rebuild-on-press", "YES", "-fixture-rebuild-delay", "0.05"])
+            app.buttons["Talk Camera"].press(forDuration: 0.2)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let talk = app.buttons["Talk Camera"]
+            XCTAssertTrue(talk.waitForExistence(timeout: 5))
+            XCTAssertEqual(text(talk), "", "a rebuild during a quick press latched the key (\(o.rawValue))")
             app.terminate()
         }
     }

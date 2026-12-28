@@ -13,6 +13,8 @@ struct StripActions {
     var signal: (UInt16) -> Void = { _ in }
     /// Acknowledges a received call signal (a tap on its strip).
     var ack: (UInt16) -> Void = { _ in }
+    /// A held key's view went away (the layout is rebuilt): `releaseMomentary`, never read as a tap.
+    var teardown: () -> Void = {}
 }
 
 /// How a strip shows a received call signal (web R41): it flashes 3 s (2 Hz; a static highlight
@@ -187,11 +189,12 @@ struct TalkKey: View {
                 actions.release(strip.channel)
             }
         }
-        // The key's view goes away mid-hold (rotation, Split View: the layout is rebuilt): release.
+        // The key's view goes away mid-hold (rotation, Split View: the layout is rebuilt): release
+        // every momentary key; an ordinary release within 260 ms of the press would latch.
         .onDisappear {
             if down {
                 down = false
-                actions.release(strip.channel)
+                actions.teardown()
             }
         }
         // One element on the key itself (not a stand-in view: the audit lays a stand-in's label out

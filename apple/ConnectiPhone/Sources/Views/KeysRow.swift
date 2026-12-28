@@ -29,13 +29,15 @@ func joined(_ parts: [String]) -> String {
 }
 
 /// Press on touch down, release on touch up; a cancelled touch (no `onEnded`) releases through the
-/// gesture state, and a key whose view goes away mid-hold (rotation, Split View, Stage Manager: the
-/// layout is rebuilt) releases as it goes, so a momentary key never stays keyed. Latches are the
-/// core's and stay.
+/// gesture state. A key whose view goes away mid-hold (rotation, Split View, Stage Manager: the layout
+/// is rebuilt) sends `teardown` instead: `releaseMomentary`, which turns every momentary key off and
+/// can never be read as a tap (an ordinary release within 260 ms of the press would latch it).
+/// Latches are the core's and stay.
 struct PressRelease: ViewModifier {
     let enabled: Bool
     let press: () -> Void
     let release: () -> Void
+    let teardown: () -> Void
     @GestureState private var pressing = false
     @State private var down = false
 
@@ -68,15 +70,19 @@ struct PressRelease: ViewModifier {
             .onDisappear {
                 if down {
                     down = false
-                    release()
+                    teardown()
                 }
             }
     }
 }
 
 extension View {
-    func pressRelease(enabled: Bool, press: @escaping () -> Void, release: @escaping () -> Void) -> some View {
-        modifier(PressRelease(enabled: enabled, press: press, release: release))
+    /// `teardown`: what a key whose view goes away mid-hold sends (`releaseMomentary`: never a tap).
+    func pressRelease(
+        enabled: Bool, press: @escaping () -> Void, release: @escaping () -> Void,
+        teardown: @escaping () -> Void
+    ) -> some View {
+        modifier(PressRelease(enabled: enabled, press: press, release: release, teardown: teardown))
     }
 
     /// A key for VoiceOver: one button element; activation runs `latch`, with a named latch action.
@@ -172,7 +178,9 @@ struct ReplyKey: View {
             title: label, sub: reply?.who.isEmpty == false ? reply?.who : reply?.what, state: panel.replyOn,
             tint: tint, ink: ink, enabled: enabled, titleFont: Typeface.key, minHeight: minHeight, corner: 12,
             micOff: panel.mic != .ok || panel.link != .up)
-            .pressRelease(enabled: enabled, press: { send(.replyPress) }, release: { send(.replyRelease) })
+            .pressRelease(
+                enabled: enabled, press: { send(.replyPress) }, release: { send(.replyRelease) },
+                teardown: { send(.releaseMomentary) })
             .keyAccessibility(
                 label: "Reply", value: joined([panel.replyOn.text, target]), latched: panel.replyOn == .latched,
                 enabled: enabled
@@ -187,8 +195,10 @@ struct ReplyKey: View {
 
 /// All talk: any hold, of any length, talks on every channel the member may talk on and releases
 /// on lift; a tap never latches it. A double tap latches it on purpose (the touch stand-in for the
-/// web's Shift+A; VoiceOver: the "Latch" action); a press while latched unlatches. Nothing latches
-/// later than the touch that asked for it (no timer).
+/// web's Shift+A; VoiceOver: the "Latch" action): decided at the second lift, only when the second
+/// press was itself a tap (under 260 ms) that began within `doubleTapGap` of the first tap's end, so a
+/// tap and then a hold stays momentary. A press while latched unlatches. Nothing latches later than
+/// the lift that asked for it (no timer).
 struct AllKey: View {
     let panel: PanelSnapshot
     let label: String
@@ -202,15 +212,32 @@ struct AllKey: View {
 
     /// A press shorter than this is a tap (the core's `TAP_LATCH_MS`).
     static let tapMax: TimeInterval = 0.26
-    /// The second tap of a double tap starts within this of the first tap's end.
-    static let doubleTapGap: TimeInterval = 0.35
+    /// The second tap of a double tap starts within this of the first tap's end (Debug UI tests may
+    /// widen it with `-all-double-tap-gap <s>`: XCUITest's gap between two gestures is longer).
+    static var doubleTapGap: TimeInterval {
+        #if DEBUG
+        let s = UserDefaults.standard.double(forKey: "all-double-tap-gap")
+        if s > 0 { return s }
+        #endif
+        return 0.35
+    }
+
+    /// The press began within `doubleTapGap` of a tap's end (a double tap if it is a tap too).
+    @State private var secondPress = false
 
     var body: some View {
         let enabled = panel.mic == .ok && panel.link == .up
         KeyFace(
             title: label, state: panel.allTalk, tint: theme.ink, ink: theme.ink, enabled: enabled,
             minHeight: minHeight, corner: 12)
-            .pressRelease(enabled: enabled, press: { press() }, release: { release() })
+            .pressRelease(
+                enabled: enabled, press: { press() }, release: { release() },
+                teardown: {
+                    pressStart = nil
+                    secondPress = false
+                    lastTapEnd = nil
+                    send(.releaseMomentary)
+                })
             .keyAccessibility(
                 label: "All talk", value: panel.allTalk.text, latched: panel.allTalk == .latched, enabled: enabled
             ) { send(.allLatch) }
@@ -221,23 +248,26 @@ struct AllKey: View {
         let now = Date()
         pressWasLatched = panel.allTalk == .latched
         pressStart = now
+        secondPress = !pressWasLatched && lastTapEnd.map { now.timeIntervalSince($0) < Self.doubleTapGap } == true
+        lastTapEnd = nil
         send(.allPress)
-        // The second tap of a double tap, from unlatched: latch now, at this touch (the press just
-        // keyed All talk momentarily; the latch makes it stay; its release is then a no-op).
-        if !pressWasLatched, let end = lastTapEnd, now.timeIntervalSince(end) < Self.doubleTapGap {
-            lastTapEnd = nil
-            // This press ends latched: its release never starts another double tap.
-            pressWasLatched = true
-            send(.allLatch)
-            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        }
     }
 
     private func release() {
         let now = Date()
         let short = pressStart.map { now.timeIntervalSince($0) < Self.tapMax } ?? false
-        lastTapEnd = short && !pressWasLatched && panel.allTalk != .latched ? now : nil
         pressStart = nil
+        if secondPress && short {
+            // The second tap of a double tap, at its lift: latch (from the momentary press), then the
+            // release is a no-op; this lift never starts another double tap.
+            secondPress = false
+            send(.allLatch)
+            send(.allRelease)
+            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+            return
+        }
+        secondPress = false
+        lastTapEnd = short && !pressWasLatched ? now : nil
         send(.allRelease)
     }
 }
@@ -256,7 +286,8 @@ struct IfbKey: View {
             title: title, state: ifb.key, tint: theme.ifb, ink: theme.ifb, enabled: enabled,
             titleFont: Typeface.nameKey, capitals: false, minHeight: minHeight, corner: 10, lit: ifb.busy)
             .pressRelease(
-                enabled: enabled, press: { send(.ifbPress(ifb: ifb.ifb)) }, release: { send(.ifbRelease(ifb: ifb.ifb)) })
+                enabled: enabled, press: { send(.ifbPress(ifb: ifb.ifb)) }, release: { send(.ifbRelease(ifb: ifb.ifb)) },
+                teardown: { send(.releaseMomentary) })
             .keyAccessibility(
                 label: "IFB \(title)", value: joined([ifb.key.text, ifb.talent.isEmpty ? "" : ifb.name]),
                 latched: ifb.key == .latched, enabled: enabled

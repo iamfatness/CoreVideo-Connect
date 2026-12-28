@@ -69,7 +69,8 @@ struct CallBar: View {
                 .fixedSize()
                 .pressRelease(
                     enabled: micOk, press: { send(.callPress(call: call.call)) },
-                    release: { send(.callRelease(call: call.call)) }
+                    release: { send(.callRelease(call: call.call)) },
+                    teardown: { send(.releaseMomentary) }
                 )
                 .keyAccessibility(
                     label: "Talk to \(call.peerName)", value: call.key.text, latched: call.key == .latched,

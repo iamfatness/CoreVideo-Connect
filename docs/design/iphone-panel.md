@@ -74,8 +74,9 @@ Design calls made while building (Task 9):
   at least 104 x 56 pt; the iPad keys span the tile (at least 96 / 84 pt tall). Hold talks, a tap under 260 ms
   latches, a press on a latched key unlatches (the core's rule, as the web panel). Touches in the
   strip list are delivered at once (`delaysContentTouches` off) so a held key never starts late;
-  a cancelled touch releases the key, and so does a key whose view goes away mid-hold (rotation,
-  Split View, Stage Manager rebuild the layout). Leaving the foreground releases momentary keys;
+  a cancelled touch releases the key; a key whose view goes away mid-hold (rotation, Split View,
+  Stage Manager rebuild the layout) sends `releaseMomentary`, which turns momentary keys off and,
+  unlike a release within 260 ms of the press, is never read as a tap. Leaving the foreground releases momentary keys;
   latches stay. An incoming call never releases a key.
 - **Latched vs momentary without colour.** A keyed talk key is filled and carries "TALKING" or
   "LATCHED" under "TALK"; VoiceOver reads the value "Talking" / "Latched".
@@ -92,7 +93,9 @@ Design calls made while building (Task 9):
   and carry "TALKING" or "LATCHED", as the talk keys.
 - **Hold-only keys** (Task 10): IFB keys and All talk never latch on a tap or a hold: any hold, of
   any length, releases on lift. All talk latches on a deliberate double tap (the touch stand-in for
-  the web's Shift+A; a haptic) or VoiceOver's Latch action, and a press while latched unlatches; IFB
+  the web's Shift+A; a haptic), decided at the second lift and only when the second press was itself
+  a tap (under 260 ms) starting within 0.35 s of the first, so a tap then a hold stays momentary; or by
+  VoiceOver's Latch action, and a press while latched unlatches; IFB
   latches only by VoiceOver's Latch action. Nothing latches later than the touch that asked for it. Reply binds at the press: its release goes to the key the press held, even when the
   target moves meanwhile.
 - **Loud failure.** Status bars are in the alert colour with the state in capitals and one action;

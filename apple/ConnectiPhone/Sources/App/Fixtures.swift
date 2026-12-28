@@ -7,7 +7,7 @@ import Foundation
 /// UI fixtures for the XCUITests and the accessibility audit (Debug builds only): launched with
 /// `-fixture <name>` (and optionally `-theme light|dark`, `-fixture-open-link <url>`,
 /// `-reduce-motion YES`, `-fixture-keep-defaults YES`, `-fixture-expect-ear both|left|right`,
-/// `-fixture-signal-flash <seconds>`, `-fixture-rebuild-on-press YES`, `-fixture-kill-on-all-press YES`,
+/// `-fixture-signal-flash <seconds>`, `-fixture-rebuild-on-press YES` (and `-fixture-rebuild-delay <s>`), `-fixture-kill-on-all-press YES`,
 /// `-fixture-ring-timeout <seconds>`, `-fixture-answer-delay <seconds>`), the
 /// app runs a scripted panel on a `PreviewClient` instead of a `ConnectClient`, with no audio
 /// device. The fixtures' preferences live in their own defaults suite, cleared at every launch
@@ -190,7 +190,10 @@ final class PreviewClient: ClientControl {
             pressKey("c\(ch)", key(ch)) { self.setKey(ch, $0) }
             if !pressedOnce, defaults.bool(forKey: "fixture-rebuild-on-press") {
                 pressedOnce = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.onFirstPress?() }
+                let d = defaults.double(forKey: "fixture-rebuild-delay")
+                DispatchQueue.main.asyncAfter(deadline: .now() + (d > 0 ? d : 0.7)) { [weak self] in
+                    self?.onFirstPress?()
+                }
             }
         case .release(let ch):
             releaseKey("c\(ch)", key(ch)) { self.setKey(ch, $0) }
@@ -208,6 +211,8 @@ final class PreviewClient: ClientControl {
             for s in snapshot.strips where s.talk == .held { setKey(s.channel, .off) }
             for i in snapshot.ifbs.indices where snapshot.ifbs[i].key == .held { snapshot.ifbs[i].key = .off }
             if snapshot.allTalk == .held { snapshot.allTalk = .off }
+            for i in snapshot.calls.indices where snapshot.calls[i].key == .held { snapshot.calls[i].key = .off }
+            pressedAt.removeAll()
             replyHeld = nil
             snapshot.replyOn = .off
         case .replyPress:

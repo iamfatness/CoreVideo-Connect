@@ -26,7 +26,8 @@ struct PanelView: View {
                 listen: { send(.listen(channel: $0, on: $1)) },
                 level: { send(.level(channel: $0, levelDb: $1)) },
                 signal: { send(.callSignal(channel: $0)) },
-                ack: { send(.signalAck(channel: $0)) })
+                ack: { send(.signalAck(channel: $0)) },
+                teardown: { send(.releaseMomentary) })
             let status = PanelStatus.items(state: store.state, panel: panel, audio: model.audioStatus)
             ZStack {
                 Group {
