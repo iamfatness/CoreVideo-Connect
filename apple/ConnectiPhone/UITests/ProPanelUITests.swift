@@ -73,13 +73,14 @@ final class ProPanelUITests: XCTestCase {
     }
 
     /// All talk: a tap or a hold of any length (well past 1.5 s) never stays on; a double tap
-    /// latches; a tap unlatches. The double-tap window is widened to 1 s (`-all-double-tap-gap`): a
-    /// loaded CI simulator's main thread can take longer than the shipped 0.35 s between XCUITest's
-    /// two taps (run 52408488821); the hold and tap checks do not depend on it.
+    /// latches; a tap unlatches. The double tap is two `tap()`s inside a window widened to 3 s
+    /// (`-all-double-tap-gap`): on the CI simulator SwiftUI does not always call `onEnded` for the
+    /// taps of an XCUITest `doubleTap()`, and a touch that ends without a lift never latches. The
+    /// shipped 0.35 s window is an owner check on a real iPhone.
     func testAllTalkHoldReleasesAndDoubleTapLatches() {
         for o in orientations {
             XCUIDevice.shared.orientation = o
-            let app = launch("panel-pro", extra: ["-all-double-tap-gap", "1"])
+            let app = launch("panel-pro", extra: ["-all-double-tap-gap", "3"])
             let all = app.buttons["All talk"]
             XCTAssertTrue(all.exists)
             all.tap()
@@ -88,7 +89,8 @@ final class ProPanelUITests: XCTestCase {
             all.press(forDuration: 2.5)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             XCTAssertEqual(text(all), "", "a long hold stayed on after the lift (\(o.rawValue))")
-            all.doubleTap()
+            all.tap()
+            all.tap()
             XCTAssertTrue(waitFor(all, value: "Latched"), "a double tap did not latch (\(o.rawValue))")
             RunLoop.current.run(until: Date().addingTimeInterval(0.6))
             all.tap()
@@ -108,8 +110,9 @@ final class ProPanelUITests: XCTestCase {
             all.press(forDuration: 1.5)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             XCTAssertEqual(text(all), "", "a tap then a hold latched all talk (\(o.rawValue))")
-            // A real double tap inside the widened gap still latches.
-            all.doubleTap()
+            // Two taps inside the widened gap still latch.
+            all.tap()
+            all.tap()
             XCTAssertTrue(waitFor(all, value: "Latched"), "a double tap did not latch (\(o.rawValue))")
             app.terminate()
         }
@@ -169,7 +172,7 @@ final class ProPanelUITests: XCTestCase {
     }
 
     /// A quick press whose view is rebuilt within 260 ms (0.05 s here) is released, never latched:
-    /// the teardown is `releaseMomentary`, which the core cannot read as a tap.
+    /// the teardown is that key's `Cancel`, which the core never reads as a tap.
     func testQuickPressDuringARebuildReleasesNeverLatches() {
         for o in orientations {
             XCUIDevice.shared.orientation = o
@@ -180,6 +183,27 @@ final class ProPanelUITests: XCTestCase {
             let talk = app.buttons["Talk Camera"]
             XCTAssertTrue(talk.waitForExistence(timeout: 5))
             XCTAssertEqual(text(talk), "", "a rebuild during a quick press latched the key (\(o.rawValue))")
+            app.terminate()
+        }
+    }
+
+    /// The second press of an All talk double tap is torn down 0.05 s in (the fixture rebuilds the
+    /// panel, as a rotation or Split View): All talk is released, never latched.
+    func testAllTalkSecondPressDuringARebuildNeverLatches() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch(
+                "panel-pro",
+                extra: [
+                    "-all-double-tap-gap", "3", "-fixture-rebuild-on-second-all-press", "YES",
+                    "-fixture-rebuild-delay", "0.05",
+                ])
+            app.buttons["All talk"].tap()
+            app.buttons["All talk"].press(forDuration: 0.2)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let all = app.buttons["All talk"]
+            XCTAssertTrue(all.waitForExistence(timeout: 5))
+            XCTAssertEqual(text(all), "", "a rebuild during the second tap latched All talk (\(o.rawValue))")
             app.terminate()
         }
     }

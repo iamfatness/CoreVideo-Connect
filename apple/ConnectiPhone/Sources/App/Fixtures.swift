@@ -7,7 +7,8 @@ import Foundation
 /// UI fixtures for the XCUITests and the accessibility audit (Debug builds only): launched with
 /// `-fixture <name>` (and optionally `-theme light|dark`, `-fixture-open-link <url>`,
 /// `-reduce-motion YES`, `-fixture-keep-defaults YES`, `-fixture-expect-ear both|left|right`,
-/// `-fixture-signal-flash <seconds>`, `-fixture-rebuild-on-press YES` (and `-fixture-rebuild-delay <s>`), `-fixture-kill-on-all-press YES`,
+/// `-fixture-signal-flash <seconds>`, `-fixture-rebuild-on-press YES` or `-fixture-rebuild-on-second-all-press YES`
+/// (and `-fixture-rebuild-delay <s>`), `-fixture-kill-on-all-press YES`,
 /// `-fixture-ring-timeout <seconds>`, `-fixture-answer-delay <seconds>`, `-fixture-active-call YES`,
 /// `-fixture-second-finger-ifb YES`, `-fixture-end-call-on-press YES`), the
 /// app runs a scripted panel on a `PreviewClient` instead of a `ConnectClient`, with no audio
@@ -142,14 +143,24 @@ final class PreviewClient: ClientControl {
     private var ear: Ear?
     private var firstCode: String?
     /// `-fixture-rebuild-on-press`: called 0.7 s after the first talk press (the model rebuilds the
-    /// panel's layout while the key is held).
+    /// panel's layout while the key is held); `-fixture-rebuild-on-second-all-press`: the same, after
+    /// the second All talk press. `-fixture-rebuild-delay <s>` sets the delay.
     var onFirstPress: (() -> Void)?
     private var pressedOnce = false
+    private var allPresses = 0
     private let defaults = UserDefaults.standard
 
     init(fixture: Fixture) {
         self.fixture = fixture
         snapshot = fixture.snapshot
+    }
+
+    /// Rebuilds the panel `-fixture-rebuild-delay` seconds from now (default 0.7 s).
+    private func rebuildSoon() {
+        let d = defaults.double(forKey: "fixture-rebuild-delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + (d > 0 ? d : 0.7)) { [weak self] in
+            self?.onFirstPress?()
+        }
     }
 
     func emit() {
@@ -197,10 +208,7 @@ final class PreviewClient: ClientControl {
             pressKey("c\(ch)", key(ch)) { self.setKey(ch, $0) }
             if !pressedOnce, defaults.bool(forKey: "fixture-rebuild-on-press") {
                 pressedOnce = true
-                let d = defaults.double(forKey: "fixture-rebuild-delay")
-                DispatchQueue.main.asyncAfter(deadline: .now() + (d > 0 ? d : 0.7)) { [weak self] in
-                    self?.onFirstPress?()
-                }
+                rebuildSoon()
             }
         case .release(let ch):
             releaseKey("c\(ch)", key(ch)) { self.setKey(ch, $0) }
@@ -231,6 +239,10 @@ final class PreviewClient: ClientControl {
             }
             snapshot.replyOn = .off
         case .allPress:
+            allPresses += 1
+            if allPresses == 2, defaults.bool(forKey: "fixture-rebuild-on-second-all-press") {
+                rebuildSoon()
+            }
             if snapshot.allTalk == .latched {
                 snapshot.allTalk = .off
             } else if canKey && snapshot.allTalkGrant && snapshot.allTalk == .off {

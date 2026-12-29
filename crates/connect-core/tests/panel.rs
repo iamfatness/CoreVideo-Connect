@@ -1395,6 +1395,32 @@ fn input_stamps_the_time() {
     );
 }
 
+/// Every latched key of a state (talk, IFB, All talk, call keys).
+fn latches(s: &PanelState) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .talk
+        .iter()
+        .filter(|(_, t)| **t == Talk::Latched)
+        .map(|(c, _)| format!("talk {c}"))
+        .collect();
+    v.extend(
+        s.ifb_keys
+            .iter()
+            .filter(|(_, t)| **t == Talk::Latched)
+            .map(|(i, _)| format!("ifb {i}")),
+    );
+    if s.all_talk == Some(Talk::Latched) {
+        v.push("all".into());
+    }
+    v.extend(
+        s.calls
+            .iter()
+            .filter(|c| c.key == Some(Talk::Latched))
+            .map(|c| format!("call {}", c.call)),
+    );
+    v
+}
+
 /// Unknown ids, non-finite levels and times, events in any order: never a panic, and Gate 1 never
 /// on without a mic or a link.
 #[test]
@@ -1423,7 +1449,7 @@ fn event_storm_never_panics() {
         let sess = rnd(15) as u32;
         let at = f64::from(i) * 7.0;
         let x = nums[rnd(nums.len() as u64) as usize];
-        let kind = rnd(40);
+        let kind = rnd(43);
         *maps.entry(kind).or_default() += 1;
         let e = match kind {
             0 => press(id, at),
@@ -1552,6 +1578,9 @@ fn event_storm_never_panics() {
                 },
                 at,
             ),
+            39 => PanelEvent::Cancel { channel: id },
+            40 => PanelEvent::CallCancel { call: sess },
+            41 => PanelEvent::ReplyCancel,
             _ => {
                 // Come back: a fresh join after a lost link.
                 if s.link == LinkState::Lost {
@@ -1590,6 +1619,24 @@ fn event_storm_never_panics() {
                 "{e:?} sent more than key releases: {out:?}"
             );
         }
+        // A cancelled touch (native only) never latches or keys anything: at most that key's up.
+        if matches!(
+            e,
+            PanelEvent::Cancel { .. } | PanelEvent::CallCancel { .. } | PanelEvent::ReplyCancel
+        ) {
+            assert!(
+                out.iter().all(|m| matches!(
+                    m,
+                    ClientMsg::Key {
+                        action: KeyAction::Up,
+                        ..
+                    } | ClientMsg::CallKey { down: false, .. }
+                )),
+                "{e:?} sent more than one key's up: {out:?}"
+            );
+            assert!(out.len() <= 1, "{e:?} released more than one key: {out:?}");
+            assert_eq!(latches(&next), latches(&s), "{e:?} changed a latch at {i}");
+        }
         for m in &out {
             match m {
                 ClientMsg::Listen { level_db, .. } => assert!(level_db.is_finite()),
@@ -1602,7 +1649,7 @@ fn event_storm_never_panics() {
         }
         s = next;
     }
-    assert_eq!(maps.len(), 40, "every event kind ran");
+    assert_eq!(maps.len(), 43, "every event kind ran");
 }
 
 #[test]
