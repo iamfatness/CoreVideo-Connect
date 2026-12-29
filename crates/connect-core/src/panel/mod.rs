@@ -219,7 +219,9 @@ fn num_or_nan<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
 }
 
-/// `PanelEvent` of `panel.ts`, every variant (same JSON), plus [`PanelEvent::RouteLost`].
+/// `PanelEvent` of `panel.ts`, every variant (same JSON), plus the native-only
+/// [`PanelEvent::RouteLost`], [`PanelEvent::Cancel`], [`PanelEvent::CallCancel`] and
+/// [`PanelEvent::ReplyCancel`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PanelEvent {

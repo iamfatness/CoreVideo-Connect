@@ -77,8 +77,8 @@ struct KeyTouch {
 
 /// Press on touch down, release on touch up (`KeyTouch`). A touch the system cancels (no `onEnded`:
 /// the gesture state resets) and a key whose view goes away mid-hold send `teardown`: that key only,
-/// off if momentary and never latched (`Cancel`, `CallCancel`, `ReplyCancel`; the hold-only IFB and
-/// All talk releases never latch). Every other key, and every latch, stays.
+/// off if momentary and never latched (`Cancel`, `CallCancel`, `ReplyCancel`; IFB's hold-only
+/// release; All talk's release, never its double-tap latch). Every other key, and every latch, stays.
 struct PressRelease: ViewModifier {
     let enabled: Bool
     let press: () -> Void
@@ -236,25 +236,64 @@ struct ReplyKey: View {
     }
 }
 
+/// All talk's double tap (`AllKey`), decided at the second lift: a press that began within `gap` of
+/// a tap's end (a press shorter than `tapMax`, from unlatched) latches at its own lift only if it
+/// was itself a tap. A tap and then a hold stays momentary. A press while latched unlatches and
+/// never starts a double tap. A touch that ends without a lift (the system cancelled it, or the
+/// key's view went away) is released, never latched, and is not a tap: it never counts toward a
+/// double tap. Nothing latches later than the lift that asked for it (no timer).
+struct AllTalkTaps {
+    /// A press shorter than this is a tap (the core's `TAP_LATCH_MS`).
+    static let tapMax: TimeInterval = 0.26
+
+    /// When the last tap ended.
+    private var lastTapEnd: Date?
+    private var pressStart: Date?
+    private var pressWasLatched = false
+    /// The press began within the gap of a tap's end (a double tap if it is a tap too).
+    private var secondPress = false
+
+    /// Touch down; `latched`: All talk is latched now (this press unlatches it).
+    mutating func pressed(at now: Date, latched: Bool, gap: TimeInterval) -> [PanelInput] {
+        pressWasLatched = latched
+        pressStart = now
+        secondPress = !latched && lastTapEnd.map { now.timeIntervalSince($0) < gap } == true
+        lastTapEnd = nil
+        return [.allPress]
+    }
+
+    /// The finger lifted: the release, or, at the second tap of a double tap, the latch first (the
+    /// release is then a no-op; this lift never starts another double tap).
+    mutating func lifted(at now: Date) -> [PanelInput] {
+        let short = pressStart.map { now.timeIntervalSince($0) < Self.tapMax } ?? false
+        let latch = secondPress && short
+        pressStart = nil
+        secondPress = false
+        lastTapEnd = short && !latch && !pressWasLatched ? now : nil
+        return latch ? [.allLatch, .allRelease] : [.allRelease]
+    }
+
+    /// The touch ended without a lift: the release only, never a latch, and not a tap.
+    mutating func cancelled() -> [PanelInput] {
+        pressStart = nil
+        secondPress = false
+        lastTapEnd = nil
+        return [.allRelease]
+    }
+}
+
 /// All talk: any hold, of any length, talks on every channel the member may talk on and releases
 /// on lift; a tap never latches it. A double tap latches it on purpose (the touch stand-in for the
-/// web's Shift+A; VoiceOver: the "Latch" action): decided at the second lift, only when the second
-/// press was itself a tap (under 260 ms) that began within `doubleTapGap` of the first tap's end, so a
-/// tap and then a hold stays momentary. A press while latched unlatches. Nothing latches later than
-/// the lift that asked for it (no timer).
+/// web's Shift+A; VoiceOver: the "Latch" action), decided at the second lift (`AllTalkTaps`). A
+/// touch the system cancels, or a press whose view goes away, releases and never latches.
 struct AllKey: View {
     let panel: PanelSnapshot
     let label: String
     var minHeight: CGFloat = 60
     let send: Send
-    /// When the last tap (a short press from unlatched) ended.
-    @State private var lastTapEnd: Date?
-    @State private var pressStart: Date?
-    @State private var pressWasLatched = false
+    @State private var taps = AllTalkTaps()
     @Environment(\.theme) private var theme
 
-    /// A press shorter than this is a tap (the core's `TAP_LATCH_MS`).
-    static let tapMax: TimeInterval = 0.26
     /// The second tap of a double tap starts within this of the first tap's end (Debug UI tests may
     /// widen it with `-all-double-tap-gap <s>`: XCUITest's gap between two gestures is longer).
     static var doubleTapGap: TimeInterval {
@@ -265,51 +304,27 @@ struct AllKey: View {
         return 0.35
     }
 
-    /// The press began within `doubleTapGap` of a tap's end (a double tap if it is a tap too).
-    @State private var secondPress = false
-
     var body: some View {
         let enabled = panel.mic == .ok && panel.link == .up
         KeyFace(
             title: label, state: panel.allTalk, tint: theme.ink, ink: theme.ink, enabled: enabled,
             minHeight: minHeight, corner: 12)
             .pressRelease(
-                enabled: enabled, press: { press() }, release: { release() },
-                // All talk's release never latches, so a touch that ends without a lift (SwiftUI does
-                // not always call `onEnded` for the taps of a quick double tap) is a release here: it
-                // still counts as a tap for the double tap.
-                teardown: { release() })
+                enabled: enabled,
+                press: { run(taps.pressed(at: Date(), latched: panel.allTalk == .latched, gap: Self.doubleTapGap)) },
+                release: { run(taps.lifted(at: Date())) },
+                teardown: { run(taps.cancelled()) })
             .keyAccessibility(
                 label: "All talk", value: panel.allTalk.text, latched: panel.allTalk == .latched, enabled: enabled
             ) { send(.allLatch) }
             .accessibilityIdentifier("all-talk")
     }
 
-    private func press() {
-        let now = Date()
-        pressWasLatched = panel.allTalk == .latched
-        pressStart = now
-        secondPress = !pressWasLatched && lastTapEnd.map { now.timeIntervalSince($0) < Self.doubleTapGap } == true
-        lastTapEnd = nil
-        send(.allPress)
-    }
-
-    private func release() {
-        let now = Date()
-        let short = pressStart.map { now.timeIntervalSince($0) < Self.tapMax } ?? false
-        pressStart = nil
-        if secondPress && short {
-            // The second tap of a double tap, at its lift: latch (from the momentary press), then the
-            // release is a no-op; this lift never starts another double tap.
-            secondPress = false
-            send(.allLatch)
-            send(.allRelease)
+    private func run(_ inputs: [PanelInput]) {
+        for e in inputs { send(e) }
+        if inputs.contains(where: { if case .allLatch = $0 { return true } else { return false } }) {
             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-            return
         }
-        secondPress = false
-        lastTapEnd = short && !pressWasLatched ? now : nil
-        send(.allRelease)
     }
 }
 

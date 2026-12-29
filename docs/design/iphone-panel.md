@@ -77,7 +77,8 @@ Design calls made while building (Task 9):
   a touch the system cancels (Notification Center, an alert) or a key whose view goes away mid-hold
   (rotation, Split View, Stage Manager, a call that ended, a channel made listen-only) sends that
   key's cancel: it goes off if momentary, is never latched by the tap rule (a release within 260 ms
-  would be), and no other held key is touched. Leaving the foreground releases momentary keys;
+  would be), and no other held key is touched. All talk's cancel is its release only: it never
+  latches and never counts toward a double tap. Leaving the foreground releases momentary keys;
   latches stay. An incoming call never releases a key.
 - **Latched vs momentary without colour.** A keyed talk key is filled and carries "TALKING" or
   "LATCHED" under "TALK"; VoiceOver reads the value "Talking" / "Latched".
