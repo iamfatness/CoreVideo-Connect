@@ -347,7 +347,9 @@ jobs:
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-latest
     continue-on-error: true
-    timeout-minutes: 90
+    # 120: the iPad run alone takes about 50 minutes since Task 11's account screens joined the
+    # audit (every screen, dark and light, default and XL, landscape and portrait).
+    timeout-minutes: 120
     env:
       XCODEGEN_VERSION: "2.49.1"
       XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b

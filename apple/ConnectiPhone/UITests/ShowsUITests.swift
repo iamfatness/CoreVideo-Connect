@@ -117,15 +117,13 @@ final class ShowsUITests: XCTestCase {
         }
     }
 
+    /// Behaviour, not layout: one orientation (the layout tests and the audit cover both).
     func testSignOutGoesToSignIn() {
-        for o in orientations {
-            XCUIDevice.shared.orientation = o
-            let app = launch("shows-mixed", ready: { $0.buttons["Join Harbour Lights Live"] })
-            app.buttons["Sign out"].tap()
-            XCTAssertTrue(signInCard(app).waitForExistence(timeout: 5), "(\(o.rawValue))")
-            XCTAssertTrue(app.buttons["Microsoft"].exists)
-            app.terminate()
-        }
+        let app = launch("shows-mixed", ready: { $0.buttons["Join Harbour Lights Live"] })
+        app.buttons["Sign out"].tap()
+        XCTAssertTrue(signInCard(app).waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Microsoft"].exists)
+        app.terminate()
     }
 
     /// Sign out in the panel's settings sheet: asks, leaves the show, and goes to the sign-in card.
@@ -147,15 +145,12 @@ final class ShowsUITests: XCTestCase {
     // MARK: - Sign in
 
     func testSignInShowsYourShows() {
-        for o in orientations {
-            XCUIDevice.shared.orientation = o
-            let app = launch("signin", ready: { $0.buttons["Google"] })
-            XCTAssertTrue(app.staticTexts["Sign in"].exists)
-            app.buttons["Google"].tap()
-            XCTAssertTrue(app.buttons["Join Harbour Lights Live"].waitForExistence(timeout: 10), "(\(o.rawValue))")
-            XCTAssertTrue(app.staticTexts["Jo Park"].exists)
-            app.terminate()
-        }
+        let app = launch("signin", ready: { $0.buttons["Google"] })
+        XCTAssertTrue(app.staticTexts["Sign in"].exists)
+        app.buttons["Google"].tap()
+        XCTAssertTrue(app.buttons["Join Harbour Lights Live"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Jo Park"].exists)
+        app.terminate()
     }
 
     func testFailedSignIn() {
@@ -203,12 +198,9 @@ final class ShowsUITests: XCTestCase {
 
     /// `fetch_me` answers SignedOut (12 h idle, revoked): the sign-in card.
     func testExpiredSessionShowsSignIn() {
-        for o in orientations {
-            XCUIDevice.shared.orientation = o
-            let app = launch("session-expired", ready: { $0.buttons["Google"] })
-            XCTAssertFalse(shows(app).exists)
-            app.terminate()
-        }
+        let app = launch("session-expired", ready: { $0.buttons["Google"] })
+        XCTAssertFalse(shows(app).exists)
+        app.terminate()
     }
 
     /// `Stopped { SignedOut }` mid-reconnect: the panel's "Signed out" bar with "Sign in".

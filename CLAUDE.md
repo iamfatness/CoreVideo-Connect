@@ -1008,7 +1008,7 @@ touches `apple/`, `crates/connect-core`, `connect-rt`, `connect-proto`, `chirp`,
 `continue-on-error`: `cargo build -p connect-core --target aarch64-apple-ios` and `--target
 aarch64-apple-ios-sim`, `apple/scripts/build-core.sh`, `swift build --package-path apple/ConnectKit`,
 `xcodebuild build -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination
-generic/platform=iOS CODE_SIGNING_ALLOWED=NO`) and `apple` (macos-latest, advisory: the XcodeGen check
+generic/platform=iOS CODE_SIGNING_ALLOWED=NO`) and `apple` (macos-latest, advisory, 120 min timeout: the XcodeGen check
 (XcodeGen 2.49.1 by release zip and SHA-256 regenerates the project; any difference is recorded, the
 committed project restored for the builds, the generated one uploaded as the `ConnectiPhone.xcodeproj`
 artifact, and the last step fails), build-core.sh, `cargo build -p connect-core --example core-testnode`,
