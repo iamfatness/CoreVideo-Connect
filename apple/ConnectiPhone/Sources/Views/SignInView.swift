@@ -95,7 +95,7 @@ struct SignInView: View {
     }
 
     private var linkField: some View {
-        TextField("", text: $model.linkText, prompt: Text("connect.corevideo.io/j#…").foregroundStyle(theme.ink2))
+        TextField("", text: $model.linkText)
             .textContentType(.URL)
             .keyboardType(.URL)
             .textInputAutocapitalization(.never)

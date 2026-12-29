@@ -185,6 +185,9 @@ Design calls made while building (Task 11):
 - The sign-in card's JOIN leads to the existing guest join (link, name) rather than joining from
   the card, because the mockup's card has no name field. The guest join now scrolls under large
   text (the audit found its link field could clip).
+- The guest link fields (sign-in card and guest join) have no placeholder: the mockup's
+  "connect.corevideo.io/j#…" placeholder is clipped at large Dynamic Type sizes (the audit), and the
+  "Guest link" label above says what goes there.
 - Upper-case button text is written in upper case rather than through `.textCase`, which upper-cases
   the VoiceOver label too ("JOIN HARBOUR LIGHTS LIVE").
 
