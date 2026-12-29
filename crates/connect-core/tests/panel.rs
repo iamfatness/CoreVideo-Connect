@@ -1395,6 +1395,32 @@ fn input_stamps_the_time() {
     );
 }
 
+/// Every latched key of a state (talk, IFB, All talk, call keys).
+fn latches(s: &PanelState) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .talk
+        .iter()
+        .filter(|(_, t)| **t == Talk::Latched)
+        .map(|(c, _)| format!("talk {c}"))
+        .collect();
+    v.extend(
+        s.ifb_keys
+            .iter()
+            .filter(|(_, t)| **t == Talk::Latched)
+            .map(|(i, _)| format!("ifb {i}")),
+    );
+    if s.all_talk == Some(Talk::Latched) {
+        v.push("all".into());
+    }
+    v.extend(
+        s.calls
+            .iter()
+            .filter(|c| c.key == Some(Talk::Latched))
+            .map(|c| format!("call {}", c.call)),
+    );
+    v
+}
+
 /// Unknown ids, non-finite levels and times, events in any order: never a panic, and Gate 1 never
 /// on without a mic or a link.
 #[test]
@@ -1423,7 +1449,7 @@ fn event_storm_never_panics() {
         let sess = rnd(15) as u32;
         let at = f64::from(i) * 7.0;
         let x = nums[rnd(nums.len() as u64) as usize];
-        let kind = rnd(40);
+        let kind = rnd(43);
         *maps.entry(kind).or_default() += 1;
         let e = match kind {
             0 => press(id, at),
@@ -1552,6 +1578,9 @@ fn event_storm_never_panics() {
                 },
                 at,
             ),
+            39 => PanelEvent::Cancel { channel: id },
+            40 => PanelEvent::CallCancel { call: sess },
+            41 => PanelEvent::ReplyCancel,
             _ => {
                 // Come back: a fresh join after a lost link.
                 if s.link == LinkState::Lost {
@@ -1590,6 +1619,24 @@ fn event_storm_never_panics() {
                 "{e:?} sent more than key releases: {out:?}"
             );
         }
+        // A cancelled touch (native only) never latches or keys anything: at most that key's up.
+        if matches!(
+            e,
+            PanelEvent::Cancel { .. } | PanelEvent::CallCancel { .. } | PanelEvent::ReplyCancel
+        ) {
+            assert!(
+                out.iter().all(|m| matches!(
+                    m,
+                    ClientMsg::Key {
+                        action: KeyAction::Up,
+                        ..
+                    } | ClientMsg::CallKey { down: false, .. }
+                )),
+                "{e:?} sent more than one key's up: {out:?}"
+            );
+            assert!(out.len() <= 1, "{e:?} released more than one key: {out:?}");
+            assert_eq!(latches(&next), latches(&s), "{e:?} changed a latch at {i}");
+        }
         for m in &out {
             match m {
                 ClientMsg::Listen { level_db, .. } => assert!(level_db.is_finite()),
@@ -1602,5 +1649,87 @@ fn event_storm_never_panics() {
         }
         s = next;
     }
-    assert_eq!(maps.len(), 40, "every event kind ran");
+    assert_eq!(maps.len(), 43, "every event kind ran");
+}
+
+#[test]
+fn cancel_turns_one_momentary_key_off_and_never_latches() {
+    // Talk on 1 and 2 held, IFB 1 held, a call key held: cancelling channel 1 inside the tap window
+    // turns only that key off (no latch), every other key stays.
+    let mut s = answered_active(pro(), 4, 9);
+    s = run(
+        s,
+        &[
+            press(1, 0.0),
+            press(2, 0.0),
+            PanelEvent::IfbPress { ifb: 1, at: 0.0 },
+            PanelEvent::CallPress { call: 4, at: 0.0 },
+        ],
+    )
+    .s;
+    let r = run(s, &[PanelEvent::Cancel { channel: 1 }]);
+    assert_eq!(r.sent, vec![key(1, KeyAction::Up)]);
+    assert!(!r.s.talk.contains_key(&1));
+    assert!(matches!(r.s.talk.get(&2), Some(Talk::Momentary { .. })));
+    assert!(matches!(r.s.ifb_keys.get(&1), Some(Talk::Momentary { .. })));
+    assert!(matches!(r.s.calls[0].key, Some(Talk::Momentary { .. })));
+
+    // The call key the same way: only it goes off.
+    let r = run(r.s, &[PanelEvent::CallCancel { call: 4 }]);
+    assert_eq!(
+        r.sent,
+        vec![ClientMsg::CallKey {
+            call: 4,
+            down: false
+        }]
+    );
+    assert_eq!(r.s.calls[0].key, None);
+    assert!(matches!(r.s.talk.get(&2), Some(Talk::Momentary { .. })));
+
+    // A latched key is left latched; a cancel for a key that is not on, or a call that is gone,
+    // does nothing.
+    let s = run(pro(), &[latch(1)]).s;
+    let r = run(
+        s,
+        &[
+            PanelEvent::Cancel { channel: 1 },
+            PanelEvent::Cancel { channel: 3 },
+            PanelEvent::CallCancel { call: 77 },
+            PanelEvent::ReplyCancel,
+        ],
+    );
+    assert!(r.sent.is_empty());
+    assert_eq!(r.s.talk.get(&1), Some(&Talk::Latched));
+}
+
+#[test]
+fn reply_cancel_turns_the_bound_key_off_without_latching() {
+    let chan = |channel, from| Some(Reply::Channel { channel, from });
+    let mut s = run(pro(), &[srv(reply_target(chan(1, 9)), 0.0), press(2, 0.0)]).s;
+    s = run(s, &[PanelEvent::ReplyPress { at: 0.0 }]).s;
+    // Inside the tap window, and the target moved: only the bound key goes off, not latched.
+    let r = run(
+        s,
+        &[srv(reply_target(chan(2, 11)), 0.0), PanelEvent::ReplyCancel],
+    );
+    assert_eq!(r.sent, vec![key(1, KeyAction::Up)]);
+    assert!(!r.s.talk.contains_key(&1));
+    assert!(matches!(r.s.talk.get(&2), Some(Talk::Momentary { .. })));
+    assert_eq!(r.s.reply_held, None);
+}
+
+#[test]
+fn panel_input_cancels_map_to_their_events() {
+    assert_eq!(
+        PanelEvent::input(PanelInput::Cancel { channel: 3 }, 5.0),
+        PanelEvent::Cancel { channel: 3 }
+    );
+    assert_eq!(
+        PanelEvent::input(PanelInput::CallCancel { call: 4 }, 5.0),
+        PanelEvent::CallCancel { call: 4 }
+    );
+    assert_eq!(
+        PanelEvent::input(PanelInput::ReplyCancel, 5.0),
+        PanelEvent::ReplyCancel
+    );
 }

@@ -288,7 +288,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   pair's: set from the DTLS handshake's pair at connect, then from the media sent.
   Task 4, `src/panel/` the panel model: a line-for-line port of `web/src/state/panel.ts`
   (`PanelState` field for field, snake_case, records as `BTreeMap`; `PanelEvent` every TS variant, same
-  JSON, plus `RouteLost` = `release_all`; `PanelState::initial(&Welcome, Mic)`, `reduce`, `outbound`,
+  JSON, plus native-only `RouteLost` = `release_all` and `Cancel { channel }` / `CallCancel { call }` /
+  `ReplyCancel` (a held key's touch ended without a lift: that key off if momentary, never the tap latch,
+  nothing else changes); `PanelState::initial(&Welcome, Mic)`, `reduce`, `outbound`,
   `tx_enabled`, the TS helpers in snake_case; times are f64 ms from the caller, no clock). `PanelInput`
   (UniFFI enum, the user events without `at`; `PanelEvent::input(i, at)`) and `snapshot(&PanelState, now)`
   -> `PanelSnapshot` (UniFFI record: strips in show order with talker names and signal flash, calls,
@@ -434,7 +436,11 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `route_changed(.., false)` + `releaseAll` before the rebuild; a change that keeps the decision only
   reports latency; never a rejoin. Media services lost -> keys released, unit stopped; reset -> session
   and unit rebuilt.
-  `JoinFlow.joinGuest` (`set_mic` and the audio start before the join). `NetworkPathPolicy` /
+  `JoinFlow.joinGuest` (`set_ear` and `set_sidetone_db` first, then `set_mic` and the audio start,
+  then the join). `CommsPrefs` (UserDefaults: `connect.ear` = `both|left|right`, the web's key and
+  values, default Both; `connect.sidetone` = dB, absent = off, clamped to -40..0; `connect.torch`, off
+  by default) and `TorchPolicy.lit` (program only, switched on, foreground only); `ClientControl` has
+  `setEar` / `setSidetoneDb` (Task 10). `NetworkPathPolicy` /
   `PathSample` / `PathChange` (`apply(sample, to: client)`): `set_network(kind)` only when the interface
   type changes (wired, Wi-Fi, cellular, other; no connectivity is not a kind); `network_changed()` when
   the type stays but the path changed: connectivity back after a gap, other interfaces (name and index)
@@ -444,8 +450,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (L + R) / 2), `cc_io_context_render_count`, `cc_io_context_take_input_peak` (the
   context is a private `CcIoContextImpl` with relaxed atomics behind the public `CcIoContext`). Tests add
   `RoutePolicyTests`, `InterruptionTests`, `JoinFlowTests` (`testMicDeniedJoinsListenOnly`),
-  `NetworkPathPolicyTests` (fakes in `Fakes.swift` log every call in order)
-- `apple/ConnectiPhone/` the universal iPhone and iPad app (phase 2 plan Task 9). `project.yml`
+  `NetworkPathPolicyTests`, `CommsPrefsTests` (fakes in `Fakes.swift` log every call in order)
+- `apple/ConnectiPhone/` the universal iPhone and iPad app (phase 2 plan Tasks 9 and 10). `project.yml`
   (XcodeGen; `Sources`, `Tests`, `UITests` are synchronized folders, so adding a file needs no
   regeneration) generates the committed `ConnectiPhone.xcodeproj` (targets ConnectiPhone,
   ConnectiPhoneTests (hosted), ConnectiPhoneUITests; scheme ConnectiPhone; local package ../ConnectKit).
@@ -464,9 +470,18 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (client + `AudioSessionCoordinator` + meter) per origin, guest link and remembered name, `RejoinStore`
   (Keychain account `guest-rejoin.<sha256(code)>`), `NWPathMonitor` -> `NetworkPathPolicy` ->
   `set_network` / `network_changed`, audio stopped on every `Stopped`, momentary keys released off the foreground, Release
-  accepts only `https://connect.corevideo.io/j#` links, Debug any https origin; `Fixtures.swift`, Debug
-  only: `-fixture panel-busy|panel-idle|panel-talking|panel-nomic|media-blocked|audio-interrupted`, `-theme light|dark`,
-  `-fixture-open-link <url>` run a `PreviewClient` with no network or audio), `Audio/` (`AudioEngine`:
+  accepts only `https://connect.corevideo.io/j#` links, Debug any https origin; the Comms ear, sidetone
+  and torch preferences (`CommsPrefs`; ear and sidetone to the core at once and before every join);
+  the torch lit by `TorchPolicy` from the panel's tally and the scene phase; `Torch`: `AVCaptureDevice`
+  torch only (no capture session, no camera permission), `flash(on:)`; `Fixtures.swift`, Debug
+  only: `-fixture panel-busy|panel-idle|panel-talking|panel-nomic|media-blocked|audio-interrupted|panel-pro|panel-tally-program|panel-tally-nosignal|panel-killed|panel-ringing`,
+  `-theme light|dark`, `-fixture-open-link <url>`, `-reduce-motion YES`, `-fixture-keep-defaults YES`
+  (the fixtures' defaults suite is cleared at every launch otherwise), `-fixture-expect-ear <ear>` (the
+  join is refused unless that ear reached the client first), `-fixture-signal-flash <s>`,
+  `-fixture-rebuild-on-press YES` or `-fixture-rebuild-on-second-all-press YES` (bumps `AppModel.layoutGeneration` mid-hold; `-fixture-rebuild-delay <s>`), `-all-double-tap-gap <s>`, `-fixture-kill-on-all-press YES`,
+  `-fixture-ring-timeout <s>`, `-fixture-answer-delay <s>`, `-fixture-active-call YES`,
+  `-fixture-second-finger-ifb YES`, `-fixture-end-call-on-press YES` run a `PreviewClient` (emulates the core's
+  panel model for every `PanelInput`) and a `PreviewTorch` with no network or audio), `Audio/` (`AudioEngine`:
   one IO unit, `kAudioUnitSubType_VoiceProcessingIO` or `RemoteIO`, 48 kHz float, interleaved stereo out
   and mono in; on a VPIO route the modes are tried in order VPIO stereo, VPIO mono
   (`cc_render_mono_proc`), Remote IO, the one used logged (`mode`; `UnitCalls` injectable for tests), `MaximumFramesPerSlice` 4096, `rebuild` on the same `AudioPort`, teardown stop ->
@@ -475,14 +490,32 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   notifications forwarded to the coordinator), `Views/` (`JoinView`, `PanelView` with `PhonePanel` and
   `PadPanel` by `horizontalSizeClass` (iPad: 3 columns landscape, 2 portrait), `StripRow` (iPhone row,
   iPad `StripTile`, `TalkKey`: press/release as touches happen, `@GestureState` so a cancelled touch
-  releases; VoiceOver activation = latch), `StatusBars` (`PanelStatus.items`), `Theme` (the web's OKLCH
-  tokens, light and dark; system font on text styles)). Tests: `AudioEngineSmokeTests` (simulator,
-  real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `AudioEngineFallbackTests` (VPIO
+  releases; VoiceOver activation = latch; a received call signal flashes 3 s (static under Reduce
+  Motion), then holds until a tap on the strip; "Call" in the strip's context menu and VoiceOver
+  actions sends one), `StatusBars` (`PanelStatus.items`; "Mic off · <who>" with OK), `Theme` (the web's OKLCH
+  tokens, light and dark, with IFB, call and tally colours; system font on text styles), Task 10:
+  `KeysRow` (`PressRelease` press/release gesture over the `KeyTouch` state machine; a touch the system cancels or a key whose view goes away sends that key's cancel (`Cancel`, `CallCancel`, `ReplyCancel`, or the never-latching IFB / All release), never a tap and never another key, `KeyFace`, `ReplyKey` (binds at the press, tap
+  latches), `AllKey` over `AllTalkTaps` (any hold releases on lift; a double tap latches at its second lift when both presses were taps, a press while latched unlatches; a cancelled or torn-down touch releases, never latches and is not a tap), `IfbKey` (named by talent, hold only),
+  `IfbRow`, `KeysDock`, `EqualRows` layout), `CallBar` (call bars with the call talk key and Hang up;
+  `IncomingCallCard`: CALL, DECLINE / ANSWER ("ANSWERING" until active), docked with the calls; the
+  panel stays live while it rings and the card stays until the node ends the call), `FeedsSection` (`FeedRow` iPhone, `FeedTile` iPad:
+  listen, level, "No source", "Duck"), `TallyEdge` (6 pt edge on program / preview, `TallyBar` iPhone and
+  iPad portrait, `TallyChip` iPad landscape; "No signal" dashed, never a colour), `CrewRow`
+  (`CrewPills` "CALL" row, `CrewList` "CREW" sidebar; call, Mic off for controllers), `SettingsSheet`
+  (`EarPicker` Both / Left / Right on the panel; the sheet: Sidetone and its level, Torch on a device
+  with one, Leave)). Layouts: iPhone keys row and calls docked at the foot; iPad landscape sidebar
+  (IFB, CREW, calls, REPLY, ALL-TALK); iPad portrait IFB + CALL strip and REPLY / ALL-TALK. Tests: `AudioEngineSmokeTests` (simulator,
+  real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `KeyTouchTests` (press, release or cancel; a cancel is never a release; `AllTalkTaps`: a double tap latches at the second lift, a tap then a hold releases, a cancelled first or second press never latches), `AudioEngineFallbackTests` (VPIO
   stereo refused -> VPIO mono; VPIO refused -> Remote IO; everything refused throws), `KeychainHostTests` (round trip in
   the app host; skips on `errSecMissingEntitlement`), `PanelUITests` (fixtures; on an iPad in landscape
   and portrait: strips, tap latches and press unlatches, accessibility audit on busy/idle/talking dark
   and light (and audio-interrupted), listen-only keys disabled, universal link while live asks before
-  leaving (Cancel stays, Leave joins the new link), audio interrupted offers Resume, media blocked).
+  leaving (Cancel stays, Leave joins the new link), audio interrupted offers Resume, media blocked),
+  `ProPanelUITests` (Task 10: Reply binds at the press, All talk: any hold releases on lift, a double tap latches, a mic kill during a hold leaves it off; a tap then a hold stays momentary; a held key released (never latched, also within 260 ms) when the layout is rebuilt, All talk's second tap too; an ended call's held TALK lets go of that key only; IFB
+  keys, incoming call over the live panel (Answering, still answerable after the ring timeout), call signal flash then held (Reduce Motion: static), feeds, tally edge and chip,
+  torch only when enabled, controller Mic off, killed bar, Comms ear persists and reaches the core
+  before the join, the audit on every pro fixture dark and light at the default size and Dynamic Type
+  XL); the audit and wait helpers are in `UITestSupport.swift`.
   Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
   `apple/scripts/pick-simulators.py` (CI: newest iOS runtime with an iPhone and an iPad) and
   `package-scheme.py` (the package's `-Package` scheme)

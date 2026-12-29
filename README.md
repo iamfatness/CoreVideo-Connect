@@ -68,8 +68,9 @@ real-time audio callbacks in C, the panel store, guest link parsing and Keychain
 core-testnode` first, then `swift test --package-path apple/ConnectKit`.
 
 The iPhone and iPad app is `apple/ConnectiPhone` (one universal app: full-width channel strips on the
-iPhone, a tile grid on the iPad; background audio with the screen off; guest links pasted or opened as
-universal links). Its Xcode project is generated from `project.yml` with XcodeGen and committed; open
+iPhone, a tile grid on the iPad; the pro panel: Reply, All talk, IFB keys, calls, call signals,
+feeds, tally edge and torch, the crew with a controller's Mic off, the Comms ear and sidetone;
+background audio with the screen off; guest links pasted or opened as universal links). Its Xcode project is generated from `project.yml` with XcodeGen and committed; open
 `apple/ConnectiPhone/ConnectiPhone.xcodeproj` after `build-core.sh`. `xcodebuild build -project
 apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination generic/platform=iOS
 CODE_SIGNING_ALLOWED=NO` builds it unsigned; `xcodebuild test` with an iPhone or iPad simulator

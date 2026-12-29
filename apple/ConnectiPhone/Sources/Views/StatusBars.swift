@@ -44,7 +44,8 @@ enum PanelStatus {
             break
         }
         if let who = panel?.killedBy {
-            out.append(StatusItem(id: "killed", text: "Mic off", detail: who.isEmpty ? nil : who))
+            // Cleared by the next key press or by OK (the web kill bar's OK).
+            out.append(StatusItem(id: "killed", text: "Mic off", detail: who.isEmpty ? nil : who, action: "OK"))
         }
         if panel?.reload == true {
             out.append(StatusItem(id: "update", text: "Update required"))

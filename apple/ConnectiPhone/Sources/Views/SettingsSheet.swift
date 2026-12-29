@@ -1,0 +1,149 @@
+import ConnectCore
+import ConnectKit
+import SwiftUI
+
+/// The Comms ear (mockups "Main", "Pad", "PadPortrait"): Both / Left / Right, a three-way segmented
+/// control named "Comms ear" for VoiceOver; the choice is selected (not shown by colour alone: it is
+/// the filled segment and has the selected trait). Left or Right fold every Connect sound (mix,
+/// tones, sidetone) into that ear (the core); the choice is kept in `connect.ear`.
+struct EarPicker: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "headphones")
+                .font(Typeface.keyState)
+                .foregroundStyle(theme.ink3)
+                .padding(.horizontal, 4)
+                .accessibilityHidden(true)
+            ForEach(Ear.all, id: \.self) { e in
+                let on = model.ear == e
+                Button {
+                    model.ear = e
+                } label: {
+                    Text(e.label)
+                        .font(Typeface.chip)
+                        .foregroundStyle(on ? theme.onInverse : theme.ink2)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(on ? theme.inverse : Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(e.label)
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier("ear-\(e.stored)")
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 8).fill(theme.raise))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.line, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Comms ear")
+        .accessibilityIdentifier("comms-ear")
+    }
+}
+
+/// The Settings sheet: the show, Sidetone (on headset routes: the member's own voice in the ear, at
+/// a level), Torch (the tally torch on program; only on a device with one), Leave (asks
+/// "Leave <show>?").
+struct SettingsSheet: View {
+    @ObservedObject var model: AppModel
+    let show: String
+    let leave: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var confirming = false
+
+    var body: some View {
+        let theme = Theme.of(scheme)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text(show)
+                    .font(Typeface.showName)
+                    .foregroundStyle(theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+
+                sidetone(theme)
+
+                if model.torch.available {
+                    Toggle(isOn: $model.torchEnabled) {
+                        Text("Torch")
+                            .font(Typeface.label)
+                            .foregroundStyle(theme.ink)
+                    }
+                    .tint(theme.ink2)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("torch")
+                }
+
+                Button(role: .destructive) { confirming = true } label: {
+                    Text("Leave")
+                        .font(Typeface.status)
+                        .textCase(.uppercase)
+                        .tracking(0.8)
+                        .foregroundStyle(theme.bad)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.bad, lineWidth: 2))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Leave")
+                .accessibilityIdentifier("leave")
+            }
+            .padding(24)
+        }
+        .alert(leaveTitle(show), isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Leave", role: .destructive, action: leave)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.ground.ignoresSafeArea())
+        .environment(\.theme, theme)
+    }
+
+    @ViewBuilder private func sidetone(_ theme: Theme) -> some View {
+        let on = Binding(
+            get: { model.sidetoneDb != nil },
+            set: { model.sidetoneDb = $0 ? (model.sidetoneDb ?? CommsPrefs.sidetoneDefaultDb) : nil })
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: on) {
+                Text("Sidetone")
+                    .font(Typeface.label)
+                    .foregroundStyle(theme.ink)
+            }
+            .tint(theme.ink2)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("sidetone")
+            if let db = model.sidetoneDb {
+                HStack(spacing: 12) {
+                    Slider(
+                        value: Binding(
+                            get: { Double(db) },
+                            set: { model.sidetoneDb = Float($0.rounded()) }),
+                        in: Double(CommsPrefs.sidetoneRange.lowerBound)...Double(CommsPrefs.sidetoneRange.upperBound),
+                        step: 1
+                    )
+                    .tint(theme.ink2)
+                    .accessibilityLabel("Sidetone level")
+                    .accessibilityValue(dbText(db))
+                    .accessibilityIdentifier("sidetone-level")
+                    Text(dbText(db))
+                        .font(Typeface.detail)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.ink2)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func dbText(_ db: Float) -> String {
+        let v = Int(db.rounded())
+        return v == 0 ? "0 dB" : "\u{2212}\(abs(v)) dB"
+    }
+}

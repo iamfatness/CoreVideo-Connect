@@ -25,7 +25,7 @@ final class JoinFlowTests: XCTestCase {
         let rig = Rig()
         JoinFlow.joinGuest(
             link, name: "Grace", rejoin: nil, micPermission: .undetermined, audio: rig.audio, client: rig.client)
-        XCTAssertEqual(rig.log.entries.first, "mic(false)")
+        XCTAssertEqual(rig.log.entries.first { $0.hasPrefix("mic(") }, "mic(false)")
     }
 
     func testGrantedWithoutInputIsListenOnly() {
@@ -33,7 +33,7 @@ final class JoinFlowTests: XCTestCase {
         rig.session.inputAvailable = false
         JoinFlow.joinGuest(
             link, name: "Grace", rejoin: nil, micPermission: .granted, audio: rig.audio, client: rig.client)
-        XCTAssertEqual(rig.log.entries.first, "mic(false)")
+        XCTAssertEqual(rig.log.entries.first { $0.hasPrefix("mic(") }, "mic(false)")
     }
 
     func testGrantedJoinsWithMicAndRejoin() throws {
@@ -43,5 +43,27 @@ final class JoinFlowTests: XCTestCase {
         let mic = try XCTUnwrap(rig.log.index("mic(true)"))
         let join = try XCTUnwrap(rig.log.index("join(abcdefghijklmnopqrstuv,Grace,r1)"))
         XCTAssertLessThan(mic, join)
+    }
+
+    /// The Comms ear and the sidetone reach the core before the join (Task 10): the first audio the
+    /// member hears is already in the chosen ear.
+    func testEarAndSidetoneGoToCoreBeforeJoin() throws {
+        let rig = Rig()
+        JoinFlow.joinGuest(
+            link, name: "Grace", rejoin: nil, micPermission: .granted, ear: .left, sidetoneDb: -18,
+            audio: rig.audio, client: rig.client)
+        let ear = try XCTUnwrap(rig.log.index("ear(left)"))
+        let sidetone = try XCTUnwrap(rig.log.index("sidetone(-18.0)"))
+        let join = try XCTUnwrap(rig.log.index("join(abcdefghijklmnopqrstuv,Grace,-)"))
+        XCTAssertLessThan(ear, join)
+        XCTAssertLessThan(sidetone, join)
+    }
+
+    func testDefaultsAreBothEarsAndNoSidetone() throws {
+        let rig = Rig()
+        JoinFlow.joinGuest(
+            link, name: "Grace", rejoin: nil, micPermission: .granted, audio: rig.audio, client: rig.client)
+        XCTAssertNotNil(rig.log.index("ear(both)"))
+        XCTAssertNotNil(rig.log.index("sidetone(off)"))
     }
 }

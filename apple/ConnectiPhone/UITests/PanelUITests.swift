@@ -12,11 +12,6 @@ final class PanelUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
-    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-
-    /// The orientations to check on this device: portrait on an iPhone; both on an iPad.
-    private var orientations: [UIDeviceOrientation] { isPad ? [.landscapeLeft, .portrait] : [.portrait] }
-
     private func launch(_ fixture: String, theme: String = "dark", extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture", fixture, "-theme", theme] + extra
@@ -141,58 +136,5 @@ final class PanelUITests: XCTestCase {
             XCTAssertTrue(app.buttons["Retry"].exists)
             app.terminate()
         }
-    }
-
-    /// Runs the audit and returns every issue with the element it names (the handler only takes
-    /// over the reporting; any issue fails the caller). An audit that did not finish in time
-    /// (XCTest error -56: the first audit on a cold simulator, seen on the iPad and on the iPhone) is
-    /// run again, up to three attempts; one that still does not finish is itself an issue.
-    private func audit(_ app: XCUIApplication) -> [String] {
-        // Let the launch settle (first frames, the fixture's join) before the audit walks the tree.
-        _ = app.wait(for: .runningForeground, timeout: 10)
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
-        let attempts = 3
-        for attempt in 1...attempts {
-            var issues: [String] = []
-            do {
-                try app.performAccessibilityAudit { issue in
-                    let e = issue.element
-                    issues.append(
-                        "\(issue.compactDescription) [\(issue.detailedDescription)] element type "
-                            + "\(e?.elementType.rawValue ?? 0) id '\(e?.identifier ?? "")' label "
-                            + "'\(e?.label ?? "")' frame \(e.map { "\($0.frame)" } ?? "-")")
-                    return true
-                }
-                return issues
-            } catch let error as NSError
-                where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 && attempt < attempts
-            {
-                print("audit did not finish in time; running it again: \(error)")
-                continue
-            } catch {
-                return issues + ["audit error: \(error)"]
-            }
-        }
-        return ["audit error: unreachable"]
-    }
-
-    // MARK: -
-
-    private func waitFor(_ e: XCUIElement, value: String, timeout: TimeInterval = 5) -> Bool {
-        let p = NSPredicate(format: "value == %@", value)
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: timeout)
-            == .completed
-    }
-
-    private func waitNot(_ e: XCUIElement, value: String, timeout: TimeInterval = 5) -> Bool {
-        let p = NSPredicate(format: "NOT (value == %@)", value)
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: timeout)
-            == .completed
-    }
-
-    private func waitGone(_ e: XCUIElement, timeout: TimeInterval = 5) -> Bool {
-        let p = NSPredicate(format: "exists == false")
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: timeout)
-            == .completed
     }
 }
