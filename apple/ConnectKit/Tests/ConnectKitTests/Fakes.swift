@@ -28,6 +28,7 @@ final class FakeClient: ClientControl {
     }
 
     func joinGuest(code: String, name: String, rejoin: String?) { add("join(\(code),\(name),\(rejoin ?? "-"))") }
+    func joinSignedIn(appSession: String, show: String) { add("joinSignedIn(\(appSession),\(show))") }
     func input(e: PanelInput) { add("input(\(e))") }
     func setMic(available: Bool) { add("mic(\(available))") }
     func setEar(ear: Ear) { add("ear(\(ear))") }

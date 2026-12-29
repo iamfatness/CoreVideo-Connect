@@ -66,4 +66,20 @@ final class JoinFlowTests: XCTestCase {
         XCTAssertNotNil(rig.log.index("ear(both)"))
         XCTAssertNotNil(rig.log.index("sidetone(off)"))
     }
+
+    /// A signed-in join (Task 11) keeps the guest join's order: ear, sidetone, mic, audio, then the join.
+    func testSignedInJoinKeepsTheOrder() throws {
+        let rig = Rig()
+        JoinFlow.joinSignedIn(
+            appSession: "s1", show: "h1", micPermission: .denied, ear: .right, sidetoneDb: nil,
+            audio: rig.audio, client: rig.client)
+        let ear = try XCTUnwrap(rig.log.index("ear(right)"))
+        let mic = try XCTUnwrap(rig.log.index("mic(false)"))
+        let start = try XCTUnwrap(rig.log.index("engine.start(headset)"))
+        let join = try XCTUnwrap(rig.log.index("joinSignedIn(s1,h1)"))
+        XCTAssertLessThan(ear, mic)
+        XCTAssertLessThan(mic, start)
+        XCTAssertLessThan(start, join)
+        XCTAssertEqual(rig.log.entries.filter { $0.hasPrefix("join(") }, [])
+    }
 }
