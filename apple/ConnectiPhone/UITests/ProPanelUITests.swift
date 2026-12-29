@@ -257,7 +257,8 @@ final class ProPanelUITests: XCTestCase {
 
             app = launch("panel-ringing") { $0.buttons["Decline"] }
             app.buttons["Decline"].tap()
-            XCTAssertTrue(waitGone(app.buttons["Answer"]))
+            // 15 s: a loaded CI simulator took over 4 s per element query (run 52451098817).
+            XCTAssertTrue(waitGone(app.buttons["Answer"], timeout: 15), "Decline left the call (\(o.rawValue))")
             XCTAssertFalse(app.buttons["Talk to Maya Okafor"].exists)
             XCTAssertTrue(app.buttons["Talk Production"].exists)
             app.terminate()
