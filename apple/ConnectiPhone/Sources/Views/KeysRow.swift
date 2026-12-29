@@ -81,16 +81,17 @@ struct KeyTouch {
 /// All talk releases never latch). Every other key, and every latch, stays.
 struct PressRelease: ViewModifier {
     let enabled: Bool
-    let press: () -> Void
-    let release: () -> Void
+    /// Each gets the touch's own event time (not the time the main thread got to it).
+    let press: (Date) -> Void
+    let release: (Date) -> Void
     let teardown: () -> Void
     @GestureState private var pressing = false
     @State private var touch = KeyTouch()
 
-    private func run(_ a: KeyTouchAction?) {
+    private func run(_ a: KeyTouchAction?, at time: Date = Date()) {
         switch a {
-        case .press: press()
-        case .release: release()
+        case .press: press(time)
+        case .release: release(time)
         case .cancel: teardown()
         case nil: break
         }
@@ -102,8 +103,8 @@ struct PressRelease: ViewModifier {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($pressing) { _, state, _ in state = true }
-                    .onChanged { _ in run(touch.began()) }
-                    .onEnded { _ in run(touch.lifted()) },
+                    .onChanged { v in run(touch.began(), at: v.time) }
+                    .onEnded { v in run(touch.lifted(), at: v.time) },
                 including: enabled ? .all : .none
             )
             .onChange(of: pressing) { _, now in
@@ -125,7 +126,18 @@ extension View {
         enabled: Bool, press: @escaping () -> Void, release: @escaping () -> Void,
         teardown: @escaping () -> Void
     ) -> some View {
-        modifier(PressRelease(enabled: enabled, press: press, release: release, teardown: teardown))
+        modifier(
+            PressRelease(
+                enabled: enabled, press: { _ in press() }, release: { _ in release() }, teardown: teardown))
+    }
+
+    /// As `pressRelease`, with the touch's own event times (All talk's double tap is measured on
+    /// them, so a busy main thread never stretches a tap).
+    func pressRelease(
+        enabled: Bool, pressAt: @escaping (Date) -> Void, releaseAt: @escaping (Date) -> Void,
+        teardown: @escaping () -> Void
+    ) -> some View {
+        modifier(PressRelease(enabled: enabled, press: pressAt, release: releaseAt, teardown: teardown))
     }
 
     /// A key for VoiceOver: one button element; activation runs `latch`, with a named latch action.
@@ -274,7 +286,7 @@ struct AllKey: View {
             title: label, state: panel.allTalk, tint: theme.ink, ink: theme.ink, enabled: enabled,
             minHeight: minHeight, corner: 12)
             .pressRelease(
-                enabled: enabled, press: { press() }, release: { release() },
+                enabled: enabled, pressAt: { press(at: $0) }, releaseAt: { release(at: $0) },
                 teardown: {
                     // All talk's release never latches: the cancel is the release, no double tap.
                     pressStart = nil
@@ -288,8 +300,7 @@ struct AllKey: View {
             .accessibilityIdentifier("all-talk")
     }
 
-    private func press() {
-        let now = Date()
+    private func press(at now: Date) {
         pressWasLatched = panel.allTalk == .latched
         pressStart = now
         secondPress = !pressWasLatched && lastTapEnd.map { now.timeIntervalSince($0) < Self.doubleTapGap } == true
@@ -297,8 +308,7 @@ struct AllKey: View {
         send(.allPress)
     }
 
-    private func release() {
-        let now = Date()
+    private func release(at now: Date) {
         let short = pressStart.map { now.timeIntervalSince($0) < Self.tapMax } ?? false
         pressStart = nil
         if secondPress && short {
