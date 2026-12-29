@@ -60,15 +60,10 @@ struct SignInView: View {
                         .foregroundStyle(theme.ink2)
                         .padding(.bottom, 8)
                         .accessibilityHidden(true)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            linkField
-                            joinButton
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            linkField
-                            joinButton
-                        }
+                    // One layout at every size (a layout switch while typing would recreate the field).
+                    HStack(spacing: 8) {
+                        linkField
+                        joinButton
                     }
 
                     Spacer(minLength: 24)
@@ -111,7 +106,7 @@ struct SignInView: View {
             .font(Typeface.field)
             .foregroundStyle(theme.ink)
             .padding(.horizontal, 14)
-            .frame(minWidth: 160, minHeight: 52)
+            .frame(maxWidth: .infinity, minHeight: 52)
             .background(RoundedRectangle(cornerRadius: 12).fill(theme.surface))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
@@ -126,9 +121,8 @@ struct SignInView: View {
             linkFocused = false
             model.joinFromSignIn()
         } label: {
-            Text("Join")
+            Text("JOIN")
                 .font(Typeface.status)
-                .textCase(.uppercase)
                 .tracking(1.2)
                 .foregroundStyle(canJoin ? theme.ink : theme.ink2)
                 .fixedSize()

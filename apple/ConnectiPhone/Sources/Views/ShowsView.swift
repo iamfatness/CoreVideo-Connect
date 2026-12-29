@@ -117,7 +117,7 @@ struct ShowsView: View {
 }
 
 /// One show (web `Row`). Live: the card with the LIVE tag and the large JOIN. Otherwise the next
-/// time (scheduled) and the org (multi-org) over the name, JOIN at the side when joinable; a show
+/// time (scheduled) and the org (multi-org) over the name (wrapping), JOIN at the side when joinable; a show
 /// that cannot be joined has no JOIN and a quieter name.
 private struct ShowRow: View {
     let show: MeShow
@@ -149,19 +149,11 @@ private struct ShowRow: View {
                 .background(RoundedRectangle(cornerRadius: 14).fill(theme.surface))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(theme.ink, lineWidth: 2))
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        identity
-                        Spacer(minLength: 0)
-                        if show.joinable {
-                            joinButton(large: false)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 10) {
-                        identity
-                        if show.joinable {
-                            joinButton(large: false)
-                        }
+                HStack(spacing: 12) {
+                    identity
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if show.joinable {
+                        joinButton(large: false)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -219,9 +211,9 @@ private struct ShowRow: View {
         let enabled = joining == nil
         let text = busy ? joinState : "Join"
         return Button(action: join) {
-            Text(text)
+            // Upper case in the string, not `.textCase`: that would upper-case the VoiceOver label too.
+            Text(text.uppercased())
                 .font(large ? Typeface.joinLarge : Typeface.status)
-                .textCase(.uppercase)
                 .tracking(large ? 2 : 1.2)
                 .foregroundStyle(large ? theme.onInverse : theme.ink)
                 .fixedSize()

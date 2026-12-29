@@ -17,6 +17,18 @@ struct JoinView: View {
     }
 
     var body: some View {
+        // Scrolls when large text needs more than the screen (the audit: nothing clipped).
+        GeometryReader { geo in
+            ScrollView {
+                form
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background(theme.ground.ignoresSafeArea())
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !model.sessionActive && !model.joinPending {
                 Button {
@@ -102,8 +114,6 @@ struct JoinView: View {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: 480)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.ground.ignoresSafeArea())
     }
 
     private func label(_ s: String) -> some View {

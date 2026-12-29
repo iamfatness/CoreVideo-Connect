@@ -153,7 +153,8 @@ Design calls made while building (Task 10):
 - **Sign in** (mockup "Sign in"; iPhone and iPad, one centred column up to 480 pt that scrolls under
   large text): "CoreVideo Connect", "Sign in" ("Sign-in failed" in the alert colour after a failure,
   as the web; the retry is the same two buttons), Google and Microsoft (at least 60 pt), "or", Guest
-  link and JOIN beside it (JOIN under it when large text needs the width). Google / Microsoft open
+  link and JOIN beside it (the field takes the width; one layout at every size, so typing never
+  recreates the field). Google / Microsoft open
   the system sign-in sheet (`ASWebAuthenticationSession`, sharing Safari's cookies) on the Manage
   round trip; "Server unavailable" is a status bar. JOIN opens the guest join with the link (it joins
   at once when the name is known); the guest join has Back. A universal guest link opens the guest
@@ -163,8 +164,8 @@ Design calls made while building (Task 10):
   shows in the Worker's order. A live show is a card with a 2 pt border, the LIVE tag (the word,
   with a green dot), the org (multi-org only), the name and the full-width JOIN (at least 60 pt). Other
   shows: the next time ("Today 9:30 PM", else "Sun, Dec 27, 3:00 PM", device locale) and the org
-  (multi-org only) over the name, JOIN (at least 84 x 44 pt) beside it when joinable (under it when
-  large text needs the width); a show that cannot be joined has no JOIN and a quieter name. "No
+  (multi-org only) over the name (wrapping under large text), JOIN (at least 84 x 44 pt) beside it
+  when joinable; a show that cannot be joined has no JOIN and a quieter name. "No
   shows". A Join in flight reads "JOINING" ("STARTING" while the node starts) and disables every
   Join; a join that stops before it is live shows its status bar here ("Not started" + "Try
   again", ...). Asked again every 10 s while on screen in the foreground, not while a Join is in
@@ -182,7 +183,10 @@ Design calls made while building (Task 11):
 - Sign out on Your shows is the mockup's icon button in the top bar (VoiceOver "Sign out"), with no
   confirmation (as the web); the Settings sheet's Sign out asks first because it can leave a show.
 - The sign-in card's JOIN leads to the existing guest join (link, name) rather than joining from
-  the card, because the mockup's card has no name field.
+  the card, because the mockup's card has no name field. The guest join now scrolls under large
+  text (the audit found its link field could clip).
+- Upper-case button text is written in upper case rather than through `.textCase`, which upper-cases
+  the VoiceOver label too ("JOIN HARBOUR LIGHTS LIVE").
 
 ## VoiceOver plan
 
