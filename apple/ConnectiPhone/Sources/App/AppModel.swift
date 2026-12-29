@@ -420,7 +420,7 @@ final class AppModel: ObservableObject {
             if reason == .signedOut, case .signedIn = target {
                 // The app session is gone (a placement got 401): forget it. The panel shows "Signed
                 // out" with "Sign in" when the join had been live; else the sign-in card shows.
-                account.sessionEnded()
+                account.sessionEnded(signedOut: true)
             }
             if reason == .left, let next = afterLeave {
                 afterLeave = nil

@@ -76,6 +76,20 @@ public struct AccountAPI: Sendable {
         })
 }
 
+/// Every description of an app session leaves the session out (the generated record's default
+/// would print the bearer credential): `print`, interpolation, `String(reflecting:)`, `dump`.
+extension AppSession: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String {
+        "AppSession(session: <redacted>, personName: \(personName), expiresAt: \(expiresAt))"
+    }
+
+    public var debugDescription: String { description }
+
+    public var customMirror: Mirror {
+        Mirror(self, children: ["session": "<redacted>", "personName": personName, "expiresAt": expiresAt])
+    }
+}
+
 /// The app session in the Keychain (account `app-session`): the session, the person's name and its
 /// absolute end, as one JSON item. Never logged; nothing of it is written anywhere else.
 public struct SessionStore: Sendable {

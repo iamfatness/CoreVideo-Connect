@@ -14,7 +14,7 @@ import Foundation
 /// app runs a scripted panel on a `PreviewClient` instead of a `ConnectClient`, with no audio
 /// device. The fixtures' preferences live in their own defaults suite, cleared at every launch
 /// unless `-fixture-keep-defaults YES`. The account fixtures (Task 11: `signin`, `shows-mixed`,
-/// `shows-single`, `shows-empty`, `session-expired`, `signed-out-reconnect`; with
+/// `shows-single`, `shows-empty`, `session-expired`, `signed-out-reconnect`, `signed-out-before-live`; with
 /// `-fixture-signin failed|cancel`, `-fixture-signin-status failed`, `-fixture-guest-form YES`,
 /// `-fixture-open-link <url>`) run
 /// a scripted account server, web sign-in and an in-memory session store (never the Keychain).
@@ -55,6 +55,8 @@ enum Fixture: String {
     case sessionExpired = "session-expired"
     /// Joins the live show, then a reconnect stops with `SignedOut`.
     case signedOutReconnect = "signed-out-reconnect"
+    /// Joins the live show; the placement is refused as signed out before it is live.
+    case signedOutBeforeLive = "signed-out-before-live"
 
     static let memberName = "Grace Kim"
     static let showName = "Late Night Live"
@@ -64,7 +66,8 @@ enum Fixture: String {
 
     /// The account fixtures start on the sign-in card or Your shows (no guest join).
     var isAccount: Bool {
-        [.signIn, .showsMixed, .showsSingle, .showsEmpty, .sessionExpired, .signedOutReconnect].contains(self)
+        [.signIn, .showsMixed, .showsSingle, .showsEmpty, .sessionExpired, .signedOutReconnect, .signedOutBeforeLive]
+            .contains(self)
     }
 
     /// The account fixtures that start with a stored session.
@@ -228,6 +231,13 @@ final class PreviewClient: ClientControl {
     }
 
     func joinSignedIn(appSession: String, show: String) {
+        if fixture == .signedOutBeforeLive {
+            // The placement answers 401: never live.
+            state = .placing
+            emit()
+            after(0.5) { c in c.state = .stopped(reason: .signedOut) }
+            return
+        }
         snapshot.showName = Fixture.showNames[show] ?? show
         state = .live(path: .direct)
         emit()
@@ -721,7 +731,7 @@ extension AppModel {
     /// it; `-fixture-signin-status failed` signs in (and fails) at launch; `-fixture-open-link` opens
     /// its URL a second after launch.
     fileprivate static func accountFixture(_ f: Fixture, _ model: AppModel) {
-        if f == .signedOutReconnect {
+        if f == .signedOutReconnect || f == .signedOutBeforeLive {
             model.debugHooks.append(
                 model.account.$me
                     .compactMap { me in me?.shows.first(where: { $0.state == .live }) }

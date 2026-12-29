@@ -18,6 +18,9 @@ public final class Account: ObservableObject {
         case signInFailed
         /// "Server unavailable".
         case unavailable
+        /// "Signed out": a signed-in join was refused because the session is gone (web: the
+        /// "Signed out" card leading to Sign in). Shown once; the next sign-in clears it.
+        case signedOut
     }
 
     /// Your shows is asked again this often while it is on screen (web `ME_REFRESH_VISIBLE_MS`).
@@ -58,6 +61,7 @@ public final class Account: ObservableObject {
 
     public func signIn(_ provider: Provider) async {
         guard !signingIn, stage == .signIn else { return }
+        if status == .signedOut { status = nil }
         signingIn = true
         defer { signingIn = false }
         do {
@@ -122,12 +126,13 @@ public final class Account: ObservableObject {
     }
 
     /// The session is gone (the Worker said so, or a client stopped with `SignedOut`): the
-    /// Keychain item is deleted and the sign-in card shows.
-    public func sessionEnded() {
+    /// Keychain item is deleted and the sign-in card shows, with "Signed out" when `signedOut` (a
+    /// join was refused).
+    public func sessionEnded(signedOut: Bool = false) {
         SessionStore(signer.store).clear()
         session = nil
         me = nil
-        status = nil
+        status = signedOut ? .signedOut : nil
         stage = .signIn
         generation += 1
     }

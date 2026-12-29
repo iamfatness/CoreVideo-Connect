@@ -462,12 +462,15 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (`InvalidCode`/`SignedOut` -> `.failed`, `Network`/`Unavailable` -> `.unavailable`), then the session
   into the Keychain (a store failure calls `sign_out` and fails); `isStrayCallback(url)`: any
   `/app/signed-in` path), `SessionStore` (Keychain account `app-session`: one JSON item `{session,
-  person_name, expires_at}`; malformed is deleted; never logged, never in UserDefaults),
+  person_name, expires_at}`; malformed is deleted; never logged, never in UserDefaults; `AppSession`'s
+  description, debug description and mirror redact the session, as connect-core's `Debug` does),
   `SecretStore` (`KeychainStore` conforms), `AccountAPI` (`.live` = the core's `redeem_app_code`,
   `fetch_me`, `sign_out`), `Account` (`@MainActor ObservableObject`: `stage` `.signIn` / `.shows`,
   `personName`, `me`, `status` `.signInFailed` / `.unavailable`, `signingIn`; init restores the stored
   session, one past `expires_at` is deleted without a fetch; `refresh()`: `fetch_me` SignedOut ->
-  `sessionEnded()` (item deleted, sign-in card), other errors keep the session with `.unavailable`;
+  `sessionEnded()` (item deleted, sign-in card; `sessionEnded(signedOut: true)` from a signed-in
+  client's `Stopped { SignedOut }` also sets `status` `.signedOut`, "Signed out" on the card, cleared
+  by the next sign-in), other errors keep the session with `.unavailable`;
   answers from before a `sessionEnded` or `cancelPendingRefresh` (a Join started) are dropped;
   `refreshWhileVisible(sleep:)` every `refreshInterval` = 10 s; `signOut()` deletes the item first,
   then `sign_out` whatever it answers; guest rejoin items are never touched),
@@ -512,7 +515,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `-fixture-ring-timeout <s>`, `-fixture-answer-delay <s>`, `-fixture-active-call YES`,
   `-fixture-second-finger-ifb YES`, `-fixture-end-call-on-press YES` run a `PreviewClient` (emulates the core's
   panel model for every `PanelInput`) and a `PreviewTorch` with no network or audio; the account
-  fixtures `-fixture signin|shows-mixed|shows-single|shows-empty|session-expired|signed-out-reconnect`
+  fixtures `-fixture signin|shows-mixed|shows-single|shows-empty|session-expired|signed-out-reconnect|signed-out-before-live`
   (`-fixture-signin failed|cancel`, `-fixture-signin-status failed`, `-fixture-guest-form YES`, `-fixture-open-link <url>`) run
   `FixtureAccountServer`, `PreviewWebAuthenticator` and an in-memory `FixtureSecretStore`, never the
   Keychain), `Audio/` (`AudioEngine`:
@@ -557,6 +560,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   multi-org, "No shows", refresh every 10 s, Join in one tap, Sign out (top bar and Settings), sign
   in, failed and cancelled sign-in, guest link from the sign-in card, stray `/app/signed-in` ignored,
   expired session -> sign-in card, `Stopped { SignedOut }` mid-reconnect -> "Signed out" + "Sign in",
+  before live -> the sign-in card with "Signed out",
   the audit on every account screen dark and light at the default size and XL); the audit and wait
   helpers are in `UITestSupport.swift`.
   Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
@@ -1008,7 +1012,7 @@ touches `apple/`, `crates/connect-core`, `connect-rt`, `connect-proto`, `chirp`,
 `continue-on-error`: `cargo build -p connect-core --target aarch64-apple-ios` and `--target
 aarch64-apple-ios-sim`, `apple/scripts/build-core.sh`, `swift build --package-path apple/ConnectKit`,
 `xcodebuild build -project apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination
-generic/platform=iOS CODE_SIGNING_ALLOWED=NO`) and `apple` (macos-latest, advisory, 120 min timeout: the XcodeGen check
+generic/platform=iOS CODE_SIGNING_ALLOWED=NO`) and `apple` (macos-latest, advisory, 150 min timeout: the XcodeGen check
 (XcodeGen 2.49.1 by release zip and SHA-256 regenerates the project; any difference is recorded, the
 committed project restored for the builds, the generated one uploaded as the `ConnectiPhone.xcodeproj`
 artifact, and the last step fails), build-core.sh, `cargo build -p connect-core --example core-testnode`,

@@ -172,7 +172,9 @@ Design calls made while building (Task 10):
   flight; an outage keeps the list with "Server unavailable".
 - **Ended sessions:** a session the Worker says is gone (12 h unused, 7 days, revoked) or past its
   end shows the sign-in card; mid-show (a reconnect's placement answers 401) the panel keeps the
-  "Signed out" bar with "Sign in", which goes to the sign-in card.
+  "Signed out" bar with "Sign in", which goes to the sign-in card. A Join refused as signed out
+  before it is live shows the sign-in card with a "Signed out" status bar (the web's "Signed out"
+  card); the next sign-in clears it.
 - **Settings sheet** (signed in): Sign out under Leave, asking "Sign out?" (Cancel, Sign out); it
   leaves a signed-in show first. Sign out keeps guest-link rejoins.
 

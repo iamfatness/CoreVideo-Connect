@@ -83,6 +83,9 @@ struct SignInView: View {
         if account.status == .unavailable {
             return StatusItem(id: "account", text: "Server unavailable")
         }
+        if account.status == .signedOut {
+            return StatusItem(id: "account", text: "Signed out")
+        }
         if model.linkRefused {
             return StatusItem(id: "join-link", text: "Link not valid")
         }
