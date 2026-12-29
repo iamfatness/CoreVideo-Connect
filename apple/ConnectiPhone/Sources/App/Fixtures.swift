@@ -13,7 +13,10 @@ import Foundation
 /// `-fixture-second-finger-ifb YES`, `-fixture-end-call-on-press YES`), the
 /// app runs a scripted panel on a `PreviewClient` instead of a `ConnectClient`, with no audio
 /// device. The fixtures' preferences live in their own defaults suite, cleared at every launch
-/// unless `-fixture-keep-defaults YES`.
+/// unless `-fixture-keep-defaults YES`. The account fixtures (Task 11: `signin`, `shows-mixed`,
+/// `shows-single`, `shows-empty`, `session-expired`, `signed-out-reconnect`; with
+/// `-fixture-signin failed|cancel`, `-fixture-signin-status failed`, `-fixture-open-link <url>`) run
+/// a scripted account server, web sign-in and an in-memory session store (never the Keychain).
 enum Fixture: String {
     /// The mockup's panel: five strips, one with a talker.
     case panelBusy = "panel-busy"
@@ -39,12 +42,35 @@ enum Fixture: String {
     case panelKilled = "panel-killed"
     /// Maya Okafor calls this member (mockup "Call").
     case panelRinging = "panel-ringing"
+    /// Task 11: no session, the sign-in card (Google signs in as Jo Park, then `shows-mixed`).
+    case signIn = "signin"
+    /// Jo Park in two orgs (mockup "Shows"): a live show, a scheduled one today, one later that
+    /// cannot be joined, an idle one in the other org; the second answer adds "Morning Desk".
+    case showsMixed = "shows-mixed"
+    /// The same shows in one org: no org names.
+    case showsSingle = "shows-single"
+    case showsEmpty = "shows-empty"
+    /// A stored session the Worker says is gone (`fetch_me` SignedOut).
+    case sessionExpired = "session-expired"
+    /// Joins the live show, then a reconnect stops with `SignedOut`.
+    case signedOutReconnect = "signed-out-reconnect"
 
     static let memberName = "Grace Kim"
     static let showName = "Late Night Live"
     static let suite = "io.corevideo.connect.fixtures"
 
     var micPermission: MicPermission { self == .panelNoMic ? .denied : .granted }
+
+    /// The account fixtures start on the sign-in card or Your shows (no guest join).
+    var isAccount: Bool {
+        [.signIn, .showsMixed, .showsSingle, .showsEmpty, .sessionExpired, .signedOutReconnect].contains(self)
+    }
+
+    /// The account fixtures that start with a stored session.
+    var signedIn: Bool { isAccount && self != .signIn }
+
+    static let personName = "Jo Park"
+    static let showNames = ["h1": "Harbour Lights Live", "h2": "Late Night Briefing"]
 
     /// How long a received call signal flashes (the core's `SIGNAL_FLASH_MS`, or
     /// `-fixture-signal-flash <seconds>`) and a controller's kill shows (`KILL_SHOWN_MS`).
@@ -197,6 +223,17 @@ final class PreviewClient: ClientControl {
         let ringTimeout = defaults.double(forKey: "fixture-ring-timeout")
         if ringTimeout > 0, snapshot.ringingFrom != nil {
             after(ringTimeout) { c in c.snapshot.ringingFrom = nil }
+        }
+    }
+
+    func joinSignedIn(appSession: String, show: String) {
+        snapshot.showName = Fixture.showNames[show] ?? show
+        state = .live(path: .direct)
+        emit()
+        if fixture == .signedOutReconnect {
+            // The link drops; the reconnect's placement answers 401.
+            after(1.0) { c in c.state = .reconnecting(attempt: 1) }
+            after(2.0) { c in c.state = .stopped(reason: .signedOut) }
         }
     }
 
@@ -522,13 +559,119 @@ final class PreviewTorch: TorchControl {
     func flash(on: Bool) { lit = on }
 }
 
+/// The account fixtures' Worker: `redeem_app_code`, `fetch_me` and `sign_out` answered from the
+/// fixture (no network).
+final class FixtureAccountServer: @unchecked Sendable {
+    private let fixture: Fixture
+    private let lock = NSLock()
+    private var fetches = 0
+
+    init(_ fixture: Fixture) {
+        self.fixture = fixture
+    }
+
+    var api: AccountAPI {
+        AccountAPI(
+            redeem: { _, _, _ in
+                AppSession(
+                    session: "fixture-app-session", personName: Fixture.personName,
+                    expiresAt: UInt64(Date().timeIntervalSince1970) + 7 * 86400)
+            },
+            fetchMe: { _, _ in try self.me() },
+            signOut: { _, _ in })
+    }
+
+    private func me() throws -> Me {
+        if fixture == .sessionExpired { throw AccountError.SignedOut }
+        lock.lock()
+        fetches += 1
+        let n = fetches
+        lock.unlock()
+        let multi = fixture != .showsSingle
+        let org2 = multi ? "Riverside Arts" : "Harbour Lights"
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        func at(_ day: Int, _ hours: Double) -> Int64 {
+            let d = cal.date(byAdding: .day, value: day, to: today) ?? today
+            return Int64(d.timeIntervalSince1970 + hours * 3600)
+        }
+        guard fixture != .showsEmpty else {
+            return Me(personName: Fixture.personName, multiOrg: false, shows: [])
+        }
+        var shows = [
+            MeShow(id: "h1", name: "Harbour Lights Live", orgName: "Harbour Lights", state: .live, startsAt: nil, joinable: true),
+            MeShow(id: "h2", name: "Late Night Briefing", orgName: "Harbour Lights", state: .scheduled, startsAt: at(0, 21.5), joinable: true),
+            MeShow(id: "h3", name: "Sunday Matinee", orgName: "Harbour Lights", state: .scheduled, startsAt: at(3, 15), joinable: false),
+            MeShow(id: "r1", name: "Rehearsal Room", orgName: org2, state: .idle, startsAt: nil, joinable: false),
+        ]
+        if n >= 2 && fixture == .showsMixed {
+            shows.append(
+                MeShow(id: "m1", name: "Morning Desk", orgName: org2, state: .scheduled, startsAt: at(1, 7), joinable: false))
+        }
+        return Me(personName: Fixture.personName, multiOrg: multi, shows: shows)
+    }
+}
+
+/// The account fixtures' session store: in memory, never the Keychain.
+final class FixtureSecretStore: SecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: String] = [:]
+
+    func set(_ value: String, account: String) throws {
+        lock.lock()
+        items[account] = value
+        lock.unlock()
+    }
+
+    func get(account: String) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return items[account]
+    }
+
+    func delete(account: String) throws {
+        lock.lock()
+        items[account] = nil
+        lock.unlock()
+    }
+}
+
+/// The system sign-in sheet in fixtures: the round trip completes with this sign-in's state
+/// (`-fixture-signin failed`: `error=failed`; `cancel`: the person closed it).
+@MainActor
+final class PreviewWebAuthenticator: WebAuthenticating {
+    func authenticate(url: URL, callbackHost: String, callbackPath: String) async throws -> URL {
+        let d = UserDefaults.standard
+        let mode = d.string(forKey: "fixture-signin") ?? d.string(forKey: "fixture-signin-status")
+        try? await Task.sleep(for: .milliseconds(300))
+        if mode == "cancel" { throw AppSignInError.cancelled }
+        let state =
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "app_state" }?.value ?? ""
+        let base = "https://\(callbackHost)\(callbackPath)"
+        if mode == "failed" {
+            return URL(string: "\(base)?error=failed&state=\(state)")!
+        }
+        return URL(string: "\(base)?code=\(String(repeating: "f", count: 43))&state=\(state)")!
+    }
+}
+
 extension AppModel {
     static func fixture(_ f: Fixture) -> AppModel {
         if !UserDefaults.standard.bool(forKey: "fixture-keep-defaults") {
             UserDefaults().removePersistentDomain(forName: Fixture.suite)
         }
+        let secrets = FixtureSecretStore()
+        if f.signedIn {
+            try? SessionStore(secrets).save(
+                AppSession(
+                    session: "fixture-app-session", personName: Fixture.personName,
+                    expiresAt: UInt64(Date().timeIntervalSince1970) + 7 * 86400))
+        }
+        let account = Account(
+            signIn: AppSignIn(web: PreviewWebAuthenticator(), api: FixtureAccountServer(f).api, store: secrets))
         let client = PreviewClient(fixture: f)
         let model = AppModel(
+            account: account,
             makeBackend: { origin, store in
                 client.store = store
                 let audio = AudioSessionCoordinator(client: client, engine: PreviewEngine(),
@@ -543,9 +686,13 @@ extension AppModel {
         client.onFirstPress = { [weak model] in
             MainActor.assumeIsolated { model?.layoutGeneration += 1 }
         }
+        if f.isAccount {
+            accountFixture(f, model)
+            return model
+        }
         model.name = Fixture.memberName
         model.linkText = "https://connect.corevideo.io/j#fixturefixturefixture00"
-        model.join()
+        model.joinFromSignIn()
         if f == .mediaBlocked {
             // Live first, then the stop arrives (a reconnect's media timeout).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -565,6 +712,33 @@ extension AppModel {
                     })
         }
         return model
+    }
+}
+
+extension AppModel {
+    /// The account fixtures' start: `signed-out-reconnect` joins the live show once Your shows has
+    /// it; `-fixture-signin-status failed` signs in (and fails) at launch; `-fixture-open-link` opens
+    /// its URL a second after launch.
+    fileprivate static func accountFixture(_ f: Fixture, _ model: AppModel) {
+        if f == .signedOutReconnect {
+            model.debugHooks.append(
+                model.account.$me
+                    .compactMap { me in me?.shows.first(where: { $0.state == .live }) }
+                    .first()
+                    .sink { show in
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated { model.joinSignedIn(show) }
+                        }
+                    })
+        }
+        if UserDefaults.standard.string(forKey: "fixture-signin-status") == "failed" {
+            Task { @MainActor in await model.account.signIn(.google) }
+        }
+        if let s = UserDefaults.standard.string(forKey: "fixture-open-link"), let url = URL(string: s) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                MainActor.assumeIsolated { model.open(url) }
+            }
+        }
     }
 }
 

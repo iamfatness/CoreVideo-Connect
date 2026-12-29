@@ -48,10 +48,16 @@ struct PanelView: View {
             }
             .background(theme.ground.ignoresSafeArea())
             .sheet(isPresented: $showSettings) {
-                SettingsSheet(model: model, show: panel.showName) {
-                    showSettings = false
-                    model.leave()
-                }
+                SettingsSheet(
+                    model: model, show: panel.showName,
+                    leave: {
+                        showSettings = false
+                        model.leave()
+                    },
+                    signOut: {
+                        showSettings = false
+                        model.signOut()
+                    })
                 .presentationDetents([.medium, .large])
             }
         }
@@ -63,7 +69,12 @@ struct PanelView: View {
 func runStatus(_ item: StatusItem, _ model: AppModel) {
     switch item.id {
     case "audio": model.resumeAudio()
-    case "link": model.retry()
+    case "link":
+        if case .stopped(reason: .signedOut) = model.store.state {
+            model.signInAgain()
+        } else {
+            model.retry()
+        }
     case "killed": model.input(.killDismiss)
     default: break
     }

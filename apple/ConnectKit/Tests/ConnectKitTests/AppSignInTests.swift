@@ -388,15 +388,22 @@ struct SignInRig {
     static let otherState = String(repeating: "s", count: 43)
     static let token = "app-session-token-under-test"
 
-    let web = FakeWeb()
-    let store = MemoryStore()
-    let api = FakeAccountServer()
-    private let calls = RandomCalls()
+    let web: FakeWeb
+    let store: MemoryStore
+    let api: FakeAccountServer
+    private let calls: RandomCalls
     var randomCalls: [Int] { calls.counts }
     let signIn: AppSignIn
 
     init() {
-        let calls = self.calls
+        let web = FakeWeb()
+        let store = MemoryStore()
+        let api = FakeAccountServer()
+        let calls = RandomCalls()
+        self.web = web
+        self.store = store
+        self.api = api
+        self.calls = calls
         signIn = AppSignIn(
             web: web, api: api.api, store: store,
             random: { n in

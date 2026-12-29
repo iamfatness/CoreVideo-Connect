@@ -3,8 +3,8 @@ import ConnectKit
 import SwiftUI
 
 /// Joining with a guest link: paste it (or open it: a universal link fills it and joins when the
-/// name is known), the name, Join. Styled after the approved "Sign in" screen's guest-link part;
-/// Task 11 adds sign-in and Your shows in front of it.
+/// name is known), the name, Join. Styled after the approved "Sign in" screen's guest-link part,
+/// reached from its JOIN or a universal link; Back returns to the sign-in card or Your shows.
 struct JoinView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var store: PanelStore
@@ -18,6 +18,22 @@ struct JoinView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if !model.sessionActive && !model.joinPending {
+                Button {
+                    focus = nil
+                    model.closeGuestForm()
+                } label: {
+                    Image(systemName: "chevron.backward")
+                        .font(.system(.body, design: .default, weight: .semibold))
+                        .foregroundStyle(theme.ink2)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+                .accessibilityIdentifier("join.back")
+                .padding(.top, 8)
+            }
             Spacer(minLength: 24)
             Text("CoreVideo Connect")
                 .font(Typeface.brand)
@@ -117,7 +133,7 @@ struct JoinView: View {
         if model.linkRefused {
             return StatusItem(id: "join-link", text: "Link not valid")
         }
-        if case .stopped(let reason) = store.state, let text = reason.label {
+        if model.lastJoinWasGuest, case .stopped(let reason) = store.state, let text = reason.label {
             return StatusItem(id: "link", text: text, action: reason.retryLabel)
         }
         return nil

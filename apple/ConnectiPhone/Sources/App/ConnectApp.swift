@@ -15,7 +15,7 @@ struct ConnectApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(model: model, store: model.store)
+            RootView(model: model, store: model.store, account: model.account)
                 .onOpenURL { model.open($0) }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     if let url = activity.webpageURL {
@@ -29,18 +29,24 @@ struct ConnectApp: App {
     }
 }
 
-/// Join or panel, with the theme for the colour scheme and the "Leave <show>?" prompt.
+/// The panel, the guest join, Your shows or the sign-in card, with the theme for the colour scheme
+/// and the "Leave <show>?" prompt.
 struct RootView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var store: PanelStore
+    @ObservedObject var account: Account
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
             if model.showsPanel {
                 PanelView(model: model, store: store)
-            } else {
+            } else if model.guestForm {
                 JoinView(model: model, store: store)
+            } else if account.stage == .shows {
+                ShowsView(model: model, store: store, account: account)
+            } else {
+                SignInView(model: model, account: account)
             }
         }
         .environment(\.theme, Theme.of(scheme))

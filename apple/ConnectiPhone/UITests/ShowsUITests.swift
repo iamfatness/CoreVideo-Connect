@@ -45,7 +45,7 @@ final class ShowsUITests: XCTestCase {
             XCTAssertLessThan(any(app, "show-h1").frame.minY, any(app, "show-h2").frame.minY)
             XCTAssertLessThan(any(app, "show-h2").frame.minY, any(app, "show-h3").frame.minY)
             XCTAssertLessThan(any(app, "show-h3").frame.minY, any(app, "show-r1").frame.minY)
-            XCTAssertTrue(app.staticTexts["Live"].exists)
+            XCTAssertTrue(app.descendants(matching: .any)["Live"].exists)
             // Not joinable: no Join.
             XCTAssertFalse(app.buttons["Join Sunday Matinee"].exists)
             XCTAssertFalse(app.buttons["Join Rehearsal Room"].exists)

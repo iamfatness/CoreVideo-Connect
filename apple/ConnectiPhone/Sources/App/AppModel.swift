@@ -6,6 +6,7 @@ import CryptoKit
 import Foundation
 import Network
 import SwiftUI
+import UIKit
 
 /// The client and audio for one Connect origin. One `ConnectClient` per origin (the production
 /// origin in Release; Debug may join a LAN lab origin too).
@@ -18,8 +19,14 @@ struct Backend {
     let meter: () -> Float
 }
 
-/// The app: one panel store, the backend, the guest link and name, universal links, the network
-/// path, the scene phase.
+/// What the current join is: a guest link with the guest's name, or a signed-in show.
+enum JoinTarget: Equatable {
+    case guest(GuestLink, name: String)
+    case signedIn(show: String)
+}
+
+/// The app: one panel store, the backend, the account (sign-in, Your shows), the guest link and
+/// name, universal links, the network path, the scene phase.
 @MainActor
 final class AppModel: ObservableObject {
     struct LeavePrompt: Identifiable {
@@ -29,6 +36,8 @@ final class AppModel: ObservableObject {
     }
 
     let store = PanelStore()
+    /// The signed-in person: the sign-in card or Your shows.
+    let account: Account
 
     @Published var linkText = ""
     @Published var name: String {
@@ -43,6 +52,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var linkRefused = false
     /// "Leave <show>?" for a universal link opened during a show.
     @Published var leavePrompt: LeavePrompt?
+    /// The guest join (link, name, JOIN) is on screen instead of the sign-in card or Your shows.
+    @Published var guestForm = false
+    /// The show a signed-in Join is in flight for (every Join is disabled meanwhile), until the join
+    /// is live or stops.
+    @Published private(set) var joiningShow: String?
     /// The Comms ear (`connect.ear`, the web's key): to the core at once and before every join.
     @Published var ear: Ear {
         didSet {
@@ -76,7 +90,7 @@ final class AppModel: ObservableObject {
     let liveMeter: Bool
 
     private(set) var backend: Backend?
-    private var target: (link: GuestLink, name: String)?
+    private(set) var target: JoinTarget?
     /// A link to join once the current show has been left.
     private var afterLeave: GuestLink?
     private var subscriptions: Set<AnyCancellable> = []
@@ -99,6 +113,7 @@ final class AppModel: ObservableObject {
     private static let nameKey = "guestName"
 
     init(
+        account: Account,
         makeBackend: @escaping @MainActor (URL, PanelStore) -> Backend,
         micPermission: @escaping @MainActor () async -> MicPermission,
         liveMeter: Bool = true,
@@ -106,6 +121,7 @@ final class AppModel: ObservableObject {
         defaults: UserDefaults = .standard,
         torch: TorchControl? = nil
     ) {
+        self.account = account
         self.makeBackend = makeBackend
         self.micPermission = micPermission
         self.liveMeter = liveMeter
@@ -142,15 +158,40 @@ final class AppModel: ObservableObject {
             return AppModel.fixture(f)
         }
         #endif
-        return AppModel(makeBackend: Self.liveBackend, micPermission: Self.liveMicPermission)
+        let web = SystemWebAuthenticator(anchor: { Self.keyWindow() })
+        return AppModel(
+            account: Account(signIn: AppSignIn(web: web)),
+            makeBackend: Self.liveBackend, micPermission: Self.liveMicPermission)
     }
 
     // MARK: - What the views read
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// The member's name in this show.
-    var memberName: String { target?.name ?? trimmedName }
+    /// The member's name in this show (a signed-in show: the person's name).
+    var memberName: String {
+        switch target {
+        case .guest(_, let name): return name
+        case .signedIn: return account.personName
+        case nil: return trimmedName
+        }
+    }
+
+    /// The last join was a guest join (its stop shows on the guest join; a signed-in one's on Your
+    /// shows).
+    var lastJoinWasGuest: Bool {
+        if case .signedIn = target { return false }
+        return true
+    }
+
+    /// Why the last signed-in join stopped before it was live (Your shows' status, with "Try again"
+    /// where it can help); a sign-out shows the sign-in card instead.
+    var signedInStop: StatusItem? {
+        guard case .signedIn = target, !everLive, joiningShow == nil, case .stopped(let reason) = store.state,
+            reason != .signedOut, let text = reason.label
+        else { return nil }
+        return StatusItem(id: "link", text: text, action: reason.retryLabel)
+    }
 
     /// A show is joining, live or reconnecting.
     var sessionActive: Bool {
@@ -201,8 +242,52 @@ final class AppModel: ObservableObject {
 
     /// Joins the last show again (Retry, Try again).
     func retry() {
-        guard let t = target else { return }
-        join(t.link, name: t.name)
+        switch target {
+        case .guest(let link, let name): join(link, name: name)
+        case .signedIn(let show): joinSignedIn(show: show)
+        case nil: break
+        }
+    }
+
+    /// JOIN on the sign-in card: the guest join with the link (joins at once when the name is known).
+    func joinFromSignIn() {
+        guard let link = parsedLink else {
+            linkRefused = true
+            return
+        }
+        linkRefused = false
+        guestForm = true
+        if !trimmedName.isEmpty {
+            join(link, name: trimmedName)
+        }
+    }
+
+    /// Back from the guest join to the sign-in card or Your shows.
+    func closeGuestForm() {
+        guard !sessionActive, !joinPending else { return }
+        guestForm = false
+        linkRefused = false
+    }
+
+    /// Join on Your shows: one tap, the show's panel.
+    func joinSignedIn(_ show: MeShow) {
+        guard show.joinable else { return }
+        joinSignedIn(show: show.id)
+    }
+
+    /// "Sign in" on the "Signed out" bar: the sign-in card.
+    func signInAgain() {
+        if account.stage == .shows { account.sessionEnded() }
+        everLive = false
+        guestForm = false
+    }
+
+    /// Sign out (Your shows, the Settings sheet): a signed-in show is left first.
+    func signOut() {
+        if case .signedIn = target, sessionActive {
+            leave()
+        }
+        Task { await account.signOut() }
     }
 
     func leave() {
@@ -220,22 +305,27 @@ final class AppModel: ObservableObject {
 
     /// A universal link (`onOpenURL`, `onContinueUserActivity`) or a pasted link.
     func open(_ url: URL) {
+        // `/app/signed-in` completes only the app's own sign-in session (it is not an applink): one
+        // that arrives here is ignored, never redeemed and never pasted into the guest link.
+        if AppSignIn.isStrayCallback(url) { return }
         guard let link = LinkPolicy.parse(url, allowAnyHTTPSOrigin: allowAnyHTTPSOrigin) else {
             if !sessionActive {
                 linkText = url.absoluteString
                 linkRefused = true
+                guestForm = true
             }
             return
         }
         // A join waiting for the microphone answer keeps its link (the field never shows another).
         guard !joinPending else { return }
         if sessionActive {
-            guard link != target?.link else { return }
+            if case .guest(let current, _) = target, current == link { return }
             leavePrompt = LeavePrompt(show: store.panel?.showName ?? "", link: link)
             return
         }
         linkText = Self.text(of: link)
         linkRefused = false
+        guestForm = true
         if !trimmedName.isEmpty {
             join(link, name: trimmedName)
         }
@@ -271,13 +361,34 @@ final class AppModel: ObservableObject {
                 return
             }
             let b = backend(for: link.origin)
-            target = (link, name)
+            target = .guest(link, name: name)
             everLive = false
             JoinFlow.joinGuest(
                 link, name: name, rejoin: rejoins.get(code: link.code), micPermission: permission,
                 ear: ear, sidetoneDb: sidetoneDb, audio: b.audio, client: b.client)
             // joinPending stays set until the client's first state arrives (it hops through the
             // main queue), so a second tap cannot start the join twice.
+        }
+    }
+
+    private func joinSignedIn(show: String) {
+        guard joiningShow == nil, !sessionActive, !joinPending, account.appSession != nil else { return }
+        joinPending = true
+        joiningShow = show
+        account.cancelPendingRefresh()
+        Task { @MainActor in
+            let permission = await micPermission()
+            guard !sessionActive, let session = account.appSession else {
+                joinPending = false
+                joiningShow = nil
+                return
+            }
+            let b = backend(for: account.origin)
+            target = .signedIn(show: show)
+            everLive = false
+            JoinFlow.joinSignedIn(
+                appSession: session, show: show, micPermission: permission,
+                ear: ear, sidetoneDb: sidetoneDb, audio: b.audio, client: b.client)
         }
     }
 
@@ -300,10 +411,17 @@ final class AppModel: ObservableObject {
         switch s {
         case .live:
             everLive = true
+            joiningShow = nil
         case .stopped(let reason):
             backend?.audio.stop()
             tally = nil
             updateTorch()
+            joiningShow = nil
+            if reason == .signedOut, case .signedIn = target {
+                // The app session is gone (a placement got 401): forget it. The panel shows "Signed
+                // out" with "Sign in" when the join had been live; else the sign-in card shows.
+                account.sessionEnded()
+            }
             if reason == .left, let next = afterLeave {
                 afterLeave = nil
                 linkText = Self.text(of: next)
@@ -366,6 +484,15 @@ final class AppModel: ObservableObject {
         return Backend(origin: origin, client: client, audio: audio, meter: { engine.takeInputPeak() })
     }
 
+    /// The window the sign-in sheet presents over.
+    private static func keyWindow() -> UIWindow {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let w = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first {
+            return w
+        }
+        return scenes.first.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: .zero)
+    }
+
     private static func liveMicPermission() async -> MicPermission {
         switch AVAudioApplication.shared.recordPermission {
         case .granted:
@@ -423,5 +550,10 @@ extension StopReason {
         case .notOpen, .atCapacity, .serverError: return "Try again"
         default: return nil
         }
+    }
+
+    /// The panel's action for a stop: joining again, or "Sign in" when the app session is gone.
+    var panelAction: String? {
+        self == .signedOut ? "Sign in" : retryLabel
     }
 }
