@@ -535,11 +535,22 @@ pub async fn place_signed_in(
 
 /// A Connect app session (`POST /api/app/token`): sent as `Authorization: ConnectApp <session>`.
 /// `expires_at` is Unix seconds (the absolute end; 12 h unused also ends it).
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+/// `Debug` never prints `session` (a bearer credential; the repo and any log are public enough).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AppSession {
     pub session: String,
     pub person_name: String,
     pub expires_at: u64,
+}
+
+impl std::fmt::Debug for AppSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSession")
+            .field("session", &"<redacted>")
+            .field("person_name", &self.person_name)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Error)]
@@ -708,6 +719,22 @@ pub async fn sign_out(origin: String, app_session: String) -> Result<(), Account
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_session_debug_never_prints_the_session() {
+        let s = AppSession {
+            session: "app-session-secret-token".into(),
+            person_name: "Jo Park".into(),
+            expires_at: 1,
+        };
+        for out in [format!("{s:?}"), format!("{s:#?}")] {
+            assert!(!out.contains("app-session-secret-token"), "{out}");
+            assert!(
+                out.contains("<redacted>") && out.contains("Jo Park"),
+                "{out}"
+            );
+        }
+    }
 
     #[test]
     fn ice_keeps_only_well_formed_entries() {

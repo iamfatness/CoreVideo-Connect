@@ -79,6 +79,18 @@ final class AppSignInTests: XCTestCase {
             ("code twice", .fixed { s in "https://connect.corevideo.io/app/signed-in?code=\(SignInRig.code)&code=\(SignInRig.code)&state=\(s)" }),
             ("short code", .fixed { s in "https://connect.corevideo.io/app/signed-in?code=abc&state=\(s)" }),
             ("no code", .fixed { s in "https://connect.corevideo.io/app/signed-in?state=\(s)" }),
+            // Fix round 1 (review M2): shapes the code refuses, pinned.
+            ("userinfo host", .fixed { s in "https://connect.corevideo.io@evil.example/app/signed-in?code=\(SignInRig.code)&state=\(s)" }),
+            ("user and password", .fixed { s in "https://u:p@connect.corevideo.io/app/signed-in?code=\(SignInRig.code)&state=\(s)" }),
+            ("user only", .fixed { s in "https://u@connect.corevideo.io/app/signed-in?code=\(SignInRig.code)&state=\(s)" }),
+            ("lookalike host", .fixed { s in "https://connect.corevideo.io.evil.example/app/signed-in?code=\(SignInRig.code)&state=\(s)" }),
+            ("subdomain host", .fixed { s in "https://x.connect.corevideo.io/app/signed-in?code=\(SignInRig.code)&state=\(s)" }),
+            ("extra path", .fixed { s in "https://connect.corevideo.io/app/signed-in/x?code=\(SignInRig.code)&state=\(s)" }),
+            ("path prefix", .fixed { s in "https://connect.corevideo.io/app/signed-inx?code=\(SignInRig.code)&state=\(s)" }),
+            ("port", .fixed { s in "https://connect.corevideo.io:443/app/signed-in?code=\(SignInRig.code)&state=\(s)" }),
+            ("other port", .fixed { s in "https://connect.corevideo.io:8443/app/signed-in?code=\(SignInRig.code)&state=\(s)" }),
+            ("fragment", .fixed { s in "https://connect.corevideo.io/app/signed-in?code=\(SignInRig.code)&state=\(s)#x" }),
+            ("state in fragment", .fixed { s in "https://connect.corevideo.io/app/signed-in?code=\(SignInRig.code)#state=\(s)" }),
         ]
         for (name, reply) in cases {
             let rig = SignInRig()
@@ -92,6 +104,39 @@ final class AppSignInTests: XCTestCase {
             XCTAssertTrue(rig.api.redeemed.isEmpty, "\(name): redeemed")
             XCTAssertNil(rig.store.items[AppSignIn.account], "\(name): stored a session")
         }
+    }
+
+    /// A second `start` while one is open is refused without opening another sheet or redeeming.
+    func testSecondStartWhileOneRunsFails() async throws {
+        let rig = SignInRig()
+        rig.web.reply = .hold
+        let signIn = rig.signIn
+        let first = Task { @MainActor in try await signIn.start(provider: .google) }
+        while rig.web.urls.isEmpty { await Task.yield() }
+        do {
+            _ = try await rig.signIn.start(provider: .microsoft)
+            XCTFail("a second sign-in started")
+        } catch {
+            XCTAssertEqual(error as? AppSignInError, .failed)
+        }
+        XCTAssertEqual(rig.web.urls.count, 1, "a second sheet opened")
+        XCTAssertTrue(rig.api.redeemed.isEmpty)
+        rig.web.release()
+        let session = try await first.value
+        XCTAssertEqual(session.session, SignInRig.token)
+        XCTAssertEqual(rig.api.redeemed.count, 1)
+    }
+
+    /// Fix round 1 (review M6): no description of the session prints the token.
+    func testSessionDescriptionsNeverPrintTheToken() {
+        let s = AppSession(session: SignInRig.token, personName: "Jo Park", expiresAt: 1)
+        var dumped = ""
+        dump(s, to: &dumped)
+        let outs = ["\(s)", String(describing: s), String(reflecting: s), dumped, "\([s])", "\(Optional(s) as Any)"]
+        for out in outs {
+            XCTAssertFalse(out.contains(SignInRig.token), out)
+        }
+        XCTAssertTrue(String(describing: s).contains("Jo Park"))
     }
 
     func testErrorCallbackFails() async {
@@ -185,6 +230,22 @@ final class AppSignInTests: XCTestCase {
         XCTAssertNil(rig.store.items[AppSignIn.account], "the Keychain item was kept")
         XCTAssertNil(account.appSession)
         XCTAssertNil(account.me)
+        XCTAssertNil(account.status, "a poll that finds the session gone is not a refused join")
+    }
+
+    /// Fix round 1 (review I1): a signed-in join refused as signed out shows "Signed out" on the
+    /// sign-in card once; the next sign-in clears it.
+    func testSignedOutStopShowsSignedOutOnce() async {
+        let rig = SignInRig()
+        rig.seed(expiresIn: 3600)
+        let account = rig.account()
+        account.sessionEnded(signedOut: true)
+        XCTAssertEqual(account.stage, .signIn)
+        XCTAssertEqual(account.status, .signedOut)
+        XCTAssertNil(rig.store.items[AppSignIn.account])
+        rig.web.reply = .error(AppSignInError.cancelled)
+        await account.signIn(.google)
+        XCTAssertNil(account.status, "Signed out stayed after the next sign-in")
     }
 
     func testStoredSessionPastItsLifeNeverFetches() async {
@@ -327,7 +388,20 @@ final class FakeWeb: WebAuthenticating {
             return URL(string: make(state))!
         case .error(let e):
             throw e
+        case .hold:
+            return try await withCheckedThrowingContinuation { c in
+                MainActor.assumeIsolated { self.held = (c, state) }
+            }
         }
+    }
+
+    private var held: (CheckedContinuation<URL, Error>, String)?
+
+    /// Completes a `.hold` round trip with this sign-in's state.
+    func release() {
+        guard let h = held else { return }
+        held = nil
+        h.0.resume(returning: URL(string: "https://connect.corevideo.io/app/signed-in?code=\(SignInRig.code)&state=\(h.1)")!)
     }
 }
 
@@ -382,6 +456,8 @@ struct SignInRig {
         /// A callback built from the state the app sent.
         case fixed((String) -> String)
         case error(Error)
+        /// Open until `FakeWeb.release()`.
+        case hold
     }
 
     static let code = String(repeating: "c", count: 43)

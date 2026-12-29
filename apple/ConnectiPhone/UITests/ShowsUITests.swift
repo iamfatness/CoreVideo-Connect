@@ -216,6 +216,18 @@ final class ShowsUITests: XCTestCase {
         }
     }
 
+    /// Fix round 1 (review I1): a signed-in Join refused as signed out before it is live shows the
+    /// sign-in card with "Signed out" (the web's "Signed out" card leading to Sign in).
+    func testSignedOutBeforeLiveShowsSignedOut() {
+        for o in orientations {
+            XCUIDevice.shared.orientation = o
+            let app = launch("signed-out-before-live", ready: { $0.staticTexts["Signed out"] })
+            XCTAssertTrue(signInCard(app).exists, "(\(o.rawValue))")
+            XCTAssertFalse(app.buttons["Talk Production"].exists, "the panel showed")
+            app.terminate()
+        }
+    }
+
     // MARK: - Accessibility
 
     /// Every account screen, dark and light, at the default text size and at Dynamic Type XL.
@@ -229,6 +241,7 @@ final class ShowsUITests: XCTestCase {
             ("shows-single", [], { $0.buttons["Join Harbour Lights Live"] }),
             ("shows-empty", [], { $0.staticTexts["No shows"] }),
             ("signed-out-reconnect", [], { $0.buttons["Sign in"] }),
+            ("signed-out-before-live", [], { $0.staticTexts["Signed out"] }),
         ]
         let sizes: [(String, [String])] = [
             ("default", []),
