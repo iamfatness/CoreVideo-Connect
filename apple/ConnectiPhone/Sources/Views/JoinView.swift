@@ -51,7 +51,7 @@ struct JoinView: View {
             }
 
             label("Guest link")
-            TextField("", text: $model.linkText, prompt: Text("connect.corevideo.io/j#…").foregroundStyle(theme.ink3))
+            TextField("", text: $model.linkText, prompt: Text("connect.corevideo.io/j#…").foregroundStyle(theme.ink2))
                 .textContentType(.URL)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -84,7 +84,7 @@ struct JoinView: View {
                     .font(Typeface.status)
                     .textCase(.uppercase)
                     .tracking(1.2)
-                    .foregroundStyle(model.canJoin ? theme.onInverse : theme.ink3)
+                    .foregroundStyle(model.canJoin ? theme.onInverse : theme.ink2)
                     .frame(maxWidth: .infinity, minHeight: 56)
                     .background(
                         RoundedRectangle(cornerRadius: 12).fill(model.canJoin ? theme.inverse : theme.raise)

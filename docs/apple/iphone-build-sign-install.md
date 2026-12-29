@@ -19,8 +19,11 @@ the certificate and the provisioning profile on this Mac only. Never export them
    Privacy & Security → Developer Mode, turn it on, and restart the iPhone when asked.
 6. In Xcode, pick the iPhone as the run destination and press Run.
 7. On first launch, allow the microphone and local network access.
-8. Join with a guest link from Manage: open the link on the iPhone (it opens the app once universal
-   links work, step 10) or paste it into Guest link, enter a name, tap JOIN.
+8. Sign in with Google or Microsoft (the Manage sign-in opens in the system sheet; the sheet's
+   https callback needs the apple-app-site-association file, step 10), then tap JOIN on a show in
+   Your shows. Or join with a guest link from Manage: open the link on the iPhone (it opens the app
+   once universal links work, step 10) or paste it into Guest link on the sign-in card, tap JOIN,
+   enter a name, tap JOIN.
 9. TestFlight: in Xcode choose Product → Archive, then Distribute App → App Store Connect → Upload.
    The App Store Connect app record uses the bundle ID `io.corevideo.connect`. Export compliance is
    answered in `Info.plist` (`ITSAppUsesNonExemptEncryption` = NO: the app uses encryption only
@@ -32,7 +35,9 @@ the certificate and the provisioning profile on this Mac only. Never export them
     (it sets `CONNECT_ASSOCIATED_DOMAIN_MODE = ?mode=developer`, appended to both associated-domain
     entries), and on the iPhone turn on Settings → Developer → Associated Domains Development. Release
     builds ignore it.
-11. Signed-in sessions (Task 11) end after 12 hours unused or 7 days, then sign in again.
+11. Signed-in sessions end after 12 hours unused or 7 days: the app shows the sign-in card (or, in a
+    show, "Signed out" with Sign in). Sign out is in Your shows' top bar and in the panel's Settings
+    sheet; it keeps guest-link rejoins.
 12. Troubleshooting: "Untrusted Developer" on first launch: on the iPhone open Settings → General →
     VPN & Device Management and trust the developer app. Build errors about `ConnectCoreFFI` or
     missing bindings after pulling: the core is stale; run `apple/scripts/build-core.sh` again.

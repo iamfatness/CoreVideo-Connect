@@ -15,7 +15,8 @@ import Foundation
 /// device. The fixtures' preferences live in their own defaults suite, cleared at every launch
 /// unless `-fixture-keep-defaults YES`. The account fixtures (Task 11: `signin`, `shows-mixed`,
 /// `shows-single`, `shows-empty`, `session-expired`, `signed-out-reconnect`; with
-/// `-fixture-signin failed|cancel`, `-fixture-signin-status failed`, `-fixture-open-link <url>`) run
+/// `-fixture-signin failed|cancel`, `-fixture-signin-status failed`, `-fixture-guest-form YES`,
+/// `-fixture-open-link <url>`) run
 /// a scripted account server, web sign-in and an in-memory session store (never the Keychain).
 enum Fixture: String {
     /// The mockup's panel: five strips, one with a talker.
@@ -730,6 +731,9 @@ extension AppModel {
                             MainActor.assumeIsolated { model.joinSignedIn(show) }
                         }
                     })
+        }
+        if UserDefaults.standard.bool(forKey: "fixture-guest-form") {
+            model.guestForm = true
         }
         if UserDefaults.standard.string(forKey: "fixture-signin-status") == "failed" {
             Task { @MainActor in await model.account.signIn(.google) }

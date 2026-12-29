@@ -450,7 +450,31 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (L + R) / 2), `cc_io_context_render_count`, `cc_io_context_take_input_peak` (the
   context is a private `CcIoContextImpl` with relaxed atomics behind the public `CcIoContext`). Tests add
   `RoutePolicyTests`, `InterruptionTests`, `JoinFlowTests` (`testMicDeniedJoinsListenOnly`),
-  `NetworkPathPolicyTests`, `CommsPrefsTests` (fakes in `Fakes.swift` log every call in order)
+  `NetworkPathPolicyTests`, `CommsPrefsTests` (fakes in `Fakes.swift` log every call in order).
+  Task 11 adds the app's sign-in: `AppSignIn` (`start(provider:)`: verifier and state each 32 bytes
+  from `SecRandomCopyBytes` as 43 base64url chars, `app_challenge = base64url(SHA256(verifier))`,
+  `https://connect.corevideo.io/auth/signin?provider=<p>&app=1&app_challenge=C&app_state=S` in a
+  `WebAuthenticating` sheet (`SystemWebAuthenticator`: `ASWebAuthenticationSession` with callback
+  `.https(host: "connect.corevideo.io", path: "/app/signed-in")`, `prefersEphemeralWebBrowserSession =
+  false`, one at a time); the callback must be https on that host and path with exactly one `state`
+  equal to S (constant-time compare over equal lengths) before anything else is read, then `error`
+  -> `.failed`, else exactly one 43-char `code`; cancel -> `.cancelled`; `redeem_app_code`
+  (`InvalidCode`/`SignedOut` -> `.failed`, `Network`/`Unavailable` -> `.unavailable`), then the session
+  into the Keychain (a store failure calls `sign_out` and fails); `isStrayCallback(url)`: any
+  `/app/signed-in` path), `SessionStore` (Keychain account `app-session`: one JSON item `{session,
+  person_name, expires_at}`; malformed is deleted; never logged, never in UserDefaults),
+  `SecretStore` (`KeychainStore` conforms), `AccountAPI` (`.live` = the core's `redeem_app_code`,
+  `fetch_me`, `sign_out`), `Account` (`@MainActor ObservableObject`: `stage` `.signIn` / `.shows`,
+  `personName`, `me`, `status` `.signInFailed` / `.unavailable`, `signingIn`; init restores the stored
+  session, one past `expires_at` is deleted without a fetch; `refresh()`: `fetch_me` SignedOut ->
+  `sessionEnded()` (item deleted, sign-in card), other errors keep the session with `.unavailable`;
+  answers from before a `sessionEnded` or `cancelPendingRefresh` (a Join started) are dropped;
+  `refreshWhileVisible(sleep:)` every `refreshInterval` = 10 s; `signOut()` deletes the item first,
+  then `sign_out` whatever it answers; guest rejoin items are never touched),
+  `JoinFlow.joinSignedIn` (same order as the guest join), `ClientControl.joinSignedIn`. Tests:
+  `AppSignInTests` (S256 with the RFC 7636 vector, the URL, every state/callback refusal never
+  redeems, error and cancel, the Keychain item after redeem and nothing in UserDefaults, the account
+  stages, sign out keeps guest rejoins, the 10 s refresh, late answers dropped)
 - `apple/ConnectiPhone/` the universal iPhone and iPad app (phase 2 plan Tasks 9 and 10). `project.yml`
   (XcodeGen; `Sources`, `Tests`, `UITests` are synchronized folders, so adding a file needs no
   regeneration) generates the committed `ConnectiPhone.xcodeproj` (targets ConnectiPhone,
@@ -466,7 +490,13 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   standard library links into the Release device binary (CI checks the symbols); no tracking, no
   collected data). Sources: `App/`
   (`ConnectApp`: `onOpenURL`, `onContinueUserActivity`, scene phase, `delaysContentTouches` off;
-  `RootView`: join or panel, theme, "Leave <show>?"; `AppModel`: one `PanelStore`, one `Backend`
+  `RootView`: the panel, the guest join (`guestForm`), Your shows or the sign-in card (by
+  `Account.stage`), theme, "Leave <show>?"; `AppModel`: one `Account` (Task 11: `JoinTarget` guest
+  or signed-in show; `joinSignedIn` from Your shows on the production origin, `joiningShow` until live
+  or stopped; `Stopped { SignedOut }` of a signed-in join -> `account.sessionEnded()`, the panel's
+  "Signed out" bar has "Sign in" (`signInAgain`); `signOut` leaves a signed-in show first; `open`
+  ignores any `/app/signed-in` URL (never redeemed, never pasted); a signed-in stop before live is
+  Your shows' status), one `PanelStore`, one `Backend`
   (client + `AudioSessionCoordinator` + meter) per origin, guest link and remembered name, `RejoinStore`
   (Keychain account `guest-rejoin.<sha256(code)>`), `NWPathMonitor` -> `NetworkPathPolicy` ->
   `set_network` / `network_changed`, audio stopped on every `Stopped`, momentary keys released off the foreground, Release
@@ -481,7 +511,11 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `-fixture-rebuild-on-press YES` or `-fixture-rebuild-on-second-all-press YES` (bumps `AppModel.layoutGeneration` mid-hold; `-fixture-rebuild-delay <s>`), `-all-double-tap-gap <s>`, `-fixture-kill-on-all-press YES`,
   `-fixture-ring-timeout <s>`, `-fixture-answer-delay <s>`, `-fixture-active-call YES`,
   `-fixture-second-finger-ifb YES`, `-fixture-end-call-on-press YES` run a `PreviewClient` (emulates the core's
-  panel model for every `PanelInput`) and a `PreviewTorch` with no network or audio), `Audio/` (`AudioEngine`:
+  panel model for every `PanelInput`) and a `PreviewTorch` with no network or audio; the account
+  fixtures `-fixture signin|shows-mixed|shows-single|shows-empty|session-expired|signed-out-reconnect`
+  (`-fixture-signin failed|cancel`, `-fixture-signin-status failed`, `-fixture-guest-form YES`, `-fixture-open-link <url>`) run
+  `FixtureAccountServer`, `PreviewWebAuthenticator` and an in-memory `FixtureSecretStore`, never the
+  Keychain), `Audio/` (`AudioEngine`:
   one IO unit, `kAudioUnitSubType_VoiceProcessingIO` or `RemoteIO`, 48 kHz float, interleaved stereo out
   and mono in; on a VPIO route the modes are tried in order VPIO stereo, VPIO mono
   (`cc_render_mono_proc`), Remote IO, the one used logged (`mode`; `UnitCalls` injectable for tests), `MaximumFramesPerSlice` 4096, `rebuild` on the same `AudioPort`, teardown stop ->
@@ -503,7 +537,11 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   iPad portrait, `TallyChip` iPad landscape; "No signal" dashed, never a colour), `CrewRow`
   (`CrewPills` "CALL" row, `CrewList` "CREW" sidebar; call, Mic off for controllers), `SettingsSheet`
   (`EarPicker` Both / Left / Right on the panel; the sheet: Sidetone and its level, Torch on a device
-  with one, Leave)). Layouts: iPhone keys row and calls docked at the foot; iPad landscape sidebar
+  with one, Leave, Sign out when signed in ("Sign out?")), Task 11: `SignInView` (Google, Microsoft,
+  "Sign-in failed", guest link + JOIN to the guest join; `JoinView` has Back), `ShowsView` (top bar
+  with the person's name and Sign out; live card with the large JOIN first, next time, org names
+  only when multi-org, "No shows"; `.task` refresh every 10 s while active and no Join in flight;
+  `ShowTime` "Today 9:30 PM" / weekday date time)). Layouts: iPhone keys row and calls docked at the foot; iPad landscape sidebar
   (IFB, CREW, calls, REPLY, ALL-TALK); iPad portrait IFB + CALL strip and REPLY / ALL-TALK. Tests: `AudioEngineSmokeTests` (simulator,
   real unit: renders, stops, VPIO -> Remote IO -> VPIO on one port), `KeyTouchTests` (press, release or cancel; a cancel is never a release; `AllTalkTaps`: a double tap latches at the second lift, a tap then a hold releases, a cancelled first or second press never latches), `AudioEngineFallbackTests` (VPIO
   stereo refused -> VPIO mono; VPIO refused -> Remote IO; everything refused throws), `KeychainHostTests` (round trip in
@@ -515,7 +553,12 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   keys, incoming call over the live panel (Answering, still answerable after the ring timeout), call signal flash then held (Reduce Motion: static), feeds, tally edge and chip,
   torch only when enabled, controller Mic off, killed bar, Comms ear persists and reaches the core
   before the join, the audit on every pro fixture dark and light at the default size and Dynamic Type
-  XL); the audit and wait helpers are in `UITestSupport.swift`.
+  XL), `ShowsUITests` (Task 11: live first with the large Join, scheduled time, org names only when
+  multi-org, "No shows", refresh every 10 s, Join in one tap, Sign out (top bar and Settings), sign
+  in, failed and cancelled sign-in, guest link from the sign-in card, stray `/app/signed-in` ignored,
+  expired session -> sign-in card, `Stopped { SignedOut }` mid-reconnect -> "Signed out" + "Sign in",
+  the audit on every account screen dark and light at the default size and XL); the audit and wait
+  helpers are in `UITestSupport.swift`.
   Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
   `apple/scripts/pick-simulators.py` (CI: newest iOS runtime with an iPhone and an iPad) and
   `package-scheme.py` (the package's `-Package` scheme)

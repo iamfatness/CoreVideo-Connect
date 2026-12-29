@@ -232,6 +232,7 @@ final class ShowsUITests: XCTestCase {
         let screens: [(String, [String], (XCUIApplication) -> XCUIElement)] = [
             ("signin", [], { $0.buttons["Google"] }),
             ("signin", ["-fixture-signin-status", "failed"], { $0.staticTexts["Sign-in failed"] }),
+            ("signin", ["-fixture-guest-form", "YES"], { $0.buttons["Back"] }),
             ("shows-mixed", [], { $0.buttons["Join Harbour Lights Live"] }),
             ("shows-single", [], { $0.buttons["Join Harbour Lights Live"] }),
             ("shows-empty", [], { $0.staticTexts["No shows"] }),

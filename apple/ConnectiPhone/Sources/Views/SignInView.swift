@@ -100,7 +100,7 @@ struct SignInView: View {
     }
 
     private var linkField: some View {
-        TextField("", text: $model.linkText, prompt: Text("connect.corevideo.io/j#…").foregroundStyle(theme.ink3))
+        TextField("", text: $model.linkText, prompt: Text("connect.corevideo.io/j#…").foregroundStyle(theme.ink2))
             .textContentType(.URL)
             .keyboardType(.URL)
             .textInputAutocapitalization(.never)
@@ -130,7 +130,7 @@ struct SignInView: View {
                 .font(Typeface.status)
                 .textCase(.uppercase)
                 .tracking(1.2)
-                .foregroundStyle(canJoin ? theme.ink : theme.ink3)
+                .foregroundStyle(canJoin ? theme.ink : theme.ink2)
                 .fixedSize()
                 .padding(.horizontal, 18)
                 .frame(minWidth: 84, minHeight: 52)
@@ -157,7 +157,7 @@ private struct ProviderButton: View {
         Button(action: run) {
             Text(provider.label)
                 .font(Typeface.provider)
-                .foregroundStyle(busy ? theme.ink3 : theme.ink)
+                .foregroundStyle(busy ? theme.ink2 : theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
