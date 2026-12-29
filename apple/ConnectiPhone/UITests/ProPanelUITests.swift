@@ -73,11 +73,13 @@ final class ProPanelUITests: XCTestCase {
     }
 
     /// All talk: a tap or a hold of any length (well past 1.5 s) never stays on; a double tap
-    /// latches; a tap unlatches.
+    /// latches; a tap unlatches. The double-tap window is widened to 1 s (`-all-double-tap-gap`): a
+    /// loaded CI simulator's main thread can take longer than the shipped 0.35 s between XCUITest's
+    /// two taps (run 52408488821); the hold and tap checks do not depend on it.
     func testAllTalkHoldReleasesAndDoubleTapLatches() {
         for o in orientations {
             XCUIDevice.shared.orientation = o
-            let app = launch("panel-pro")
+            let app = launch("panel-pro", extra: ["-all-double-tap-gap", "1"])
             let all = app.buttons["All talk"]
             XCTAssertTrue(all.exists)
             all.tap()
