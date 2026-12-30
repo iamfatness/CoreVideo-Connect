@@ -313,6 +313,16 @@ impl ConnectClient {
     pub fn leave(&self) {
         self.cmd(Cmd::Leave);
     }
+
+    /// Probe mode (Task 12): not yet.
+    pub fn probe_start(&self, talk_channel: Option<u16>) {
+        let _ = talk_channel;
+    }
+
+    /// Probe mode (Task 12): not yet.
+    pub fn probe_stop(&self) -> Option<crate::probe::ProbeReport> {
+        None
+    }
 }
 
 impl ConnectClient {
@@ -403,6 +413,12 @@ impl ConnectClient {
     #[doc(hidden)]
     pub fn test_tx(&self) -> bool {
         self.view.tx.load(Ordering::Acquire)
+    }
+
+    /// Test only: a probe is running (Task 12: not yet).
+    #[doc(hidden)]
+    pub fn test_probing(&self) -> bool {
+        false
     }
 }
 

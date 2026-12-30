@@ -45,7 +45,7 @@ pub use ffi::{
 };
 pub use jitter::{Jitter, JitterConfig, Pop};
 pub use playout::Playout;
-pub use softdev::{SoftDevice, SoftRecording, Source};
+pub use softdev::{PortDevice, SoftDevice, SoftRecording, Source};
 pub use tones::Tones;
 
 /// Sample rate of every Connect stream (Opus 48 kHz).
