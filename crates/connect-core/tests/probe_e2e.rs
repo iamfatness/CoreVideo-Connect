@@ -203,9 +203,38 @@ fn summary(r: &ProbeReport) -> String {
     )
 }
 
-fn check(dir: &str, s: &PairStats, budget: f64) {
+/// Which of the talker's bursts (by index) the listener never heard, and the listener's heard span
+/// relative to the talker's first emission: what a miss was (a burst before the listener started
+/// or after it stopped, or one lost mid-run).
+fn misses(talker: &ProbeReport, listener: &ProbeReport) -> String {
+    let e0 = talker.emitted_node_ms.first().copied().unwrap_or(0.0);
+    let missed: Vec<String> = talker
+        .emitted_node_ms
+        .iter()
+        .enumerate()
+        .filter(|&(_, &e)| {
+            !listener
+                .heard_node_ms
+                .iter()
+                .any(|&h| h >= e && h < e + 1000.0)
+        })
+        .map(|(i, &e)| format!("#{i} at {:.0} ms", e - e0))
+        .collect();
+    let span = |v: &[f64]| {
+        v.first().zip(v.last()).map_or("none".to_owned(), |(a, b)| {
+            format!("{:.0}..{:.0} ms", a - e0, b - e0)
+        })
+    };
+    format!(
+        "missed [{}], heard {}",
+        missed.join(", "),
+        span(&listener.heard_node_ms)
+    )
+}
+
+fn check(dir: &str, s: &PairStats, why: &str, budget: f64) {
     println!(
-        "{dir}: n {} missed {} p50 {:.2} ms p95 {:.2} ms max {:.2} ms (budget p95 {budget} ms)",
+        "{dir}: n {} missed {} p50 {:.2} ms p95 {:.2} ms max {:.2} ms (budget p95 {budget} ms); {why}",
         s.n, s.missed, s.p50_ms, s.p95_ms, s.max_ms
     );
     assert!(s.n >= 27, "{dir}: {} bursts paired, want >= 27", s.n);
@@ -254,8 +283,8 @@ async fn probe_pairs_both_directions_within_budget() {
         assert!(r.seconds >= RUN.as_secs_f64());
     }
     let budget = core_budget_ms();
-    check("A -> B", &pair(&ra, &rb), budget);
-    check("B -> A", &pair(&rb, &ra), budget);
+    check("A -> B", &pair(&ra, &rb), &misses(&ra, &rb), budget);
+    check("B -> A", &pair(&rb, &ra), &misses(&rb, &ra), budget);
 }
 
 /// Probe mode keys only its channel, refuses every other key, and its latch never outlives it.
