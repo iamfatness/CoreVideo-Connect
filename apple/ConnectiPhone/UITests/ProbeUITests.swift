@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// The latency probe (Task 12) on the `panel-pro` fixture: Settings -> Probe, the talk channel,
+/// The latency probe (Task 12) on the `panel-pro` fixture: Settings -> Probe (full screen), the talk channel,
 /// Start/Stop, the report's numbers and Share JSON. The preview client latches the probe's channel
 /// as the core does and returns a fixed report on Stop (`-fixture-probe-report YES` shows it at
 /// once, for the audit).
@@ -40,8 +40,9 @@ final class ProbeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["probe-start"].waitForExistence(timeout: 5), "Probe did not open")
     }
 
+    /// The label, in any case (the action buttons' text is upper-cased).
     private func waitLabel(_ e: XCUIElement, _ label: String, timeout: TimeInterval = 5) -> Bool {
-        let p = NSPredicate(format: "label == %@", label)
+        let p = NSPredicate(format: "label ==[c] %@", label)
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: e)], timeout: timeout) == .completed
     }
 
@@ -50,7 +51,7 @@ final class ProbeUITests: XCTestCase {
         let app = launch()
         let talk = app.buttons["Talk Production"]
         openProbe(app)
-        XCTAssertTrue(app.buttons["probe-channel-1"].isSelected, "the first talk channel is the default")
+        XCTAssertTrue(waitFor(app.buttons["probe-channel-1"], selected: true), "the first talk channel is the default")
         XCTAssertFalse(app.buttons["probe-channel-4"].exists, "a listen-only channel is offered")
         XCTAssertFalse(any(app, "probe-emitted").exists, "numbers before a run")
 
@@ -80,7 +81,7 @@ final class ProbeUITests: XCTestCase {
         app.terminate()
     }
 
-    /// The Probe sheet with a report, dark and light, default and XL text, every orientation.
+    /// The Probe screen with a report, dark and light, default and XL text, every orientation.
     func testAccessibilityAuditProbe() {
         continueAfterFailure = true
         let sizes: [(String, [String])] = [

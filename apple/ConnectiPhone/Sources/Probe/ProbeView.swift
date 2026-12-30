@@ -4,11 +4,11 @@ import CoreTransferable
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The latency probe (plan Task 12, decision 17), from the Settings sheet: the talk channel (Off or
-/// a channel the member may talk on), Start/Stop, the last run's numbers, Share JSON (the report as
-/// `connect-probe pair` reads it). Probe mode in the core replaces the mic with the probe and
-/// latches only the chosen channel; Stop, Done or the view going away leaves it (the latch goes,
-/// the mic comes back). Labels and values only.
+/// The latency probe (plan Task 12, decision 17), full screen from the Settings sheet: the talk
+/// channel (Off or a channel the member may talk on), Start/Stop, Share JSON (the report as
+/// `connect-probe pair` reads it) and the last run's numbers. Probe mode in the core replaces the mic
+/// with the probe and latches only the chosen channel; Stop, Done or the view going away leaves it
+/// (the latch goes, the mic comes back). Labels and values only.
 struct ProbeView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var store: PanelStore
@@ -40,7 +40,6 @@ struct ProbeView: View {
                 startStop(theme)
 
                 if let r = model.probeReport {
-                    ProbeNumbers(report: r)
                     ShareLink(
                         item: ProbeFile(json: probeReportJson(report: r)),
                         preview: SharePreview("probe.json")
@@ -56,6 +55,7 @@ struct ProbeView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("probe-share")
+                    ProbeNumbers(report: r)
                 }
             }
             .padding(24)
@@ -78,7 +78,6 @@ struct ProbeView: View {
             Text("Talk")
                 .font(Typeface.label)
                 .foregroundStyle(theme.ink2)
-                .accessibilityHidden(true)
             FlowRow(spacing: 8) {
                 choice(theme, label: "Off", id: "probe-channel-off", channel: nil)
                 ForEach(talkable, id: \.channel) { s in
@@ -86,7 +85,6 @@ struct ProbeView: View {
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Talk")
         }
     }
 
@@ -140,20 +138,21 @@ struct ProbeView: View {
     }
 }
 
-/// The report's numbers, one labelled value per row.
+/// The report's numbers: one labelled value per cell, in as many columns as fit (one or two on an
+/// iPhone, more on an iPad), each cell at least 44 pt tall.
 struct ProbeNumbers: View {
     let report: ProbeReport
     @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8, alignment: .top)], spacing: 8) {
             ForEach(Self.rows(report)) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(row.label)
                         .font(Typeface.label)
                         .foregroundStyle(theme.ink2)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 4)
                     Text(row.value)
                         .font(Typeface.detail)
                         .monospacedDigit()
@@ -161,20 +160,17 @@ struct ProbeNumbers: View {
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(minHeight: 36)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(RoundedRectangle(cornerRadius: 10).fill(theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(row.label)
                 .accessibilityValue(row.value)
                 .accessibilityIdentifier("probe-\(row.id)")
-                if row.id != "path" {
-                    Divider().overlay(theme.line)
-                }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 12).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.line, lineWidth: 1))
     }
 
     struct Row: Identifiable {

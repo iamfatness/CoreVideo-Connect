@@ -599,14 +599,15 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   the audit on every account screen dark and light at the default size and XL); the audit and wait
   helpers are in `UITestSupport.swift`.
   Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
-  Task 12: `Sources/Probe/ProbeView.swift` (Settings > Probe, its own sheet: Talk (Off or a channel the
-  member may talk on, the first by default), Start/Stop (only while live), the last report's numbers
-  (`ProbeNumbers`), Share JSON (`ShareLink` of `ProbeFile`, `probe.json`), Done; Done or the view going
-  away stops the probe, as does the show stopping); `ClientControl` gains `probeStart(talkChannel:)` and
+  Task 12: `Sources/Probe/ProbeView.swift` (Settings > Probe, full screen (a sheet over the iPad's
+  form sheet left the dimmed panel's text and the clipped foot in the audit): Talk (Off or a channel the
+  member may talk on, the first by default), Start/Stop (only while live), Share JSON (`ShareLink` of
+  `ProbeFile`, `probe.json`), the last report's numbers (`ProbeNumbers`: 44 pt cells in adaptive
+  columns), Done; Done or the view going away stops the probe, as does the show stopping); `ClientControl` gains `probeStart(talkChannel:)` and
   `probeStop()`; the preview client latches the probe channel and returns `Fixture.probeReport`
   (`-fixture-probe-report YES` shows it at once); `ProbeUITests` (behaviour in one orientation: default
   channel, Start/Stop, numbers, Share, Done mid-run leaves the talk key unlatched; the audit on the Probe
-  sheet dark and light, default and XL, every orientation).
+  screen dark and light, default and XL, every orientation).
   `apple/scripts/pick-simulators.py` (CI: newest iOS runtime with an iPhone and an iPad) and
   `package-scheme.py` (the package's `-Package` scheme)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over

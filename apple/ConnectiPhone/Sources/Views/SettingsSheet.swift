@@ -48,7 +48,7 @@ struct EarPicker: View {
 
 /// The Settings sheet: the show, Sidetone (on headset routes: the member's own voice in the ear, at
 /// a level), Torch (the tally torch on program; only on a device with one), Probe (the latency
-/// probe, Task 12, in its own sheet), Leave (asks "Leave <show>?"), Sign out when signed in (asks
+/// probe, Task 12, full screen), Leave (asks "Leave <show>?"), Sign out when signed in (asks
 /// "Sign out?"; leaves a signed-in show).
 struct SettingsSheet: View {
     @ObservedObject var model: AppModel
@@ -137,7 +137,7 @@ struct SettingsSheet: View {
             }
             .padding(24)
         }
-        .sheet(isPresented: $probeShown) {
+        .fullScreenCover(isPresented: $probeShown) {
             ProbeView(model: model, store: model.store, done: { probeShown = false })
         }
         .alert(leaveTitle(show), isPresented: $confirming) {
