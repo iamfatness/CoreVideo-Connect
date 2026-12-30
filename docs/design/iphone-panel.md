@@ -148,6 +148,51 @@ Design calls made while building (Task 10):
 - No call duration clock: the snapshot carries no call start time.
 - The Comms ear is on the panel (as the mockups), not in the Settings sheet.
 
+## Sign-in and Your shows (as built in Task 11)
+
+- **Sign in** (mockup "Sign in"; iPhone and iPad, one centred column up to 480 pt that scrolls under
+  large text): "CoreVideo Connect", "Sign in" ("Sign-in failed" in the alert colour after a failure,
+  as the web; the retry is the same two buttons), Google and Microsoft (at least 60 pt), "or", Guest
+  link and JOIN beside it (the field takes the width; one layout at every size, so typing never
+  recreates the field). Google / Microsoft open
+  the system sign-in sheet (`ASWebAuthenticationSession`, sharing Safari's cookies) on the Manage
+  round trip; "Server unavailable" is a status bar. JOIN opens the guest join with the link (it joins
+  at once when the name is known); the guest join has Back. A universal guest link opens the guest
+  join too.
+- **Your shows** (mockup "Shows"; behaviour as the web's `Shows.tsx`; one column up to 640 pt on the
+  iPad): the top bar ("CoreVideo Connect", the person's name, Sign out), "Your shows", then the
+  shows in the Worker's order. A live show is a card with a 2 pt border, the LIVE tag (the word,
+  with a green dot), the org (multi-org only), the name and the full-width JOIN (at least 60 pt). Other
+  shows: the next time ("Today 9:30 PM", else "Sun, Dec 27, 3:00 PM", device locale) and the org
+  (multi-org only) over the name (wrapping under large text), JOIN (at least 84 x 44 pt) beside it
+  when joinable; a show that cannot be joined has no JOIN and a quieter name. "No
+  shows". A Join in flight reads "JOINING" ("STARTING" while the node starts) and disables every
+  Join; a join that stops before it is live shows its status bar here ("Not started" + "Try
+  again", ...). Asked again every 10 s while on screen in the foreground, not while a Join is in
+  flight; an outage keeps the list with "Server unavailable".
+- **Ended sessions:** a session the Worker says is gone (12 h unused, 7 days, revoked) or past its
+  end shows the sign-in card; mid-show (a reconnect's placement answers 401) the panel keeps the
+  "Signed out" bar with "Sign in", which goes to the sign-in card. A Join refused as signed out
+  before it is live shows the sign-in card with a "Signed out" status bar (the web's "Signed out"
+  card); the next sign-in clears it.
+- **Settings sheet** (signed in): Sign out under Leave, asking "Sign out?" (Cancel, Sign out); it
+  leaves a signed-in show first. Sign out keeps guest-link rejoins.
+
+Design calls made while building (Task 11):
+
+- The mockup's Google and Microsoft logos are left out (no brand artwork bundled); the buttons are
+  the provider names.
+- Sign out on Your shows is the mockup's icon button in the top bar (VoiceOver "Sign out"), with no
+  confirmation (as the web); the Settings sheet's Sign out asks first because it can leave a show.
+- The sign-in card's JOIN leads to the existing guest join (link, name) rather than joining from
+  the card, because the mockup's card has no name field. The guest join now scrolls under large
+  text (the audit found its link field could clip).
+- The guest link fields (sign-in card and guest join) have no placeholder: the mockup's
+  "connect.corevideo.io/j#…" placeholder is clipped at large Dynamic Type sizes (the audit), and the
+  "Guest link" label above says what goes there.
+- Upper-case button text is written in upper case rather than through `.textCase`, which upper-cases
+  the VoiceOver label too ("JOIN HARBOUR LIGHTS LIVE").
+
 ## VoiceOver plan
 
 Both layouts expose the same controls with the same names, so an iPad in either orientation reads
@@ -185,8 +230,25 @@ Task 10 adds:
 | Talent IFB chip | "IFB" | who talks | updates frequently | |
 | Settings | "Sidetone", "Sidetone level", "Torch", "Leave" | | switch, adjustable | |
 
+Task 11 adds:
+
+| Control | Label | Value | Traits | Actions |
+| --- | --- | --- | --- | --- |
+| Sign-in title | "Sign in" / "Sign-in failed" | | header | |
+| Providers | "Google", "Microsoft" | | button; not enabled while a sign-in is open | |
+| Guest link (sign-in card) | "Guest link" field; "Join" | | | |
+| Back (guest join) | "Back" | | button | |
+| Your shows | "Your shows" | | header | |
+| Show name | its name | | header | |
+| Show meta | "Today 9:30 PM · Harbour Lights" | | | |
+| Live tag | "Live" | | | |
+| Join | "Join <show>" | "Joining" / "Starting" while in flight | button | |
+| Sign out | "Sign out" | | button | Settings: asks "Sign out?" |
+
 The UI tests run `performAccessibilityAudit()` on the Debug fixtures `panel-busy`, `panel-idle`,
 `panel-talking` and `audio-interrupted` (`PanelUITests.swift`) and on `panel-pro`,
 `panel-tally-program`, `panel-tally-nosignal`, `panel-killed` and `panel-ringing` at the default size
-and at Dynamic Type XL (`ProPanelUITests.swift`), dark and light, on an iPhone and on an iPad in
-landscape and portrait (`apple/ConnectiPhone/UITests/`).
+and at Dynamic Type XL (`ProPanelUITests.swift`), and on `signin` (and its failed state),
+`shows-mixed`, `shows-single`, `shows-empty` and `signed-out-reconnect` at both sizes
+(`ShowsUITests.swift`; also the guest join), dark and light, on an iPhone and on an iPad in landscape and portrait
+(`apple/ConnectiPhone/UITests/`).

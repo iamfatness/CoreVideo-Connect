@@ -38,7 +38,7 @@ enum PanelStatus {
             out.append(StatusItem(id: "link", text: "Reconnecting", detail: "\(attempt)", tone: .warn))
         case .stopped(let reason):
             if let text = reason.label {
-                out.append(StatusItem(id: "link", text: text, action: reason.retryLabel))
+                out.append(StatusItem(id: "link", text: text, action: reason.panelAction))
             }
         default:
             break

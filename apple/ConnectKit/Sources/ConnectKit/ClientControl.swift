@@ -5,6 +5,8 @@ import ConnectCore
 /// preview client. `ConnectClient` conforms as generated.
 public protocol ClientControl: AnyObject {
     func joinGuest(code: String, name: String, rejoin: String?)
+    /// Joins `show` with the app session (Task 11; every reconnect places again with it).
+    func joinSignedIn(appSession: String, show: String)
     func input(e: PanelInput)
     func setMic(available: Bool)
     /// The Comms ear (Both, or the whole output folded to one ear).

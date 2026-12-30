@@ -182,6 +182,11 @@ enum Typeface {
     static let field = Font.system(.body, design: .default, weight: .medium)
     static let brand = Font.system(.title3, design: .default, weight: .bold).width(.condensed)
     static let title = Font.system(.largeTitle, design: .default, weight: .bold).width(.condensed)
+    /// Task 11: the sign-in providers, the show names on Your shows (live card, row) and the large JOIN.
+    static let provider = Font.system(.headline, design: .default, weight: .bold)
+    static let showLive = Font.system(.title2, design: .default, weight: .bold).width(.condensed)
+    static let showRow = Font.system(.title3, design: .default, weight: .bold).width(.condensed)
+    static let joinLarge = Font.system(.title3, design: .default, weight: .bold).width(.condensed)
 }
 
 /// The listen level as the mockup shows it: 0 to 100 over the node's -60 to +6 dB.

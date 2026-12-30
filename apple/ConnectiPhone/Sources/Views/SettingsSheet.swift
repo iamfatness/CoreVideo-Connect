@@ -48,13 +48,15 @@ struct EarPicker: View {
 
 /// The Settings sheet: the show, Sidetone (on headset routes: the member's own voice in the ear, at
 /// a level), Torch (the tally torch on program; only on a device with one), Leave (asks
-/// "Leave <show>?").
+/// "Leave <show>?"), Sign out when signed in (asks "Sign out?"; leaves a signed-in show).
 struct SettingsSheet: View {
     @ObservedObject var model: AppModel
     let show: String
     let leave: () -> Void
+    let signOut: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var confirming = false
+    @State private var confirmingSignOut = false
 
     var body: some View {
         let theme = Theme.of(scheme)
@@ -92,6 +94,26 @@ struct SettingsSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Leave")
                 .accessibilityIdentifier("leave")
+
+                if model.account.appSession != nil {
+                    Button { confirmingSignOut = true } label: {
+                        Text("Sign out")
+                            .font(Typeface.status)
+                            .textCase(.uppercase)
+                            .tracking(0.8)
+                            .foregroundStyle(theme.ink)
+                            .frame(maxWidth: .infinity, minHeight: 56)
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.line, lineWidth: 2))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Sign out")
+                    .accessibilityIdentifier("sign-out")
+                    .alert("Sign out?", isPresented: $confirmingSignOut) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Sign out", role: .destructive, action: signOut)
+                    }
+                }
             }
             .padding(24)
         }
