@@ -599,11 +599,13 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   the audit on every account screen dark and light at the default size and XL); the audit and wait
   helpers are in `UITestSupport.swift`.
   Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
-  Task 12: `Sources/Probe/ProbeView.swift` (Settings > Probe, full screen (a sheet over the iPad's
+  Task 12: `Sources/Probe/ProbeView.swift` (Settings > Probe, a button over the header's trailing edge so
+  the sheet keeps its height (a row of its own grew the iPad's medium sheet and `testTorchOnlyWhenEnabled`'s
+  tap stopped landing), opening full screen (a sheet over the iPad's
   form sheet left the dimmed panel's text and the clipped foot in the audit): Talk (Off or a channel the
   member may talk on, the first by default), Start/Stop (only while live), Share JSON (`ShareLink` of
-  `ProbeFile`, `probe.json`), the last report's numbers (`ProbeNumbers`: 44 pt cells in adaptive
-  columns), Done; Done or the view going away stops the probe, as does the show stopping); `ClientControl` gains `probeStart(talkChannel:)` and
+  `ProbeFile`, `probe.json`), the last report's numbers (`ProbeNumbers`: full-width 44 pt rows; an
+  adaptive `LazyVGrid` failed the audit's Dynamic Type and clipping checks), Done; Done or the view going away stops the probe, as does the show stopping); `ClientControl` gains `probeStart(talkChannel:)` and
   `probeStop()`; the preview client latches the probe channel and returns `Fixture.probeReport`
   (`-fixture-probe-report YES` shows it at once); `ProbeUITests` (behaviour in one orientation: default
   channel, Start/Stop, numbers, Share, Done mid-run leaves the talk key unlatched; the audit on the Probe

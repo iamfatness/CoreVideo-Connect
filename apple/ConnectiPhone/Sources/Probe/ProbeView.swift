@@ -138,21 +138,22 @@ struct ProbeView: View {
     }
 }
 
-/// The report's numbers: one labelled value per cell, in as many columns as fit (one or two on an
-/// iPhone, more on an iPad), each cell at least 44 pt tall.
+/// The report's numbers: one labelled value per full-width row, each at least 44 pt tall. (An
+/// adaptive grid failed the audit: a lazy grid's text did not follow Dynamic Type, and narrow cells
+/// clipped a label at large sizes.)
 struct ProbeNumbers: View {
     let report: ProbeReport
     @Environment(\.theme) private var theme
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8, alignment: .top)], spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(Self.rows(report)) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(row.label)
                         .font(Typeface.label)
                         .foregroundStyle(theme.ink2)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 8)
                     Text(row.value)
                         .font(Typeface.detail)
                         .monospacedDigit()

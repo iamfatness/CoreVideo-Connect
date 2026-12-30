@@ -64,11 +64,16 @@ struct SettingsSheet: View {
         let theme = Theme.of(scheme)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                // Probe sits over the header's trailing edge, so the sheet keeps its height (a row of
+                // its own made the iPad's medium sheet taller, and a tap on Torch then missed).
                 Text(show)
                     .font(Typeface.showName)
                     .foregroundStyle(theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.trailing, 96)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
+                    .overlay(alignment: .topTrailing) { probeButton(theme) }
 
                 sidetone(theme)
 
@@ -82,24 +87,6 @@ struct SettingsSheet: View {
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("torch")
                 }
-
-                Button { probeShown = true } label: {
-                    HStack {
-                        Text("Probe")
-                            .font(Typeface.label)
-                            .foregroundStyle(theme.ink)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(Typeface.keyState)
-                            .foregroundStyle(theme.ink3)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Probe")
-                .accessibilityIdentifier("probe")
 
                 Button(role: .destructive) { confirming = true } label: {
                     Text("Leave")
@@ -147,6 +134,28 @@ struct SettingsSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.ground.ignoresSafeArea())
         .environment(\.theme, theme)
+    }
+
+    /// Probe (Task 12): opens the latency probe full screen.
+    private func probeButton(_ theme: Theme) -> some View {
+        Button { probeShown = true } label: {
+            HStack(spacing: 4) {
+                Text("Probe")
+                    .font(Typeface.label)
+                    .foregroundStyle(theme.ink)
+                Image(systemName: "chevron.right")
+                    .font(Typeface.keyState)
+                    .foregroundStyle(theme.ink3)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offset(y: -8)
+        .accessibilityLabel("Probe")
+        .accessibilityIdentifier("probe")
     }
 
     @ViewBuilder private func sidetone(_ theme: Theme) -> some View {
