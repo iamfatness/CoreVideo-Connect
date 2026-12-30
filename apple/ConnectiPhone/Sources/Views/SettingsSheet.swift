@@ -47,8 +47,9 @@ struct EarPicker: View {
 }
 
 /// The Settings sheet: the show, Sidetone (on headset routes: the member's own voice in the ear, at
-/// a level), Torch (the tally torch on program; only on a device with one), Leave (asks
-/// "Leave <show>?"), Sign out when signed in (asks "Sign out?"; leaves a signed-in show).
+/// a level), Torch (the tally torch on program; only on a device with one), Probe (the latency
+/// probe, Task 12, in its own sheet), Leave (asks "Leave <show>?"), Sign out when signed in (asks
+/// "Sign out?"; leaves a signed-in show).
 struct SettingsSheet: View {
     @ObservedObject var model: AppModel
     let show: String
@@ -57,6 +58,7 @@ struct SettingsSheet: View {
     @Environment(\.colorScheme) private var scheme
     @State private var confirming = false
     @State private var confirmingSignOut = false
+    @State private var probeShown = false
 
     var body: some View {
         let theme = Theme.of(scheme)
@@ -80,6 +82,24 @@ struct SettingsSheet: View {
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("torch")
                 }
+
+                Button { probeShown = true } label: {
+                    HStack {
+                        Text("Probe")
+                            .font(Typeface.label)
+                            .foregroundStyle(theme.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(Typeface.keyState)
+                            .foregroundStyle(theme.ink3)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Probe")
+                .accessibilityIdentifier("probe")
 
                 Button(role: .destructive) { confirming = true } label: {
                     Text("Leave")
@@ -116,6 +136,9 @@ struct SettingsSheet: View {
                 }
             }
             .padding(24)
+        }
+        .sheet(isPresented: $probeShown) {
+            ProbeView(model: model, store: model.store, done: { probeShown = false })
         }
         .alert(leaveTitle(show), isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}

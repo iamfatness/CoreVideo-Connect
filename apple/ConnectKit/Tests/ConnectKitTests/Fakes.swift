@@ -38,6 +38,11 @@ final class FakeClient: ClientControl {
     func audioInterrupted(began: Bool) { add("interrupted(\(began))") }
     func routeChanged(route: Route, lostPrevious: Bool) { add("route(\(route),\(lostPrevious))") }
     func leave() { add("leave") }
+    func probeStart(talkChannel: UInt16?) { add("probeStart(\(talkChannel.map { "\($0)" } ?? "-"))") }
+    func probeStop() -> ProbeReport? {
+        add("probeStop")
+        return nil
+    }
 }
 
 @MainActor

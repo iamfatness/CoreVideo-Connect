@@ -80,6 +80,11 @@ final class AppModel: ObservableObject {
     }
     /// The torch is lit now.
     @Published private(set) var torchLit = false
+    /// The latency probe (Task 12): running, its talk channel (nil = Off), the last run's report.
+    @Published private(set) var probing = false
+    @Published var probeChannel: UInt16?
+    @Published var probeReport: ProbeReport?
+    private var probeChannelSet = false
     /// The panel's identity: bumped only by the Debug fixture `-fixture-rebuild-on-press` to rebuild
     /// the layout mid-hold, as a rotation or a Split View resize does (always 0 in a show).
     @Published var layoutGeneration = 0
@@ -294,6 +299,37 @@ final class AppModel: ObservableObject {
         backend?.client.leave()
     }
 
+    // MARK: - Probe
+
+    /// A probe can start: live, none running.
+    var canProbe: Bool {
+        if case .live = store.state { return !probing }
+        return false
+    }
+
+    /// The probe's talk channel on first open: the first channel the member may talk on.
+    func defaultProbeChannel() {
+        guard !probeChannelSet else { return }
+        probeChannelSet = true
+        probeChannel = store.panel?.strips.first(where: \.talkAllowed)?.channel
+    }
+
+    func startProbe() {
+        guard canProbe, let client = backend?.client else { return }
+        probeReport = nil
+        client.probeStart(talkChannel: probeChannel)
+        probing = true
+    }
+
+    /// Leaves probe mode (Stop, Done, the view going away, the show stopping); keeps the report.
+    func stopProbe() {
+        guard probing else { return }
+        probing = false
+        if let r = backend?.client.probeStop() {
+            probeReport = r
+        }
+    }
+
     func input(_ e: PanelInput) {
         backend?.client.input(e: e)
     }
@@ -413,6 +449,7 @@ final class AppModel: ObservableObject {
             everLive = true
             joiningShow = nil
         case .stopped(let reason):
+            stopProbe()
             backend?.audio.stop()
             tally = nil
             updateTorch()
