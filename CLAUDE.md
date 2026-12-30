@@ -399,7 +399,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   outlives probe mode (keys refused while probing, unlatched by stop and by leave). Unit tests: `pair_*`,
   `node_clock_mapping_subtracts_input_latency_adds_output_latency`, and `audio::tap` (probe frames
   only, emissions to the sample, a straddling frame is not a probe frame, stale release ignored, render
-  tap marks)
+  tap marks); `tests/audio.rs` `probe_mode_never_allocates_on_the_io_callbacks` (60 s in probe mode
+  through the C ABI: zero allocations, 30 bursts, every callback tapped)
   Task 7, `examples/core-testnode.rs` (dev only, builds with the dev-dependencies, so it trusts the
   committed test key; loopback only): `run_for_test` with a two-channel show (guest `mb_c1` talks and
   listens on 1, listens on 2) and an axum `POST /api/guest` answering `{node, token, ice: []}` with a

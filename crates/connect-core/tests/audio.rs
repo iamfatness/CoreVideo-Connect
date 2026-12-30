@@ -790,6 +790,57 @@ fn render_callback_never_allocates() {
     assert_eq!(allocs, 0, "allocations on the IO thread");
 }
 
+/// Probe mode (Task 12) on the IO callbacks: the generator replacing the capture and the render
+/// tap recording the output allocate nothing either (60 s, so a burst and a tap of every callback).
+#[test]
+fn probe_mode_never_allocates_on_the_io_callbacks() {
+    let (mut pipe, cap, ren, mut tap) = AudioPipe::with_tap(JitterConfig::DEFAULT);
+    let sw = tap.switch();
+    let generation = sw.arm();
+    let mut cc = CcAudio::new(cap, ren);
+    let a: *mut CcAudio = &mut *cc;
+    let mut enc = down_encoder();
+    let tone: Vec<f32> = (0..FRAME)
+        .map(|i| (0.2 * (TAU * 440.0 * i as f64 / f64::from(RATE)).sin()) as f32)
+        .collect();
+    let packet = encode_stereo(&mut enc, &tone);
+    let mic = vec![0.1f32; 240];
+    let mut out = vec![0.0f32; 2 * 240];
+    let mut block = Vec::with_capacity(4 * RATE as usize);
+    let (mut allocs, mut k, mut emits, mut marks) = (0, 0u32, 0, 0);
+    for cycle in 0..12_000u32 {
+        if cycle % 2 == 0 {
+            pipe.push_packet(k as u16, k * 480, &packet);
+            k += 1;
+        }
+        pipe.fill();
+        let host = u64::from(cycle) * 5_000_000;
+        allocs += allocations_in(|| {
+            // SAFETY: `a` points at the live CcAudio; this thread is its only caller; the buffers
+            // hold 240 and 480 samples.
+            unsafe {
+                cc_audio_capture(a, mic.as_ptr(), 240, host);
+                cc_audio_render(a, out.as_mut_ptr(), 240, host);
+            }
+        });
+        while let Some(f) = pipe.take_frame() {
+            assert!(f.probe, "a mic frame in probe mode");
+        }
+        while tap.pop_emit().is_some() {
+            emits += 1;
+        }
+        while tap.pop_block(&mut block).is_some() {
+            marks += 1;
+            block.clear();
+        }
+    }
+    assert!(sw.generating(generation));
+    assert_eq!(emits, 30, "a burst every 2 s from 0.5 s");
+    assert_eq!(marks, 12_000, "every render callback tapped");
+    assert_eq!(tap.drops(), 0);
+    assert_eq!(allocs, 0, "allocations on the IO thread in probe mode");
+}
+
 #[test]
 fn softdevice_plays_through_playout() {
     let p = SignalParams {
