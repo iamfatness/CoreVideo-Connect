@@ -958,7 +958,12 @@ fn uplink_loop(up: &mut UplinkSide, shared: &NetShared, frames: &Sender<UpFrame>
     while !shared.stop.load(Ordering::Acquire) {
         while let Some(f) = up.take_frame() {
             k += 1;
-            if !shared.tx.load(Ordering::Acquire) || !shared.connected.load(Ordering::Acquire) {
+            // Probe mode first: leaving it turns tx off before the mic is back (Release), so a
+            // mic frame seen as sendable here always sees that tx (Acquire).
+            if !up.sendable(&f)
+                || !shared.tx.load(Ordering::Acquire)
+                || !shared.connected.load(Ordering::Acquire)
+            {
                 continue;
             }
             let n = enc.encode(&f.pcm, &mut out);

@@ -60,6 +60,10 @@ impl Playout {
     /// period (the largest render callback of the last ~1 s, at least 5 ms). One frame per pop, so a fill
     /// never pops more than the device is about to play; nothing before the stream has primed.
     pub fn fill(&mut self, ring: &mut Producer<f32>) {
+        // For the probe report (Task 12): the target as of this fill.
+        self.ctl
+            .jitter_target_ms
+            .store(self.jitter.target_ms(), Ordering::Relaxed);
         let period =
             (self.ctl.period_frames.load(Ordering::Relaxed) as usize).max(MIN_QUEUED_FRAMES);
         let capacity = ring.buffer().capacity();

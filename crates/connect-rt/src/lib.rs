@@ -110,6 +110,29 @@ pub fn realtime_thread() -> bool {
     false
 }
 
+/// Apple: the Mach host clock now in nanoseconds (`mach_absolute_time` scaled by the timebase),
+/// the clock of an IO cycle's `AudioTimeStamp.mHostTime` (ConnectKit's `cc_host_ns` scales it the
+/// same way). None when the timebase is unavailable.
+#[cfg(target_vendor = "apple")]
+pub fn mach_host_ns() -> Option<u64> {
+    let mut tb = mach2::mach_time::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: writes the timebase into `tb`, which outlives the call.
+    let r = unsafe { mach2::mach_time::mach_timebase_info(&mut tb) };
+    if r != 0 || tb.numer == 0 || tb.denom == 0 {
+        return None;
+    }
+    // SAFETY: no arguments; reads the host clock.
+    let t = unsafe { mach2::mach_time::mach_absolute_time() };
+    let (n, d) = (u64::from(tb.numer), u64::from(tb.denom));
+    Some((t / d) * n + (t % d) * n / d)
+}
+
+/// No Mach host clock off Apple platforms.
+#[cfg(not(target_vendor = "apple"))]
+pub fn mach_host_ns() -> Option<u64> {
+    None
+}
+
 /// Sleeps until an absolute deadline, spinning the last `spin_us` microseconds. Returns at once
 /// when the deadline has passed.
 pub fn sleep_until(deadline: Instant, spin_us: u64) {

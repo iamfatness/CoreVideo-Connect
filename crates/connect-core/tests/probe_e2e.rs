@@ -3,11 +3,12 @@
 //! fresh test tokens) and driven by a software device on its `AudioPort` through the C ABI
 //! (`PortDevice`, 240-frame cycles on absolute deadlines, a 440 Hz "mic" that must never be sent).
 //!
-//! Show: channels 1 and 2. `mb_pa` talks on 1 and listens on 2; `mb_pb` talks on 2 and listens on
-//! 1. A probes on 1, B on 2 a second later (a 1000 ms phase), each recording the other; both run
-//! about 60 s, then `pair` gives each direction (decision 17's model: emitted = capture host time
-//! of the onset - input latency, heard = render host time + output latency, both on the node's
-//! clock). Budget: `core_path_p95_ms` from `tests/latency-budget.toml` (WIRED jitter, 5 ms device).
+//! Show: channels 1 and 2. `mb_pa` talks on channel 1 and listens on 2; `mb_pb` talks on 2 and
+//! listens on 1. A probes on 1, B on 2 a second later (a 1000 ms phase), each recording the other;
+//! both run about 60 s, then `pair` gives each direction (decision 17's model: emitted = capture
+//! host time of the onset - input latency, heard = render host time + output latency, both on the
+//! node's clock). Budget: `core_path_p95_ms` from `tests/latency-budget.toml` (WIRED jitter, 5 ms
+//! device).
 
 #[path = "../../connect-server/tests/common/mod.rs"]
 mod common;

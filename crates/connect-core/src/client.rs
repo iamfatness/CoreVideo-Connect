@@ -19,6 +19,13 @@
 //! panel keeps the listens (on and level) and feed listens it held, and tells the node; keys never
 //! survive a reconnect. A lost audio route or an interruption releases every key; during an
 //! interruption the panel is listen-only.
+//!
+//! Probe mode (Task 12, [`crate::probe`]): `probe_start` releases every key, replaces the capture
+//! with the chirp probe (the mic is never sent: the uplink sends only probe frames while it is on)
+//! and records the output; once the capture is the probe it latches talk on the chosen channel
+//! only (again after a reconnect; never after a route loss, an interruption or a mic kill), and
+//! refuses every other key. `probe_stop` (or leaving) releases every key, then gives the capture
+//! back to the mic; the latch never outlives probe mode.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
@@ -32,11 +39,12 @@ use url::Url;
 
 use crate::api::{GIVE_UP, PlaceError, PlaceStatus, Worker};
 use crate::audio::ffi::{self, CcAudio};
-use crate::audio::{AudioPipe, Ear, JitterConfig};
+use crate::audio::{AudioPipe, Ear, JitterConfig, ProbeSwitch, ProbeTap};
 use crate::panel::{
-    Mic, PanelEvent, PanelInput, PanelSnapshot, PanelState, outbound, reduce, ringing_from,
+    Mic, PanelEvent, PanelInput, PanelSnapshot, PanelState, Talk, outbound, reduce, ringing_from,
     snapshot, tx_enabled,
 };
+use crate::probe::{ProbeFeed, ProbeReport, ProbeRun};
 use crate::session::{JoinError, MediaOptions, MediaPath, Session, SessionEvent, TestNet, Welcome};
 
 /// The listener sees a new snapshot at most this often.
@@ -59,6 +67,14 @@ pub enum Route {
 }
 
 impl Route {
+    fn name(self) -> &'static str {
+        match self {
+            Route::Headset => "headset",
+            Route::Speaker => "speaker",
+            Route::Bluetooth => "bluetooth",
+        }
+    }
+
     fn cc(self) -> u32 {
         match self {
             Route::Headset => ffi::CC_ROUTE_HEADSET,
@@ -75,6 +91,27 @@ pub enum NetworkKind {
     WiFi,
     Cellular,
     Other,
+}
+
+impl NetworkKind {
+    fn name(self) -> &'static str {
+        match self {
+            NetworkKind::Wired => "wired",
+            NetworkKind::WiFi => "wifi",
+            NetworkKind::Cellular => "cellular",
+            NetworkKind::Other => "other",
+        }
+    }
+}
+
+fn path_name(p: Option<MediaPath>) -> &'static str {
+    match p {
+        Some(MediaPath::Direct) => "direct",
+        Some(MediaPath::RelayUdp) => "relay-udp",
+        Some(MediaPath::RelayTcp) => "relay-tcp",
+        Some(MediaPath::RelayTls) => "relay-tls",
+        None => "",
+    }
 }
 
 /// Why the client stopped. The client is idle afterwards and a new `join_*` starts over; the app
@@ -229,6 +266,19 @@ enum Cmd {
     Interrupted(bool),
     Route { route: Route, lost: bool },
     Leave,
+    ProbeStart(Option<u16>),
+    ProbeStop,
+}
+
+/// The probe tap while no probe runs, or the run holding it.
+#[derive(Default)]
+struct ProbeHome {
+    tap: Option<ProbeTap>,
+    run: Option<ProbeRun>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(uniffi::Object)]
@@ -236,6 +286,7 @@ pub struct ConnectClient {
     cmds: UnboundedSender<Cmd>,
     port: Arc<AudioPort>,
     view: Arc<TestView>,
+    probe: Arc<Mutex<ProbeHome>>,
     rt: Option<tokio::runtime::Runtime>,
 }
 
@@ -314,14 +365,24 @@ impl ConnectClient {
         self.cmd(Cmd::Leave);
     }
 
-    /// Probe mode (Task 12): not yet.
+    /// Probe mode (Task 12): every key off, the capture replaced by the chirp probe (the mic is
+    /// never sent), the output recorded for the report; `talk_channel` is latched once the
+    /// capture is the probe, and every other key is refused. Only while live; ignored while a
+    /// probe runs or its report has not been taken.
     pub fn probe_start(&self, talk_channel: Option<u16>) {
-        let _ = talk_channel;
+        self.cmd(Cmd::ProbeStart(talk_channel));
     }
 
-    /// Probe mode (Task 12): not yet.
-    pub fn probe_stop(&self) -> Option<crate::probe::ProbeReport> {
-        None
+    /// Leaves probe mode (the probe's key off, then the mic back on the capture) and returns the
+    /// run's report; None when no probe ran. Blocks while the last ~4 s of output are searched.
+    pub fn probe_stop(&self) -> Option<ProbeReport> {
+        let run = lock(&self.probe).run.take();
+        self.cmd(Cmd::ProbeStop);
+        let (tap, report) = run?.finish();
+        if let Some(t) = tap {
+            lock(&self.probe).tap = Some(t);
+        }
+        report
     }
 }
 
@@ -343,9 +404,14 @@ impl ConnectClient {
             .enable_all()
             .build()
             .unwrap_or_else(|e| panic!("start the client runtime: {e}"));
-        let (pipe, capture, render) = AudioPipe::new(JitterConfig::DEFAULT);
+        let (pipe, capture, render, tap) = AudioPipe::with_tap(JitterConfig::DEFAULT);
         let port = Arc::new(AudioPort::new(CcAudio::new(capture, render)));
         let view = Arc::new(TestView::default());
+        let switch = tap.switch();
+        let probe = Arc::new(Mutex::new(ProbeHome {
+            tap: Some(tap),
+            run: None,
+        }));
         let (cmds, cmd_rx) = unbounded_channel();
         let (up, up_rx) = unbounded_channel();
         let origin = Url::parse(origin.trim()).map_err(|_| PlaceError::InsecureOrigin);
@@ -376,12 +442,16 @@ impl ConnectClient {
             state: None,
             ring_on: false,
             broken: false,
+            probe: probe.clone(),
+            switch,
+            probing: None,
         };
         rt.spawn(task.run(cmd_rx, up_rx));
         Arc::new(ConnectClient {
             cmds,
             port,
             view,
+            probe,
             rt: Some(rt),
         })
     }
@@ -415,10 +485,10 @@ impl ConnectClient {
         self.view.tx.load(Ordering::Acquire)
     }
 
-    /// Test only: a probe is running (Task 12: not yet).
+    /// Test only: a probe is running (started and not yet stopped).
     #[doc(hidden)]
     pub fn test_probing(&self) -> bool {
-        false
+        lock(&self.probe).run.is_some()
     }
 }
 
@@ -531,6 +601,38 @@ struct ClientTask {
     ring_on: bool,
     /// The pipe was lost to a panic: no join can run again.
     broken: bool,
+    probe: Arc<Mutex<ProbeHome>>,
+    switch: ProbeSwitch,
+    probing: Option<ProbeMode>,
+}
+
+/// Probe mode as the client task runs it.
+struct ProbeMode {
+    channel: Option<u16>,
+    generation: u32,
+    /// Latch `channel` once the capture is the probe (set at the start and by every `Live`).
+    latch_pending: bool,
+    feed: Arc<Mutex<ProbeFeed>>,
+}
+
+/// Inputs refused in probe mode: anything that could key the member (the probe's own latch is the
+/// client's).
+fn keys_on(i: &PanelInput) -> bool {
+    use PanelInput as I;
+    matches!(
+        i,
+        I::Press { .. }
+            | I::Latch { .. }
+            | I::IfbPress { .. }
+            | I::IfbLatch { .. }
+            | I::AllPress
+            | I::AllLatch
+            | I::ReplyPress
+            | I::CallPress { .. }
+            | I::CallStart { .. }
+            | I::CallAnswer { .. }
+            | I::FeedPublish { .. }
+    )
 }
 
 impl ClientTask {
@@ -607,6 +709,9 @@ impl ClientTask {
         match c {
             Cmd::Join(t) => self.join(t),
             Cmd::Input(i) => {
+                if self.probing.is_some() && keys_on(&i) {
+                    return;
+                }
                 let at = self.now_ms();
                 self.apply(PanelEvent::input(i, at));
             }
@@ -658,6 +763,101 @@ impl ClientTask {
             }
             Cmd::NetworkChanged => self.network_changed(),
             Cmd::Leave => self.leave(),
+            Cmd::ProbeStart(ch) => self.probe_start(ch),
+            Cmd::ProbeStop => self.probe_stop(),
+        }
+    }
+
+    fn probe_feed(&self) -> ProbeFeed {
+        let s = self.session();
+        ProbeFeed {
+            clock: s.map(Session::node_clock),
+            route: self.route.name().into(),
+            network: self.network.name().into(),
+            media_path: path_name(s.and_then(Session::media_path)).into(),
+        }
+    }
+
+    fn probe_start(&mut self, channel: Option<u16>) {
+        if self.probing.is_some() || self.session().is_none() {
+            return;
+        }
+        let home = self.probe.clone();
+        let mut home = lock(&home);
+        if home.run.is_some() {
+            return;
+        }
+        let Some(tap) = home.tap.take() else {
+            return;
+        };
+        // Every key off before the capture changes hands.
+        self.apply(PanelEvent::ReleaseAll);
+        let run = ProbeRun::start(tap, self.probe_feed());
+        self.probing = Some(ProbeMode {
+            channel,
+            generation: run.generation,
+            latch_pending: channel.is_some(),
+            feed: run.feed.clone(),
+        });
+        home.run = Some(run);
+    }
+
+    /// Out of probe mode: every key off (the probe's latch), then the mic back on the capture.
+    fn probe_off(&mut self) {
+        if let Some(p) = self.probing.take() {
+            self.apply(PanelEvent::ReleaseAll);
+            self.set_tx(false);
+            self.switch.release(p.generation);
+        }
+    }
+
+    /// Out of probe mode with the session going: the mic back on the capture.
+    fn probe_release(&mut self) {
+        if let Some(p) = self.probing.take() {
+            self.switch.release(p.generation);
+        }
+    }
+
+    fn probe_stop(&mut self) {
+        self.probe_off();
+        // A run started after `probe_stop` looked (its start was still queued) stops too.
+        let stale = lock(&self.probe).run.take();
+        if let Some(run) = stale {
+            let (tap, _) = run.finish();
+            if let Some(t) = tap {
+                lock(&self.probe).tap = Some(t);
+            }
+        }
+    }
+
+    /// Each tick in probe mode: the feed, and the latch once the capture is the probe.
+    fn probe_tick(&mut self) {
+        let Some(p) = &self.probing else {
+            return;
+        };
+        if self.session().is_some() {
+            let f = self.probe_feed();
+            *lock(&p.feed) = f;
+        }
+        let Some(ch) = p.channel else {
+            return;
+        };
+        if !p.latch_pending
+            || self.session().is_none()
+            || self.mic() != Mic::Ok
+            || !self.switch.generating(p.generation)
+        {
+            return;
+        }
+        if let Some(p) = &mut self.probing {
+            p.latch_pending = false;
+        }
+        let latched = self
+            .panel
+            .as_ref()
+            .is_some_and(|s| s.talk.get(&ch) == Some(&Talk::Latched));
+        if !latched {
+            self.apply(PanelEvent::Latch { channel: ch });
         }
     }
 
@@ -698,12 +898,17 @@ impl ClientTask {
         self.pending = None;
         self.debounce = None;
         match &self.phase {
-            Phase::Idle | Phase::Stopped => return,
+            Phase::Idle | Phase::Stopped => {
+                self.probe_release();
+                return;
+            }
             // Every key off at the node before the socket closes.
             Phase::Live { .. } => self.apply(PanelEvent::ReleaseAll),
             Phase::Attempting { cancel, .. } => cancel.cancel(),
         }
         self.set_tx(false);
+        // Every key off first, then the mic back on the capture.
+        self.probe_release();
         if let Phase::Live { session, .. } = std::mem::replace(&mut self.phase, Phase::Stopped) {
             self.close(session);
         }
@@ -727,6 +932,7 @@ impl ClientTask {
     fn stop(&mut self, reason: StopReason) {
         self.debounce = None;
         self.set_tx(false);
+        self.probe_release();
         if let Phase::Live { session, .. } = std::mem::replace(&mut self.phase, Phase::Stopped) {
             self.close(session);
         }
@@ -905,6 +1111,10 @@ impl ClientTask {
         self.dirty = true;
         self.ring_on = false;
         self.phase = Phase::Live { id, session };
+        // Probe mode survives a reconnect: its key latches again on the new session.
+        if let Some(p) = &mut self.probing {
+            p.latch_pending = p.channel.is_some();
+        }
         self.emit(ClientState::Live { path });
     }
 
@@ -958,6 +1168,7 @@ impl ClientTask {
         self.ticks = self.ticks.wrapping_add(1);
         let floor = self.session().map_or(0, Session::jitter_floor_ms);
         self.view.live_floor.store(floor, Ordering::Release);
+        self.probe_tick();
         let Some(p) = &self.panel else {
             return;
         };
