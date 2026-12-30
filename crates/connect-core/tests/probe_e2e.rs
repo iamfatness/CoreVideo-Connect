@@ -120,7 +120,7 @@ impl Side {
         Mock::given(method("POST"))
             .and(path("/api/guest"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "node": format!("ws://{}/ws", node.ws),
+                "node": format!("http://{}", node.ws),
                 "token": common::token(id),
                 "ice": [],
             })))
@@ -232,22 +232,42 @@ fn misses(talker: &ProbeReport, listener: &ProbeReport) -> String {
     )
 }
 
-fn check(dir: &str, s: &PairStats, why: &str, budget: f64) {
+/// One direction against the budget. Every failure names the listener's jitter target and render
+/// underruns, which move the result in 10 ms steps.
+fn check(dir: &str, s: &PairStats, listener: &ProbeReport, why: &str, budget: f64) {
+    let cause = format!(
+        "listener jitter p95 {} ms, render underruns {}",
+        listener.jitter_target_ms_p95, listener.underruns
+    );
     println!(
-        "{dir}: n {} missed {} p50 {:.2} ms p95 {:.2} ms max {:.2} ms (budget p95 {budget} ms); {why}",
+        "{dir}: n {} missed {} p50 {:.2} ms p95 {:.2} ms max {:.2} ms (budget p95 {budget} ms); \
+         {cause}; {why}",
         s.n, s.missed, s.p50_ms, s.p95_ms, s.max_ms
     );
-    assert!(s.n >= 27, "{dir}: {} bursts paired, want >= 27", s.n);
+    assert!(
+        s.n >= 27,
+        "{dir}: {} bursts paired, want >= 27; {cause}",
+        s.n
+    );
     let total = f64::from(s.n + s.missed);
     assert!(
         f64::from(s.missed) <= 0.10 * total,
-        "{dir}: {} of {total} missed",
+        "{dir}: {} of {total} missed; {cause}; {why}",
         s.missed
     );
     assert!(
         s.p95_ms <= budget,
-        "{dir}: p95 {:.2} ms over {budget} ms",
+        "{dir}: p95 {:.2} ms over {budget} ms; {cause}",
         s.p95_ms
+    );
+    // Task 12 review I1: the listener's jitter drains back after an underrun. A drain to the WIRED
+    // floor underruns on the next pop (fix round 1), so the floor + 10 is the path's steady target;
+    // more means the target stuck high and the run measured that, not the speech path.
+    let ceiling = f64::from(JitterConfig::WIRED.min_ms + 10);
+    assert!(
+        listener.jitter_target_ms_p95 <= ceiling,
+        "{dir}: listener jitter p95 {} ms over {ceiling} ms; {cause}",
+        listener.jitter_target_ms_p95
     );
 }
 
@@ -283,8 +303,8 @@ async fn probe_pairs_both_directions_within_budget() {
         assert!(r.seconds >= RUN.as_secs_f64());
     }
     let budget = core_budget_ms();
-    check("A -> B", &pair(&ra, &rb), &misses(&ra, &rb), budget);
-    check("B -> A", &pair(&rb, &ra), &misses(&rb, &ra), budget);
+    check("A -> B", &pair(&ra, &rb), &rb, &misses(&ra, &rb), budget);
+    check("B -> A", &pair(&rb, &ra), &ra, &misses(&rb, &ra), budget);
 }
 
 /// Probe mode keys only its channel, refuses every other key, and its latch never outlives it.

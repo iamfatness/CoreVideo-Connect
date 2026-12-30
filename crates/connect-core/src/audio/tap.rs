@@ -26,6 +26,12 @@ const EMIT_SLOTS: usize = 64;
 const TAP_SAMPLES: usize = 2 * RATE as usize;
 /// Mark ring: one per render callback, 2 s of 1 ms callbacks.
 const MARK_SLOTS: usize = 2048;
+/// The drain level of a device recording a probe (Task 12 review I1): 5 dB over the probe's
+/// -45 dBFS bed and far under its -12 dBFS bursts, so only bed frames drain. Through the Opus
+/// chain the bed decodes to about -51 dBFS, right at `QUIET_DBFS` (-50, the level speech drains
+/// at in its pauses), so without this level whether a probe drains at all depends on the codec
+/// build; with it the probe drains as speech does.
+pub const PROBE_QUIET_DBFS: f32 = -40.0;
 /// Largest block the generator writes at once (the C ABI's largest callback).
 pub(crate) const GEN_BLOCK: usize = super::ffi::CC_MAX_FRAMES as usize;
 

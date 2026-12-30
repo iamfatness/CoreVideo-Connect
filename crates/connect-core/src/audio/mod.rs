@@ -44,10 +44,10 @@ pub use ffi::{
     CC_ROUTE_BLUETOOTH, CC_ROUTE_HEADSET, CC_ROUTE_SPEAKER, CcAudio, cc_audio_capture,
     cc_audio_render, cc_audio_set_latency, cc_audio_set_route,
 };
-pub use jitter::{Jitter, JitterConfig, Pop};
+pub use jitter::{Jitter, JitterConfig, Pop, QUIET_DBFS};
 pub use playout::Playout;
 pub use softdev::{PortDevice, SoftDevice, SoftRecording, Source};
-pub use tap::{Mark, ProbeSwitch, ProbeTap};
+pub use tap::{Mark, PROBE_QUIET_DBFS, ProbeSwitch, ProbeTap};
 pub use tones::Tones;
 
 /// Sample rate of every Connect stream (Opus 48 kHz).

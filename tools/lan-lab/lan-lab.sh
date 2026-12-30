@@ -2,7 +2,7 @@
 # The LAN lab (plan Task 12 step 4, decision 18), macOS only: Connect on this Mac for an iPhone on
 # the same LAN, with TLS (no unencrypted mode), for the latency probe.
 #
-#   wrangler dev (Worker)   127.0.0.1:8787   ALLOW_TEST_KEY=1, STATIC_NODE_URL=wss://<host>:8443/ws,
+#   wrangler dev (Worker)   127.0.0.1:8787   ALLOW_TEST_KEY=1, STATIC_NODE_URL=https://<host>:8443,
 #                                            PUBLIC_ORIGIN=https://<host>:8444
 #   dev harness             127.0.0.1:8788   seeds the show (ConnectAdmin RPC)
 #   devnode                 127.0.0.1:8080   control; media on UDP 0.0.0.0:3479, CONNECT_PUBLIC_IP=<LAN IP>
@@ -53,7 +53,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(uname -s)" = Darwin ] || die "macOS only"
-for tool in caddy node npm cargo curl; do
+for tool in caddy node npm cargo curl openssl; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool not found (see tools/lan-lab/README.md)"
 done
 node_major=$(node -p 'process.versions.node.split(".")[0]')
@@ -68,8 +68,11 @@ NODE_HTTP=8080
 NODE_UDP=3479
 NODE_TLS=8443
 WORKER_TLS=8444
-# Lab-only secrets (never production values; the lab's Worker signs with the committed test key).
-NODE_SECRET="lan-lab-node-secret-not-a-secret-0123456789"
+# The node secrets are random per run and never written to the repo: the Worker is reachable from
+# the LAN through Caddy, and while STATIC_NODE_URL is set NODE_SECRET reads any show. The Worker
+# signs join tokens with the committed test key (ALLOW_TEST_KEY): the lab is for a trusted LAN.
+NODE_SECRET=$(openssl rand -hex 32)
+NODE_SECRET_KEY=$(openssl rand -hex 32)
 
 # The IPv4 of the first wired interface (Ethernet, USB or Thunderbolt Ethernet; never Wi-Fi,
 # Bluetooth or a Thunderbolt bridge) that has one.
@@ -163,13 +166,16 @@ cargo build --release --locked -p connect-server --example devnode -p connect-co
 
 ENV_FILE="$SCRATCH/worker.env"
 SIGNING_JWK=$(tr -d ' \n\r\t' <"$ROOT/tests/fixtures/connect-test-key.jwk.json")
+# The run's secrets: readable by this user only.
+: >"$ENV_FILE"
+chmod 600 "$ENV_FILE"
 cat >"$ENV_FILE" <<EOF
 ALLOW_TEST_KEY=1
 CONNECT_SIGNING_JWK=$SIGNING_JWK
 NODE_SECRET=$NODE_SECRET
-STATIC_NODE_URL=wss://$HOST:$NODE_TLS/ws
+STATIC_NODE_URL=https://$HOST:$NODE_TLS
 PUBLIC_ORIGIN=https://$HOST:$WORKER_TLS
-NODE_SECRET_KEY=lan-lab-node-secret-key-not-a-secret-01234
+NODE_SECRET_KEY=$NODE_SECRET_KEY
 AWS_ACCESS_KEY_ID=AKIDLANLABNOTAREALKEY
 AWS_SECRET_ACCESS_KEY=lan-lab-aws-secret-not-a-secret-0123456789
 CF_DNS_TOKEN=lan-lab-dns-token-not-a-secret-0123456789

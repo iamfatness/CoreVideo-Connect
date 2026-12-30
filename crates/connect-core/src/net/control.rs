@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
-use url::{Host, Url};
+use url::Url;
 
 use super::clock::{NodeClock, host_ms};
 use super::threads::CloseGate;
@@ -98,14 +98,9 @@ fn build_tls() -> Result<Arc<ClientConfig>, String> {
     }
 }
 
-/// A loopback host (`localhost`, 127.0.0.0/8, ::1).
+/// A loopback host (`localhost`, 127.0.0.0/8, ::1): the node URL rule's own test.
 pub(crate) fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
-    }
+    connect_proto::is_loopback(url)
 }
 
 /// `wss://` anywhere; `ws://` only to a loopback node.

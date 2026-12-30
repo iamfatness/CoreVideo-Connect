@@ -103,7 +103,7 @@ async fn guest_202_then_ready_places() {
         .await;
     Mock::given(method("POST"))
         .and(path("/api/guest"))
-        .respond_with(ready("wss://n.example/ws"))
+        .respond_with(ready("https://n.example"))
         .mount(&s)
         .await;
     let pace = Arc::new(VirtualPace::default());
@@ -149,7 +149,7 @@ async fn guest_429_waits_retry_after() {
         .await;
     Mock::given(method("POST"))
         .and(path("/api/guest"))
-        .respond_with(ready("wss://n.example/ws"))
+        .respond_with(ready("https://n.example"))
         .mount(&s)
         .await;
     let pace = Arc::new(VirtualPace::default());
@@ -171,7 +171,7 @@ async fn guest_429_waits_retry_after() {
         .await;
     Mock::given(method("POST"))
         .and(path("/api/guest"))
-        .respond_with(ready("wss://n.example/ws"))
+        .respond_with(ready("https://n.example"))
         .mount(&s)
         .await;
     let pace = Arc::new(VirtualPace::default());
@@ -259,7 +259,7 @@ async fn guest_rejoin_refused_falls_back_to_fresh_once() {
         .and(path("/api/guest"))
         .and(body_json(json!({"code": "c0de", "name": "Ann"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "node": "wss://n.example/ws", "token": "tok", "ice": [], "rejoin": "fresh-rj",
+            "node": "https://n.example", "token": "tok", "ice": [], "rejoin": "fresh-rj",
         })))
         .mount(&s)
         .await;
@@ -289,7 +289,7 @@ async fn guest_body_carries_code_only_in_json() {
     let s = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/guest"))
-        .respond_with(ready("wss://n.example/ws"))
+        .respond_with(ready("https://n.example"))
         .mount(&s)
         .await;
     let code = "k3y9secretcode";
@@ -324,7 +324,7 @@ async fn signed_in_sends_connectapp_header_and_no_cookie() {
         .and(path("/api/join"))
         .and(header("authorization", "ConnectApp sess123"))
         .and(body_json(json!({"show": "s_show1"})))
-        .respond_with(ready("wss://n.example/ws"))
+        .respond_with(ready("https://n.example"))
         .mount(&s)
         .await;
     let p = place_signed_in(&origin(&s), "sess123", "s_show1")
@@ -488,15 +488,18 @@ async fn plain_http_refused_off_loopback() {
     assert!(api::check_origin(&Url::parse("http://127.0.0.1:8787").unwrap()).is_ok());
     assert!(api::check_origin(&Url::parse("http://localhost:8787").unwrap()).is_ok());
 
-    // A placement naming a plain ws:// node off loopback is a server error, never joined.
-    let s = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/api/guest"))
-        .respond_with(ready("ws://n.example/ws"))
-        .mount(&s)
-        .await;
-    let r = place_guest(&origin(&s), "c0de", "Ann", None).await;
-    assert_eq!(r, Err(PlaceError::ServerError));
+    // A placement naming a plain node off loopback (ws:// or http://) is a server error, never
+    // joined.
+    for node in ["ws://n.example/ws", "http://n.example"] {
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/guest"))
+            .respond_with(ready(node))
+            .mount(&s)
+            .await;
+        let r = place_guest(&origin(&s), "c0de", "Ann", None).await;
+        assert_eq!(r, Err(PlaceError::ServerError), "{node}");
+    }
 }
 
 #[tokio::test]

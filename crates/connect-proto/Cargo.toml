@@ -16,6 +16,8 @@ export-ts = []
 serde.workspace = true
 thiserror.workspace = true
 ts-rs.workspace = true
+# The node URL rule (node_url.rs), shared by connect-core and connect-testclient.
+url.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

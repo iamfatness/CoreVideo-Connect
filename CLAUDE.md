@@ -313,7 +313,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `NameRefused`/`LinkInvalid`), `place_signed_in(origin, app_session, show) -> Placement`
   (`POST /api/join {show}`, `Authorization: ConnectApp <session>`, never a cookie; 401 `SignedOut`, 403
   `NotOnShow`, 409 `NotOpen`, 503 `at_capacity` or else `ServerError`), `Placement { node, token, ice }`
-  (`parse_ice` as web `parseIce`; a node must be `wss://`, or `ws://` on loopback), `PlaceError` ->
+  (`parse_ice` as web `parseIce`; `node` is the Worker's answer through `connect_proto::node_socket_url`,
+  the rule web `socketUrl` and `connect-load` share: `https://` -> `wss://`, `http://` -> `ws://` on
+  loopback only, `wss://` and loopback `ws://` kept, trailing `/` stripped and `/ws` appended, anything
+  else `ServerError`; `control::check_url` gates it again on connect), `PlaceError` ->
   `StopReason` (`From<&PlaceError>`). `Worker` (`with_pace` takes a `Pace`, the clock waits run on;
   tests use a virtual one) is reqwest 0.12 HTTP/1.1 over the core's own rustls config
   (`use_preconfigured_tls`, feature `rustls-tls-no-provider`: no ring, no bundled roots), no cookies,
@@ -383,7 +386,12 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   real-time or IO thread) drains the rings every 50 ms, runs `detect_onsets` on 4 s windows keeping 1 s
   of overlap (a burst taken once: half a period apart), maps with the latest clock the client task
   feeds it every 33 ms, and samples the jitter target (`Ctl::jitter_target_ms`, stored by each playout
-  fill), pong RTTs and render underruns. `host_ns` is the Mach host clock on Apple (`connect_rt::mach_host_ns`:
+  fill), pong RTTs and render underruns. A device recording a probe drains its jitter at
+  `PROBE_QUIET_DBFS` (-40 dBFS, between the probe's -45 dBFS bed and its bursts; `Jitter::drain_below`)
+  instead of -50 (`QUIET_DBFS`, unchanged outside probe mode): the bed decodes at about -51 dBFS, right
+  at -50, so without it whether a probe drains depended on the codec build. Measured (fix round 1): a
+  drain to the WIRED floor (10 ms) underruns on the very next pop and the target returns to 20, in
+  probe mode and outside it, so `jitter_target_ms_p95` is 20 on the WIRED path. `host_ns` is the Mach host clock on Apple (`connect_rt::mach_host_ns`:
   `clock_gettime(CLOCK_UPTIME_RAW)`, read beside the epoch `Instant`; never `mach_absolute_time`, a
   required-reason API the privacy manifest does not declare and the Release symbol check refuses), so `AudioTimeStamp` host times, pings and the probe
   share one clock. Client: `probe_start(talk_channel)` only while live: every key off, probe mode on,
@@ -396,7 +404,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   loopback) and `pair <talker.json> <listener.json>` (one line of JSON). `tests/probe_e2e.rs` (two
   clients on an in-process node, each on a 240-frame `PortDevice` with a 440 Hz "mic", WIRED floor): A
   probes on 1 and B on 2 a second later for 60 s, each recording the other; both directions n >= 27,
-  missed <= 10%, p95 <= `core_path_p95_ms` (local: about 37 and 44 ms, constant); and the latch never
+  missed <= 10%, p95 <= `core_path_p95_ms` (local: about 37 and 44 ms, constant), each listener's
+  `jitter_target_ms_p95` <= the WIRED floor + 10, every failure naming the listener's jitter p95 and
+  render underruns; and the latch never
   outlives probe mode (keys refused while probing, unlatched by stop and by leave). Unit tests: `pair_*`,
   `node_clock_mapping_subtracts_input_latency_adds_output_latency`, and `audio::tap` (probe frames
   only, emissions to the sample, a straddling frame is not a probe frame, stale release ignored, render
@@ -747,7 +757,8 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   gutters; join card and live panel shots desktop and phone, dark and light, with axe)
 - `tools/lan-lab/` the LAN lab (plan Task 12, decision 18; macOS only, `README.md` there):
   `lan-lab.sh [--ip <LAN IPv4>] [--host <name>]` builds devnode and connect-probe (release), starts
-  wrangler dev (127.0.0.1:8787, `ALLOW_TEST_KEY=1`, `STATIC_NODE_URL=wss://<host>:8443/ws`,
+  wrangler dev (127.0.0.1:8787, `ALLOW_TEST_KEY=1`, `STATIC_NODE_URL=https://<host>:8443`, node secrets
+  random per run via `openssl rand` (never committed),
   `PUBLIC_ORIGIN=https://<host>:8444`, local D1 in `target/lan-lab/`), the dev harness (8788), devnode
   (`CONNECT_HTTP_ADDR=127.0.0.1:8080`, `CONNECT_UDP_ADDR=0.0.0.0:3479`, `CONNECT_PUBLIC_IP=<LAN IP>`) and
   Caddy (`Caddyfile.tmpl`: `tls internal`, `:8444 -> 8787`, `:8443 -> 8080`, no port 80) on

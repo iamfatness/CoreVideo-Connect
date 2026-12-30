@@ -1,6 +1,7 @@
 //! Playout (plan decision 5): runs on the core's `cc-playout` thread, never on the IO thread.
 //! Decodes from the jitter buffer (FEC from the next packet for a lost frame, PLC otherwise and on
-//! an underrun), drops a quiet frame when the jitter drains, mixes the tones, folds to the Comms
+//! an underrun), drops a quiet frame when the jitter drains (under -50 dBFS; -40 dBFS while the
+//! device records a probe, over the probe's -45 dBFS bed), mixes the tones, folds to the Comms
 //! ear and keeps the render ring holding at least one device period (and at least 5 ms) of PCM.
 
 use std::sync::Arc;
@@ -8,7 +9,10 @@ use std::sync::atomic::Ordering;
 
 use rtrb::Producer;
 
-use super::{Ctl, DownDecoder, Ear, EarFold, FRAME, Jitter, JitterConfig, Pop, Tones};
+use super::{
+    Ctl, DownDecoder, Ear, EarFold, FRAME, Jitter, JitterConfig, PROBE_QUIET_DBFS, Pop, QUIET_DBFS,
+    Tones,
+};
 
 /// The ring holds at least this many frames when the device period is shorter (5 ms).
 const MIN_QUEUED_FRAMES: usize = 240;
@@ -95,7 +99,13 @@ impl Playout {
                 self.buf.fill(0.0);
                 self.ctl.fault();
             }
-            if is_frame && self.jitter.drain_quiet(dbfs(&self.buf)) {
+            // A device recording a probe drains over the probe's bed (Task 12 review I1).
+            let quiet = if self.ctl.probe_rec.load(Ordering::Relaxed) {
+                PROBE_QUIET_DBFS
+            } else {
+                QUIET_DBFS
+            };
+            if is_frame && self.jitter.drain_below(dbfs(&self.buf), quiet) {
                 continue;
             }
             self.tones.mix(&mut self.buf);

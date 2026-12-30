@@ -5,7 +5,7 @@
 //! ```text
 //! CONNECT_LOAD_NODE_SECRET=<16+ chars> cargo run --release -p connect-server --example load-node
 //! CONNECT_LOAD_NODE_SECRET=<same> cargo run --release -p connect-testclient --bin connect-load -- \
-//!     run --node ws://127.0.0.1:18080/ws --test-key --step 20 --max 60 --window-s 20
+//!     run --node http://127.0.0.1:18080 --test-key --step 20 --max 60 --window-s 20
 //! ```
 //!
 //! `CONNECT_HTTP_ADDR` (default 127.0.0.1:18080) and `CONNECT_LOAD_SHOWS` (default 4) change the
@@ -72,7 +72,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     println!(
-        "load node: ws://{}/ws ({shows} shows of 100), stats http://{}/internal/stats",
+        "load node: --node http://{} ({shows} shows of 100), stats http://{}/internal/stats",
         started.http, started.http
     );
     tokio::signal::ctrl_c().await?;

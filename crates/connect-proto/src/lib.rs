@@ -6,11 +6,13 @@
 
 mod config;
 mod msg;
+mod node_url;
 
 use std::path::Path;
 
 pub use config::*;
 pub use msg::*;
+pub use node_url::{is_loopback, node_socket_url};
 
 /// Version a client sends in `Hello { v }`. A node refuses any other with `BadVersion`.
 pub const PROTOCOL_VERSION: u32 = 2;

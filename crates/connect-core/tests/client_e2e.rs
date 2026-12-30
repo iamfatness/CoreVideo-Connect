@@ -169,8 +169,9 @@ impl Proxy {
         Proxy { addr, st }
     }
 
+    /// What the Worker answers for this node (its origin; the core appends `/ws`).
     fn node_url(&self) -> String {
-        format!("ws://{}/ws", self.addr)
+        format!("http://{}", self.addr)
     }
 
     /// Drops every proxied connection (the core sees its control socket fail).

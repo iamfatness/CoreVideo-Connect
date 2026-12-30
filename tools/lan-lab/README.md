@@ -7,11 +7,15 @@ for the latency probe (Task 12) and the iPhone acceptance (Task 13). macOS only.
 |---|---|---|
 | Worker (`wrangler dev`, `ALLOW_TEST_KEY=1`) | 127.0.0.1:8787 | `https://<mac>.local:8444` (Caddy) |
 | Dev harness (seeds the show) | 127.0.0.1:8788 | loopback only |
-| Node (`devnode`) | control 127.0.0.1:8080, media UDP 0.0.0.0:3479 | `wss://<mac>.local:8443/ws` (Caddy), media direct to the LAN IP |
+| Node (`devnode`) | control 127.0.0.1:8080, media UDP 0.0.0.0:3479 | `https://<mac>.local:8443` as the Worker answers it (`STATIC_NODE_URL`); clients join `wss://<mac>.local:8443/ws` (Caddy); media direct to the LAN IP |
 | Caddy, `tls internal` | :8443, :8444 | its own local CA |
 
 `<mac>` is `scutil --get LocalHostName`; the LAN IP is the wired interface's (pass `--ip` for
 another, `--host` for another name).
+
+Trusted LAN only: the lab's Worker signs join tokens with the committed test key. The node secrets
+(`NODE_SECRET`, `NODE_SECRET_KEY`) are random per run (`openssl rand`), passed to the Worker and
+devnode, and kept only in `target/lan-lab/worker.env` (mode 600).
 
 ## Once
 
