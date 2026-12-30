@@ -383,8 +383,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   real-time or IO thread) drains the rings every 50 ms, runs `detect_onsets` on 4 s windows keeping 1 s
   of overlap (a burst taken once: half a period apart), maps with the latest clock the client task
   feeds it every 33 ms, and samples the jitter target (`Ctl::jitter_target_ms`, stored by each playout
-  fill), pong RTTs and render underruns. `host_ns` is the Mach host clock on Apple (`connect_rt::mach_host_ns`
-  read beside the epoch `Instant`, `CLOCK_UPTIME_RAW`), so `AudioTimeStamp` host times, pings and the probe
+  fill), pong RTTs and render underruns. `host_ns` is the Mach host clock on Apple (`connect_rt::mach_host_ns`:
+  `clock_gettime(CLOCK_UPTIME_RAW)`, read beside the epoch `Instant`; never `mach_absolute_time`, a
+  required-reason API the privacy manifest does not declare and the Release symbol check refuses), so `AudioTimeStamp` host times, pings and the probe
   share one clock. Client: `probe_start(talk_channel)` only while live: every key off, probe mode on,
   the channel latched once the capture is the probe (again after each reconnect; never after a route
   loss, interruption or mic kill), every keying input refused (`keys_on`); `probe_stop()` (sync, joins

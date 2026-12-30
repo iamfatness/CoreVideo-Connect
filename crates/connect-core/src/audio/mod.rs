@@ -67,10 +67,9 @@ const PERIOD_WINDOW_FRAMES: u32 = RATE;
 
 /// The core's host clock in nanoseconds: the device IO callbacks' `first_sample_host_ns`, the
 /// pings' send times (the node clock's mapping) and the probe's capture and render times are all
-/// on it. On Apple it is the Mach host clock (`mach_absolute_time` in ns), so an IO cycle's
-/// `AudioTimeStamp.mHostTime` scaled to ns (ConnectKit's `cc_host_ns`) is already on it: Rust's
-/// `Instant` there is `CLOCK_UPTIME_RAW`, the same clock, and the base is read next to the epoch
-/// instant. Elsewhere it counts from the epoch (the first audio object made in this process); the
+/// on it. On Apple it is the Mach host clock in ns (`CLOCK_UPTIME_RAW`, `connect_rt::mach_host_ns`),
+/// so an IO cycle's `AudioTimeStamp.mHostTime` scaled to ns (ConnectKit's `cc_host_ns`) is already on
+/// it: Rust's `Instant` there is the same clock, and the base is read next to the epoch instant. Elsewhere it counts from the epoch (the first audio object made in this process); the
 /// software device and tests stamp callbacks with it.
 pub fn host_ns(t: Instant) -> u64 {
     let (at, base) = epoch();
