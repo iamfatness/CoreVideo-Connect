@@ -7,6 +7,7 @@
     "tests/e2e-browser"
   ],
   "overrides": {
-    "playwright-core": "1.65.2"
+    "playwright-core": "1.65.2",
+    "ws": "8.23.4"
   }
 }
