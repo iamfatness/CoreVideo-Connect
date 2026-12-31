@@ -95,6 +95,12 @@ public final class AudioSessionCoordinator: ObservableObject {
     /// Starts audio for a show. Tells the core whether the mic may be used first (permission
     /// denied: listen-only before the join), then activates the session and starts the unit. If
     /// that fails the show still joins, listen-only, with "Resume" offered.
+    ///
+    /// Both outcomes are reported (final review I1): a running unit sends `audio_interrupted(false)`,
+    /// so an interruption left over from a show that ended during a call never keeps the next show
+    /// listen-only; a refused start (a call still holds the session) sends `audio_interrupted(true)`.
+    /// The core clears the flag when a show ends and never at the join, so this report, sent before
+    /// `JoinFlow` joins, is what the next show starts with.
     public func start(micPermission: MicPermission) {
         self.micPermission = micPermission
         reportedMic = nil
@@ -106,6 +112,7 @@ public final class AudioSessionCoordinator: ObservableObject {
             client.routeChanged(route: d.route, lostPrevious: false)
             try engine.start(for: d)
             session.reportLatency()
+            client.audioInterrupted(began: false)
             status = .running
         } catch {
             engine.stop()

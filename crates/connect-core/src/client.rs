@@ -897,6 +897,7 @@ impl ClientTask {
     fn leave(&mut self) {
         self.pending = None;
         self.debounce = None;
+        self.interruption_ends_with_the_show();
         match &self.phase {
             Phase::Idle | Phase::Stopped => {
                 self.probe_release();
@@ -918,6 +919,16 @@ impl ClientTask {
         });
     }
 
+    /// Final review I1: an interruption belongs to the show it was reported in. The app's audio
+    /// stops with the show and never reports the end of an interruption it is no longer in, so a
+    /// flag kept past the show would leave the next join listen-only with no way back. Cleared when
+    /// the show ends, never at the join: `JoinFlow` starts the audio before it joins, and a start
+    /// refused because a call still holds the session reports `audio_interrupted(true)` just
+    /// before the join; that report must hold.
+    fn interruption_ends_with_the_show(&mut self) {
+        self.interrupted = false;
+    }
+
     /// Closes a session off the task; its pipe comes back as `PipeBack`.
     fn close(&self, s: Box<Session>) {
         let up = self.up.clone();
@@ -931,6 +942,7 @@ impl ClientTask {
 
     fn stop(&mut self, reason: StopReason) {
         self.debounce = None;
+        self.interruption_ends_with_the_show();
         self.set_tx(false);
         self.probe_release();
         if let Phase::Live { session, .. } = std::mem::replace(&mut self.phase, Phase::Stopped) {

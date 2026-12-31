@@ -46,6 +46,15 @@ and CoreVideoPro `docs/superpowers/specs/2026-12-24-platform-sso-connect-addendu
   buffers 2 × 5 + USB audio device latency (reported, expected 5-10) ≈ **69-74 ms**. The gate stays 75
   end to end; if the hub's reported in + out latency exceeds 12 ms the gate is at risk and Task 13
   stops for the owner.
+  **Amended 2026-12-30 (final review I3; the figures above are kept as first written):** the client
+  jitter term is **20**, not 10. The WIRED floor stays 10, but a drain to 10 ms underruns on the next
+  pop (the render ring's prefetch holds the last frame), so the target returns to 20 and the ruled
+  steady state on the WIRED path is a 20 ms jitter target (Task 12 fix round 1). Composed the same
+  way: server path 34 + client jitter **20** + render alignment 5 + capture ≤ 5 + iOS IO buffers 2 × 5
+  + USB audio 5-10 ≈ **79-84 ms**, over the 75 gate on paper. The composition is conservative: the
+  measured core path (`probe_e2e`, p95 45-53 ms on CI against a composed 59) already includes the 20 ms
+  target, which puts the measured-basis expectation at about **65-73 ms**. The gate is unchanged (75
+  p95 end to end, measured); Task 13 judges the measurement, not this sum.
 - **TURN is in phase 2 (owner 2026-12-25):** the core uses every server in `Placement.ice`
   (`turn:host:3478?transport=udp`, `turn:host:3478?transport=tcp`, `turns:host:5349?transport=tcp`,
   and `turns:host:443?transport=tcp` last for a node whose image serves it (Task 3b), from
@@ -601,10 +610,10 @@ it needs an AMI roll and the owner's yes.**
 - Create: `docs/proof/2026-12-iphone-latency.md`
 - Modify: `CLAUDE.md`, `README.md`
 
-- [ ] **Step 1: Wired, pass/fail.** Rig per decision 20 (USB-C hub with Gigabit Ethernet + Apple USB-C to 3.5 mm adapter + wired headset; iPhone Wi-Fi off; the Mac on wired Ethernet on the same switch). Mac: `tools/lan-lab/lan-lab.sh`, `connect-probe run --link <reference> --name Reference --talk 2 --seconds 300 --out ref.json`. iPhone: join its link, check `Live{Direct}` and route `usbAudio`, Probe → Talk 1 → Start, 300 s, Share JSON. `connect-probe pair iphone.json ref.json` and `pair ref.json iphone.json`. **Pass: both directions p95 ≤ 75 ms end to end (device-reported I/O included), missed ≤ 10%.** Record the hub's reported input and output latency and the IO buffer.
+- [ ] **Step 1: Wired, pass/fail.** Rig per decision 20 (USB-C hub with Gigabit Ethernet + Apple USB-C to 3.5 mm adapter + wired headset; iPhone Wi-Fi off; the Mac on wired Ethernet on the same switch). Mac: `tools/lan-lab/lan-lab.sh`, `connect-probe run --link <reference> --name Reference --talk 2 --seconds 300 --out ref.json`. iPhone: join its link, check `Live{Direct}` and route `usbAudio`, Probe → Talk 1 → Start, 300 s, Share JSON. `connect-probe pair iphone.json ref.json` and `pair ref.json iphone.json`. **Pass: both directions p95 ≤ 75 ms end to end (device-reported I/O included), missed ≤ 10%.** Record the hub's reported input and output latency and the IO buffer. *Amended 2026-12-30 (final review I3):* the paired p95 and the missed share are the **only** pass/fail figures. Each report's "Jitter p95 20.0 ms" on the wired run is the expected steady state (see Global Constraints), not a fault, and is never judged; record it with the underruns.
 - [ ] **Step 2: Screen off.** Same rig, iPhone listening (reference talks), locked 15 minutes: ≥ 90% of bursts heard in every minute, `Live` throughout, p95 within 5 ms of the unlocked run. Repeat on Wi-Fi.
 - [ ] **Step 3: Best effort, published:** Wi-Fi (same LAN), AirPods (HFP), a cloud show (same region, production, signed in), and one forced-TLS run (Wi-Fi with UDP blocked on the router or a hotel-style network): both directions, 300 s each.
-- [ ] **Step 4:** Write the proof doc: device, iOS version, hub model and chip, route, IO buffer, device-reported latencies, media path, p50/p95/max/n/missed per run, underruns, the model (device-reported, far end without device I/O), and "no stability claim beyond these windows". If Step 1 fails, stop and bring the numbers to the owner (levers: IO buffer 2.5 ms, workgroup join per decision 7) before changing any default.
+- [ ] **Step 4:** Write the proof doc: device, iOS version, hub model and chip, route, IO buffer, device-reported latencies, media path, p50/p95/max/n/missed per run, underruns, the model (device-reported, far end without device I/O), and "no stability claim beyond these windows". If Step 1 fails, stop and bring the numbers to the owner (levers: IO buffer 2.5 ms, workgroup join per decision 7) before changing any default. *Amended 2026-12-30 (final review I3):* the first lever, ahead of those two, is "drop a quiet frame only when the next is buffered" in `crates/connect-core/src/audio/jitter.rs` / `playout.rs`, so a drain to the 10 ms WIRED floor no longer underruns on the next pop and the floor holds on a clean LAN (worth up to 10 ms).
 - [ ] **Step 5: Commit** `docs(proof): iPhone latency and screen-off acceptance`.
 
 ---

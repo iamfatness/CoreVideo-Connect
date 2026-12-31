@@ -910,6 +910,63 @@ async fn interruption_releases_keys() {
     h.leave().await;
 }
 
+/// Final review I1: an interruption reported during a show ends with that show. A member who left
+/// (or whose reconnect gave up) during a phone call and joins again after it can talk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interruption_does_not_outlive_the_show() {
+    let _g = SERIAL.lock().await;
+    let h = H::new().await;
+    h.join();
+    h.live(0, LIVE_IN).await;
+    h.client.audio_interrupted(true);
+    h.panel_until(Duration::from_secs(1), "listen-only", |p| {
+        !p.strips[0].can_talk
+    })
+    .await;
+    // Leave during the call; the call ends while stopped (the app's audio is idle, so no
+    // `audio_interrupted(false)` ever comes), then join again.
+    h.leave().await;
+    let from = h.states().len();
+    h.join();
+    let i = h.live(from, LIVE_IN).await;
+    let p = h.first_panel_after_state(i, Duration::from_secs(1)).await;
+    assert!(p.strips[0].can_talk, "listen-only after the rejoin: {p:?}");
+    h.client.input(PanelInput::Press { channel: 1 });
+    h.panel_until(Duration::from_secs(1), "talking", |p| {
+        strip_key(p, 1) == KeyState::Held
+    })
+    .await;
+    assert!(h.client.test_tx(), "the mic gate opens after the rejoin");
+    h.leave().await;
+}
+
+/// The other side of I1: an interruption reported between shows (the app's audio start was
+/// refused because a call holds the session) holds into the next join. The reset is at the end of
+/// a show, never at the join, so it cannot clear a report queued just before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interruption_reported_before_a_join_holds() {
+    let _g = SERIAL.lock().await;
+    let h = H::new().await;
+    h.join();
+    h.live(0, LIVE_IN).await;
+    h.client.audio_interrupted(true);
+    h.leave().await;
+    let from = h.states().len();
+    // `AudioSessionCoordinator.start()` failed (call in progress), then `JoinFlow` joins.
+    h.client.audio_interrupted(true);
+    h.join();
+    let i = h.live(from, LIVE_IN).await;
+    let p = h.first_panel_after_state(i, Duration::from_secs(1)).await;
+    assert!(!p.strips[0].can_talk, "can talk during the call: {p:?}");
+    h.client.input(PanelInput::Press { channel: 1 });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!h.client.test_tx(), "the mic gate opened during the call");
+    h.client.audio_interrupted(false);
+    h.panel_until(Duration::from_secs(1), "mic back", |p| p.strips[0].can_talk)
+        .await;
+    h.leave().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn audio_interrupted_during_reconnecting() {
     let _g = SERIAL.lock().await;

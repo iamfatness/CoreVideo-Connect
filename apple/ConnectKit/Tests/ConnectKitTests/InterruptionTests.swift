@@ -23,7 +23,52 @@ final class InterruptionTests: XCTestCase {
         XCTAssertEqual(rig.audio.status, .running)
         XCTAssertEqual(
             rig.log.entries,
-            ["mic(true)", "session.activate", "route(headset,false)", "engine.start(headset)", "session.latency"])
+            [
+                "mic(true)", "session.activate", "route(headset,false)", "engine.start(headset)", "session.latency",
+                "interrupted(false)",
+            ])
+    }
+
+    /// Final review I1: a call during a show, Leave during the call (audio stops, the `.ended`
+    /// is never heard), then a join after the call. The running unit tells the core the
+    /// interruption is over, so the member can talk.
+    func testStartAfterAStopDuringAnInterruptionReportsItEnded() {
+        let rig = Rig()
+        rig.audio.start(micPermission: .granted)
+        rig.audio.interruptionBegan()
+        rig.audio.stop()
+        rig.audio.interruptionEnded(shouldResume: true)
+        XCTAssertEqual(rig.audio.status, .idle)
+        rig.log.clear()
+        rig.audio.start(micPermission: .granted)
+        XCTAssertEqual(rig.audio.status, .running)
+        XCTAssertEqual(rig.log.count("interrupted(false)"), 1)
+        assertBefore("engine.start(headset)", "interrupted(false)", rig.log)
+    }
+
+    /// The same join while the call still holds the session: the start is refused, the core stays
+    /// listen-only and the member gets Resume. Never `interrupted(false)` without a running unit.
+    func testStartDuringAnInterruptionStaysInterrupted() {
+        let rig = Rig()
+        rig.audio.start(micPermission: .granted)
+        rig.audio.interruptionBegan()
+        rig.audio.stop()
+        rig.log.clear()
+        rig.session.failActivations = 1
+        rig.audio.start(micPermission: .granted)
+        XCTAssertEqual(rig.audio.status, .resumeNeeded)
+        XCTAssertEqual(rig.log.count("interrupted(true)"), 1)
+        XCTAssertEqual(rig.log.count("interrupted(false)"), 0)
+    }
+
+    /// A unit that will not start (the session activated) is the same: listen-only, no `false`.
+    func testStartWithAFailedUnitStaysInterrupted() {
+        let rig = Rig()
+        rig.engine.failStarts = 1
+        rig.audio.start(micPermission: .granted)
+        XCTAssertEqual(rig.audio.status, .resumeNeeded)
+        XCTAssertEqual(rig.log.count("interrupted(true)"), 1)
+        XCTAssertEqual(rig.log.count("interrupted(false)"), 0)
     }
 
     func testInterruptionBeganReleasesKeysBeforeTheUnitStops() {
@@ -93,6 +138,7 @@ final class InterruptionTests: XCTestCase {
         rig.audio.start(micPermission: .granted)
         rig.audio.setForeground(false)
         rig.audio.interruptionBegan()
+        rig.log.clear()
         rig.session.failActivations = 1
         rig.audio.interruptionEnded(shouldResume: true)
         XCTAssertEqual(rig.audio.status, .resumeNeeded)
@@ -122,6 +168,7 @@ final class InterruptionTests: XCTestCase {
         rig.audio.start(micPermission: .granted)
         rig.audio.setForeground(false)
         rig.audio.interruptionBegan()
+        rig.log.clear()
         rig.session.failActivations = 1
         rig.audio.setForeground(true)
         XCTAssertEqual(rig.audio.status, .resumeNeeded)

@@ -260,15 +260,18 @@ fn check(dir: &str, s: &PairStats, listener: &ProbeReport, why: &str, budget: f6
         "{dir}: p95 {:.2} ms over {budget} ms; {cause}",
         s.p95_ms
     );
-    // Task 12 review I1: the listener's jitter drains back after an underrun. A drain to the WIRED
-    // floor underruns on the next pop (fix round 1), so the floor + 10 is the path's steady target;
-    // more means the target stuck high and the run measured that, not the speech path.
-    let ceiling = f64::from(JitterConfig::WIRED.min_ms + 10);
-    assert!(
-        listener.jitter_target_ms_p95 <= ceiling,
-        "{dir}: listener jitter p95 {} ms over {ceiling} ms; {cause}",
-        listener.jitter_target_ms_p95
-    );
+    // The listener's jitter target is diagnostic only (final review I2): it is printed above and
+    // named in every failure (`cause`), never asserted. The steady WIRED target is the floor + 10
+    // (a drain to the floor underruns on the next pop, Task 12 fix round 1); a hosted runner's
+    // stalls hold it higher for seconds without moving the measured latency, which is what this
+    // test judges.
+    let steady = JitterConfig::WIRED.min_ms + 10;
+    if listener.jitter_target_ms_p95 > f64::from(steady) {
+        println!(
+            "{dir}: note: listener jitter p95 {} ms above the steady {steady} ms (diagnostic)",
+            listener.jitter_target_ms_p95
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
