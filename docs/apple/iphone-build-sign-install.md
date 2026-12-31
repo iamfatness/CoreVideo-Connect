@@ -41,3 +41,14 @@ the certificate and the provisioning profile on this Mac only. Never export them
 12. Troubleshooting: "Untrusted Developer" on first launch: on the iPhone open Settings → General →
     VPN & Device Management and trust the developer app. Build errors about `ConnectCoreFFI` or
     missing bindings after pulling: the core is stale; run `apple/scripts/build-core.sh` again.
+13. Latency acceptance (plan Task 13): run the lab from `tools/lan-lab/README.md` with a **Debug**
+    build from Xcode (a Release build accepts only `connect.corevideo.io` links), join the lab's link,
+    then panel Settings → Probe. Pass/fail is **only** the paired result from
+    `connect-probe pair`, both directions: **p95 ≤ 75 ms end to end and missed ≤ 10%**. On the wired
+    rig (Ethernet hub and wired headset) the Probe report reads **Jitter p95 20.0 ms**: that is the
+    expected steady state (a drain to the 10 ms wired floor underruns on the next pop, so the target
+    sits at 20), not a fault, and it is already inside the measured latency. Expect about 65-73 ms
+    p95 on that basis. If the p95 is over 75, stop and bring the numbers to the owner; the first lever
+    is "drop a quiet frame only when the next is buffered" in the core's jitter buffer and playout.
+    Probe is in every build today and latches the chosen channel with test chirps on air: it must be
+    gated (Debug only, or a confirmation naming the channel) before any crew build.

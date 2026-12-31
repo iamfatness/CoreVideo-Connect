@@ -350,7 +350,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   once per try. After the new `Welcome` the panel keeps the held listens (on, level) and feed listens and
   sends each to the node; never a key. `route_changed(route, lost_previous)` (`cc_audio_set_route` too;
   lost -> `RouteLost`, every key off), `audio_interrupted(true)` (`RouteLost`, then listen-only until
-  `false`), `set_mic(bool)` (`Mic` on the panel; listen-only when false). Jitter floor of the next join:
+  `false`, or until the show ends: `stop` and `leave` clear the flag, never `join`, so a report sent
+  just before a join holds; final review I1), `set_mic(bool)` (`Mic` on the panel; listen-only when false). Jitter floor of the next join:
   `JitterConfig::WIRED` when `set_network(Wired)` and the route is `Headset`, else `DEFAULT`; a route
   change off the headset mid-session (or during the join, checked again at Live) raises the live floor to 20 ms at once
   (`Session::raise_jitter_floor`, an `AudioCmd` to `cc-playout`, a clamp: raised only, never lowered
@@ -365,7 +366,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   (node `audio_packets`), network change rejoin with listens restored, a burst giving one placement,
   jitter floor per network and route, draining, signed out, bad version, rejoin credential, leave
   (Unlatch, roster gone within 1 s), media blocked (no request in 30 s), interruption (also during
-  reconnect), route loss and mic loss through the client, a refused name then a new name, the live floor
+  reconnect; one reported in a show that was left does not outlive it, one reported between shows
+  holds into the next join), route loss and mic loss through the client, a refused name then a new name, the live floor
   raised on headset loss, the backoff spacing and `GaveUp` (`ClientOptions::give_up` shortened), a
   reconnect media timeout retried once after a network change and final without one, and
   every callback on `cc-client` over 20 s
@@ -391,7 +393,12 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   instead of -50 (`QUIET_DBFS`, unchanged outside probe mode): the bed decodes at about -51 dBFS, right
   at -50, so without it whether a probe drains depended on the codec build. Measured (fix round 1): a
   drain to the WIRED floor (10 ms) underruns on the very next pop and the target returns to 20, in
-  probe mode and outside it, so `jitter_target_ms_p95` is 20 on the WIRED path. `host_ns` is the Mach host clock on Apple (`connect_rt::mach_host_ns`:
+  probe mode and outside it, so `jitter_target_ms_p95` is 20 on the WIRED path. Task 13 (owner
+  acceptance, plan amended 2026-12-30) judges only the paired p95 <= 75 ms end to end and missed <=
+  10%; a wired report reading "Jitter p95 20.0 ms" is expected. If it fails, the first lever is "drop a
+  quiet frame only when the next is buffered" (`audio/jitter.rs` / `playout.rs`, lets the 10 ms floor
+  hold), then the IO buffer, then the workgroup join. Probe is in every build: gate it (Debug only, or
+  a confirm naming the channel) before any crew build. `host_ns` is the Mach host clock on Apple (`connect_rt::mach_host_ns`:
   `clock_gettime(CLOCK_UPTIME_RAW)`, read beside the epoch `Instant`; never `mach_absolute_time`, a
   required-reason API the privacy manifest does not declare and the Release symbol check refuses), so `AudioTimeStamp` host times, pings and the probe
   share one clock. Client: `probe_start(talk_channel)` only while live: every key off, probe mode on,
@@ -405,8 +412,9 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   clients on an in-process node, each on a 240-frame `PortDevice` with a 440 Hz "mic", WIRED floor): A
   probes on 1 and B on 2 a second later for 60 s, each recording the other; both directions n >= 27,
   missed <= 10%, p95 <= `core_path_p95_ms` (local: about 37 and 44 ms, constant), each listener's
-  `jitter_target_ms_p95` <= the WIRED floor + 10, every failure naming the listener's jitter p95 and
-  render underruns; and the latch never
+  `jitter_target_ms_p95` printed (diagnostic only since the final review I2: a hosted runner's stalls
+  hold it above the steady WIRED floor + 10 for seconds without moving the latency), every failure
+  naming the listener's jitter p95 and render underruns; and the latch never
   outlives probe mode (keys refused while probing, unlatched by stop and by leave). Unit tests: `pair_*`,
   `node_clock_mapping_subtracts_input_latency_adds_output_latency`, and `audio::tap` (probe frames
   only, emissions to the sample, a straddling frame is not a probe frame, stale release ignored, render
@@ -471,8 +479,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `ConnectClient` methods the app drives; `ConnectClient` conforms). `AudioSessionCoordinator` (`@MainActor`,
   `status: AudioStatus` idle/running/interrupted/resumeNeeded, over `AudioEngineControl` and
   `AudioSessionDriver` protocols): `start(micPermission:)` sends `set_mic` first (permission granted and
-  an input present; again only when that changes), activates, `route_changed`, starts the unit; a failed
-  start joins anyway with `audio_interrupted(true)` and "Resume". Interruption began ->
+  an input present; again only when that changes), activates, `route_changed`, starts the unit, then
+  `audio_interrupted(false)` (final review I1: an interruption left over from a show that ended during
+  a call never keeps the next show listen-only); a failed start (a call still holds the session: iOS
+  refuses the activation) joins anyway with `audio_interrupted(true)` and "Resume". Interruption began ->
   `audio_interrupted(true)` before the unit stops; ended (with or without `shouldResume`) -> reactivate,
   start, `audio_interrupted(false)`; refused in the background -> `resumeNeeded`, one automatic retry on
   the next foreground, then the Resume action; an interruption with no end event (iOS may suspend the
