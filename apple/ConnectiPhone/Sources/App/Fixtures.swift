@@ -74,6 +74,15 @@ enum Fixture: String {
     var signedIn: Bool { isAccount && self != .signIn }
 
     static let personName = "Jo Park"
+
+    /// A finished probe run (Task 12): `-fixture-probe-report YES` shows it on the Probe sheet, and
+    /// the preview client's Stop returns it.
+    static let probeReport = ProbeReport(
+        emittedNodeMs: (0..<150).map { 500 + 2000 * Double($0) },
+        heardNodeMs: (0..<148).map { 1500 + 2000 * Double($0) + 41.5 },
+        rttMsP50: 0.6, inputLatencyMs: 2.9, outputLatencyMs: 3.4, ioBufferMs: 5.3,
+        route: "headset", network: "wired", mediaPath: "direct",
+        jitterTargetMsP95: 10, underruns: 0, seconds: 300)
     static let showNames = ["h1": "Harbour Lights Live", "h2": "Late Night Briefing"]
 
     /// How long a received call signal flashes (the core's `SIGNAL_FLASH_MS`, or
@@ -426,8 +435,33 @@ final class PreviewClient: ClientControl {
 
     func leave() {
         allOff()
+        probeRunning = false
         state = .stopped(reason: .left)
         emit()
+    }
+
+    /// Probe mode as the core runs it: every key off, then only the probe's channel latched; Stop
+    /// lets go and returns the fixture's report.
+    private var probeRunning = false
+
+    func probeStart(talkChannel: UInt16?) {
+        guard case .live = state, !probeRunning else { return }
+        probeRunning = true
+        allOff()
+        if let ch = talkChannel {
+            setKey(ch, .latched)
+        }
+        snapshot.tx = anyKeyOn
+        emit()
+    }
+
+    func probeStop() -> ProbeReport? {
+        guard probeRunning else { return nil }
+        probeRunning = false
+        allOff()
+        snapshot.tx = anyKeyOn
+        emit()
+        return Fixture.probeReport
     }
 
     // MARK: -
@@ -703,6 +737,9 @@ extension AppModel {
         }
         model.name = Fixture.memberName
         model.linkText = "https://connect.corevideo.io/j#fixturefixturefixture00"
+        if UserDefaults.standard.bool(forKey: "fixture-probe-report") {
+            model.probeReport = Fixture.probeReport
+        }
         model.joinFromSignIn()
         if f == .mediaBlocked {
             // Live first, then the stop arrives (a reconnect's media timeout).

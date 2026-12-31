@@ -28,6 +28,7 @@ pub mod ffi;
 mod jitter;
 mod playout;
 mod softdev;
+mod tap;
 mod tones;
 
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -43,9 +44,10 @@ pub use ffi::{
     CC_ROUTE_BLUETOOTH, CC_ROUTE_HEADSET, CC_ROUTE_SPEAKER, CcAudio, cc_audio_capture,
     cc_audio_render, cc_audio_set_latency, cc_audio_set_route,
 };
-pub use jitter::{Jitter, JitterConfig, Pop};
+pub use jitter::{Jitter, JitterConfig, Pop, QUIET_DBFS};
 pub use playout::Playout;
-pub use softdev::{SoftDevice, SoftRecording, Source};
+pub use softdev::{PortDevice, SoftDevice, SoftRecording, Source};
+pub use tap::{Mark, PROBE_QUIET_DBFS, ProbeSwitch, ProbeTap};
 pub use tones::Tones;
 
 /// Sample rate of every Connect stream (Opus 48 kHz).
@@ -63,21 +65,30 @@ const SIDETONE_SAMPLES: usize = ffi::CC_MAX_FRAMES as usize + FRAME;
 /// Window over which the render end tracks its largest callback (about 1 s).
 const PERIOD_WINDOW_FRAMES: u32 = RATE;
 
-/// Nanoseconds since the core's host-clock epoch (the first audio object made in this process).
-/// The software device and tests stamp callbacks with it; a real device passes its own host time
-/// (on Apple, the IO cycle's `AudioTimeStamp`) and the session maps that clock (Task 12).
+/// The core's host clock in nanoseconds: the device IO callbacks' `first_sample_host_ns`, the
+/// pings' send times (the node clock's mapping) and the probe's capture and render times are all
+/// on it. On Apple it is the Mach host clock in ns (`CLOCK_UPTIME_RAW`, `connect_rt::mach_host_ns`),
+/// so an IO cycle's `AudioTimeStamp.mHostTime` scaled to ns (ConnectKit's `cc_host_ns`) is already on
+/// it: Rust's `Instant` there is the same clock, and the base is read next to the epoch instant. Elsewhere it counts from the epoch (the first audio object made in this process); the
+/// software device and tests stamp callbacks with it.
 pub fn host_ns(t: Instant) -> u64 {
-    t.saturating_duration_since(epoch()).as_nanos() as u64
+    let (at, base) = epoch();
+    base + t.saturating_duration_since(at).as_nanos() as u64
 }
 
-/// The instant of a [`host_ns`] value.
+/// The instant of a [`host_ns`] value (the epoch for a value before it).
 pub fn host_instant(ns: u64) -> Instant {
-    epoch() + Duration::from_nanos(ns)
+    let (at, base) = epoch();
+    at + Duration::from_nanos(ns.saturating_sub(base))
 }
 
-fn epoch() -> Instant {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    *EPOCH.get_or_init(Instant::now)
+/// The epoch instant and its host-clock value (the Mach host clock on Apple, else 0).
+fn epoch() -> (Instant, u64) {
+    static EPOCH: OnceLock<(Instant, u64)> = OnceLock::new();
+    *EPOCH.get_or_init(|| {
+        let at = Instant::now();
+        (at, connect_rt::mach_host_ns().unwrap_or(0))
+    })
 }
 
 /// Linear sidetone gain for a level in dB (None or non-finite = off; at most 0 dB).
@@ -98,6 +109,10 @@ pub(crate) fn samples_ns(samples: u64) -> u64 {
 pub struct CapturedFrame {
     pub pcm: [f32; FRAME],
     pub host_ns: u64,
+    /// Every sample is the probe (probe mode, Task 12); false when any is the mic. The uplink
+    /// sends a frame only when this matches probe mode now: the mic never goes out in probe mode
+    /// and the probe never outside it.
+    pub probe: bool,
 }
 
 /// The device's reported latencies (`cc_audio_set_latency`), in nanoseconds.
@@ -199,6 +214,18 @@ pub(crate) struct Ctl {
     last_render_ns: AtomicU64,
     uplink: Wake,
     playout: Wake,
+    /// Probe mode (Task 12): the capture is the probe while on.
+    probe_on: AtomicBool,
+    /// The render output goes to the probe tap while on.
+    probe_rec: AtomicBool,
+    /// Bumped by every probe start; the capture end restarts the probe on a new one.
+    probe_gen: AtomicU32,
+    /// The generation the capture end is generating.
+    probe_ack: AtomicU32,
+    /// Render callbacks the probe tap had no room for.
+    probe_drops: AtomicU64,
+    /// The playout's jitter target after its last fill.
+    jitter_target_ms: AtomicU32,
 }
 
 impl Ctl {
@@ -219,6 +246,12 @@ impl Ctl {
             last_render_ns: AtomicU64::new(0),
             uplink: Wake::new(),
             playout: Wake::new(),
+            probe_on: AtomicBool::new(false),
+            probe_rec: AtomicBool::new(false),
+            probe_gen: AtomicU32::new(0),
+            probe_ack: AtomicU32::new(0),
+            probe_drops: AtomicU64::new(0),
+            jitter_target_ms: AtomicU32::new(0),
         }
     }
 
@@ -256,17 +289,38 @@ pub struct CaptureEnd {
     sidetone: Producer<f32>,
     stage: CapturedFrame,
     staged: usize,
+    probe: tap::ProbeGen,
 }
 
 impl CaptureEnd {
     /// Takes `mono` (any length) whose first sample was captured at `first_sample_host_ns`.
     /// Every 480 samples become one [`CapturedFrame`] for the uplink thread, which is unparked.
     /// On a headset route with sidetone on, the samples also go to the render end at the
-    /// sidetone gain. Wait-free and allocation-free.
+    /// sidetone gain. In probe mode the probe replaces `mono` (the mic never reaches a frame) and
+    /// there is no sidetone. Wait-free and allocation-free.
     pub fn push(&mut self, mono: &[f32], first_sample_host_ns: u64) {
         self.ctl
             .last_capture_ns
             .store(first_sample_host_ns, Ordering::Relaxed);
+        if self.ctl.probe_on.load(Ordering::Acquire) {
+            let g = self.ctl.probe_gen.load(Ordering::Acquire);
+            if g != self.probe.generation {
+                self.probe.restart(g);
+                self.ctl.probe_ack.store(g, Ordering::Release);
+            }
+            // The scratch is moved out while its blocks are pushed (a boxed slice: no allocation).
+            let mut scratch = std::mem::take(&mut self.probe.scratch);
+            let mut i = 0;
+            while i < mono.len() {
+                let n = (mono.len() - i).min(scratch.len());
+                let at = first_sample_host_ns + samples_ns(i as u64);
+                self.probe.fill(&mut scratch[..n], at);
+                self.frame_out(&scratch[..n], at, true);
+                i += n;
+            }
+            self.probe.scratch = scratch;
+            return;
+        }
         let g = self.ctl.sidetone_gain();
         if g > 0.0 {
             for &x in mono {
@@ -275,10 +329,18 @@ impl CaptureEnd {
                 }
             }
         }
+        self.frame_out(mono, first_sample_host_ns, false);
+    }
+
+    /// `mono` (the probe when `probe`) into 10 ms uplink frames.
+    fn frame_out(&mut self, mono: &[f32], first_sample_host_ns: u64, probe: bool) {
         let mut i = 0;
         while i < mono.len() {
             if self.staged == 0 {
                 self.stage.host_ns = first_sample_host_ns + samples_ns(i as u64);
+                self.stage.probe = probe;
+            } else {
+                self.stage.probe &= probe;
             }
             let n = (FRAME - self.staged).min(mono.len() - i);
             self.stage.pcm[self.staged..self.staged + n].copy_from_slice(&mono[i..i + n]);
@@ -308,6 +370,7 @@ pub struct RenderEnd {
     period_cur: u32,
     period_prev: u32,
     window_frames: u32,
+    tap: tap::TapIn,
 }
 
 impl RenderEnd {
@@ -375,6 +438,9 @@ impl RenderEnd {
                 c.commit_all();
             }
         }
+        if ctl.probe_rec.load(Ordering::Acquire) {
+            self.tap.push(ctl, lr, first_sample_host_ns);
+        }
         ctl.playout.wake();
     }
 }
@@ -392,8 +458,15 @@ pub struct AudioPipe {
 impl AudioPipe {
     /// A pipe and its two device ends; the jitter buffer starts at `cfg.min_ms`.
     pub fn new(cfg: JitterConfig) -> (AudioPipe, CaptureEnd, RenderEnd) {
+        let (pipe, capture, render, _) = Self::with_tap(cfg);
+        (pipe, capture, render)
+    }
+
+    /// [`AudioPipe::new`] and the pipe's probe tap (Task 12).
+    pub fn with_tap(cfg: JitterConfig) -> (AudioPipe, CaptureEnd, RenderEnd, ProbeTap) {
         let _ = epoch();
         let ctl = Arc::new(Ctl::new());
+        let (gen_, tap_in, probe_tap) = tap::probe_parts(ctl.clone());
         let (frames_tx, frames_rx) = RingBuffer::new(CAPTURE_FRAMES);
         let (render_tx, render_rx) = RingBuffer::new(RENDER_SAMPLES);
         let (side_tx, side_rx) = RingBuffer::new(SIDETONE_SAMPLES);
@@ -410,8 +483,10 @@ impl AudioPipe {
             stage: CapturedFrame {
                 pcm: [0.0; FRAME],
                 host_ns: 0,
+                probe: false,
             },
             staged: 0,
+            probe: gen_,
         };
         let render = RenderEnd {
             ctl,
@@ -421,8 +496,9 @@ impl AudioPipe {
             period_cur: 0,
             period_prev: 0,
             window_frames: 0,
+            tap: tap_in,
         };
-        (pipe, capture, render)
+        (pipe, capture, render, probe_tap)
     }
 
     /// The next 10 ms uplink frame, if one is complete.
@@ -586,6 +662,11 @@ impl UplinkSide {
     /// Counts a fault (the uplink thread caught a panic).
     pub fn note_fault(&self) {
         self.ctl.fault();
+    }
+
+    /// Whether `f` may go out: only probe frames in probe mode, only mic frames outside it.
+    pub fn sendable(&self, f: &CapturedFrame) -> bool {
+        f.probe == self.ctl.probe_on.load(Ordering::Acquire)
     }
 }
 

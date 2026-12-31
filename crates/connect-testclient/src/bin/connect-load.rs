@@ -2,7 +2,7 @@
 //! "Slots": tick overruns at or under 0.1% of ticks).
 //!
 //! ```text
-//! connect-load run   --node <ws-url> --test-key            [step options]   local node (trusts the test key)
+//! connect-load run   --node <node-url> --test-key          [step options]   local node (trusts the test key)
 //! connect-load run   --worker <url> --codes <codes.json>   [step options]   production: guest links
 //! connect-load setup --harness <url> --shows <K> --out <codes.json> [--org o_...] [--expires-days 2]
 //! connect-load teardown --harness <url> --codes <codes.json> [--org o_...]
@@ -12,6 +12,8 @@
 //!               --require <n>    (exit 1 unless a step of at least n clients passed: CI smoke)
 //!               --distinct-mixes (every client listens at its own level: one encode per client,
 //!                                 the worst case; default: listeners share one mix)
+//! <node-url>: the node as the Worker answers it (http://127.0.0.1:18080, https://n-<id>.<domain>);
+//!             `/ws` is appended (connect_proto::node_socket_url)
 //! ```
 //!
 //! Secrets come from the environment only: `CONNECT_LOAD_NODE_SECRET` (the node secret, for the
@@ -308,7 +310,9 @@ async fn run(mut a: Args) -> Result<()> {
             eprintln!("node: {ws}");
             (joins, stats_url(&ws)?)
         }
-        _ => bail!("run needs either --node <ws-url> --test-key, or --worker <url> --codes <file>"),
+        _ => {
+            bail!("run needs either --node <node-url> --test-key, or --worker <url> --codes <file>")
+        }
     };
     eprintln!(
         "stepping by {} to {} ({} s settle, {} s window); limit {:.1}% of ticks; {} members per show",

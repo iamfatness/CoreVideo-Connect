@@ -67,9 +67,20 @@ impl NodeClock {
         self.best().map(|s| host_ms(host) + s.offset_ms)
     }
 
+    /// The node's clock (ms) at host time `host_ms` (a [`crate::audio::host_ns`] value in ms:
+    /// a device callback's time); None before the first pong.
+    pub fn host_ms_to_node_ms(&self, host_ms: f64) -> Option<f64> {
+        self.best().map(|s| host_ms + s.offset_ms)
+    }
+
     /// Round trip of the minimum-RTT pong of the last 10 s.
     pub fn rtt_ms(&self) -> Option<f64> {
         self.best().map(|s| s.rtt_ms)
+    }
+
+    /// Round trip of the latest pong.
+    pub fn last_rtt_ms(&self) -> Option<f64> {
+        self.samples.back().map(|s| s.rtt_ms)
     }
 
     /// Pongs taken since the session started.

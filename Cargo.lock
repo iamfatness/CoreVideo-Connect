@@ -656,6 +656,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "ts-rs",
+ "url",
 ]
 
 [[package]]

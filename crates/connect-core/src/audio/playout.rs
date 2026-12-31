@@ -1,6 +1,7 @@
 //! Playout (plan decision 5): runs on the core's `cc-playout` thread, never on the IO thread.
 //! Decodes from the jitter buffer (FEC from the next packet for a lost frame, PLC otherwise and on
-//! an underrun), drops a quiet frame when the jitter drains, mixes the tones, folds to the Comms
+//! an underrun), drops a quiet frame when the jitter drains (under -50 dBFS; -40 dBFS while the
+//! device records a probe, over the probe's -45 dBFS bed), mixes the tones, folds to the Comms
 //! ear and keeps the render ring holding at least one device period (and at least 5 ms) of PCM.
 
 use std::sync::Arc;
@@ -8,7 +9,10 @@ use std::sync::atomic::Ordering;
 
 use rtrb::Producer;
 
-use super::{Ctl, DownDecoder, Ear, EarFold, FRAME, Jitter, JitterConfig, Pop, Tones};
+use super::{
+    Ctl, DownDecoder, Ear, EarFold, FRAME, Jitter, JitterConfig, PROBE_QUIET_DBFS, Pop, QUIET_DBFS,
+    Tones,
+};
 
 /// The ring holds at least this many frames when the device period is shorter (5 ms).
 const MIN_QUEUED_FRAMES: usize = 240;
@@ -60,6 +64,10 @@ impl Playout {
     /// period (the largest render callback of the last ~1 s, at least 5 ms). One frame per pop, so a fill
     /// never pops more than the device is about to play; nothing before the stream has primed.
     pub fn fill(&mut self, ring: &mut Producer<f32>) {
+        // For the probe report (Task 12): the target as of this fill.
+        self.ctl
+            .jitter_target_ms
+            .store(self.jitter.target_ms(), Ordering::Relaxed);
         let period =
             (self.ctl.period_frames.load(Ordering::Relaxed) as usize).max(MIN_QUEUED_FRAMES);
         let capacity = ring.buffer().capacity();
@@ -91,7 +99,13 @@ impl Playout {
                 self.buf.fill(0.0);
                 self.ctl.fault();
             }
-            if is_frame && self.jitter.drain_quiet(dbfs(&self.buf)) {
+            // A device recording a probe drains over the probe's bed (Task 12 review I1).
+            let quiet = if self.ctl.probe_rec.load(Ordering::Relaxed) {
+                PROBE_QUIET_DBFS
+            } else {
+                QUIET_DBFS
+            };
+            if is_frame && self.jitter.drain_below(dbfs(&self.buf), quiet) {
                 continue;
             }
             self.tones.mix(&mut self.buf);

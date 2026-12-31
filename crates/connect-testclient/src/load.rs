@@ -141,19 +141,12 @@ pub enum Joins {
     TestKey { node: Url },
 }
 
-/// The node's WebSocket URL from a Worker `node` answer (`https://host` -> `wss://host/ws`).
+/// The node's WebSocket URL from a Worker `node` answer (`https://host` -> `wss://host/ws`): the
+/// one rule web `socketUrl` and connect-core follow (`connect_proto::node_socket_url`).
 pub fn ws_url(node: &str) -> Result<Url> {
-    let mut u = Url::parse(node).context("node URL")?;
-    let scheme = match u.scheme() {
-        "https" | "wss" => "wss",
-        "http" | "ws" => "ws",
-        s => bail!("node URL scheme {s}"),
-    };
-    u.set_scheme(scheme).ok().context("scheme")?;
-    if u.path() == "/" || u.path().is_empty() {
-        u.set_path("/ws");
-    }
-    Ok(u)
+    connect_proto::node_socket_url(node).with_context(|| {
+        format!("node URL {node}: want https://, wss://, or http:// / ws:// on loopback")
+    })
 }
 
 /// The node's `/internal/stats` URL from its WebSocket URL.
@@ -778,12 +771,17 @@ mod tests {
             stats_url(&ws).unwrap().as_str(),
             "https://n-abcdefghijklmnop.connect.corevideo.io/internal/stats"
         );
-        let local = ws_url("ws://127.0.0.1:18080/ws").unwrap();
+        let local = ws_url("http://127.0.0.1:18080").unwrap();
+        assert_eq!(local.as_str(), "ws://127.0.0.1:18080/ws");
         assert_eq!(
             stats_url(&local).unwrap().as_str(),
             "http://127.0.0.1:18080/internal/stats"
         );
         assert!(ws_url("ftp://x").is_err());
+        assert!(
+            ws_url("http://n.example").is_err(),
+            "plain http off loopback"
+        );
     }
 
     #[test]

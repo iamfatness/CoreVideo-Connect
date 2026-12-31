@@ -14,7 +14,8 @@
 //! - `POST /api/app/token`, `GET /api/me`, `POST /api/app/signout` for the app's account.
 //!
 //! Plain `http://` only to a loopback origin (the e2e tests, the LAN lab is `https`); a placement's
-//! node must be `wss://`, or `ws://` on loopback. No cookies, proxies or redirects; TLS is the
+//! node goes through `connect_proto::node_socket_url` (web `socketUrl`'s rule: `https://` ->
+//! `wss://`, `http://` -> `ws://` on loopback only, `/ws` appended). No cookies, proxies or redirects; TLS is the
 //! core's own rustls config (aws-lc-rs, the platform's trust store, plan decision 8).
 
 use std::future::Future;
@@ -152,14 +153,11 @@ pub fn check_origin(origin: &Url) -> Result<(), PlaceError> {
     }
 }
 
-/// A node URL from the Worker: `wss://`, or `ws://` on loopback.
+/// The node's WebSocket URL from the Worker's `node` (`connect_proto::node_socket_url`, the rule
+/// web `socketUrl` follows): `https://` to `wss://`, `http://` to `ws://` on loopback only, `wss://`
+/// and loopback `ws://` kept, `/ws` appended. `control::check_url` gates it again on connect.
 fn node_url(s: &str) -> Option<Url> {
-    let u = Url::parse(s).ok()?;
-    match u.scheme() {
-        "wss" => Some(u),
-        "ws" if control::is_loopback(&u) => Some(u),
-        _ => None,
-    }
+    connect_proto::node_socket_url(s)
 }
 
 /// The answer's `ice`, kept as far as it is well formed (web `parseIce`): entries with
@@ -755,10 +753,37 @@ mod tests {
     }
 
     #[test]
-    fn node_must_be_wss_or_loopback_ws() {
-        assert!(node_url("wss://n.example/ws").is_some());
-        assert!(node_url("ws://127.0.0.1:9/ws").is_some());
-        assert!(node_url("ws://n.example/ws").is_none());
-        assert!(node_url("https://n.example/ws").is_none());
+    fn node_url_is_the_web_socket_rule() {
+        let u = |s: &str| node_url(s).map(String::from);
+        // The Worker's capacity placement (services/connect/src/alloc/allocator.ts).
+        assert_eq!(
+            u("https://n-abcdefghijklmnop.connect.corevideo.io").as_deref(),
+            Some("wss://n-abcdefghijklmnop.connect.corevideo.io/ws")
+        );
+        assert_eq!(
+            u("https://n.example").as_deref(),
+            Some("wss://n.example/ws")
+        );
+        assert_eq!(
+            u("http://127.0.0.1:9").as_deref(),
+            Some("ws://127.0.0.1:9/ws")
+        );
+        assert_eq!(u("wss://n.example").as_deref(), Some("wss://n.example/ws"));
+        assert_eq!(
+            u("ws://127.0.0.1:9/").as_deref(),
+            Some("ws://127.0.0.1:9/ws")
+        );
+        // Plain off loopback, and anything not a node origin, is refused.
+        assert_eq!(u("http://n.example"), None);
+        assert_eq!(u("ws://n.example/ws"), None);
+        assert_eq!(u("ftp://n.example"), None);
+        // What the second gate (`control::check_url`) sees is always a WebSocket URL it accepts.
+        for s in [
+            "https://n.example",
+            "http://127.0.0.1:9",
+            "ws://localhost:9",
+        ] {
+            assert!(control::check_url(&node_url(s).unwrap()).is_ok(), "{s}");
+        }
     }
 }

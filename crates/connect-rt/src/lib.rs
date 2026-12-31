@@ -110,6 +110,32 @@ pub fn realtime_thread() -> bool {
     false
 }
 
+/// Apple: the Mach host clock now in nanoseconds, the clock of an IO cycle's
+/// `AudioTimeStamp.mHostTime` (ConnectKit's `cc_host_ns` scales it by the timebase). Read as
+/// `clock_gettime(CLOCK_UPTIME_RAW)`, which Apple defines as `mach_absolute_time()` after the
+/// timebase conversion, and which Rust's `Instant` already uses there: `mach_absolute_time` itself
+/// is a required-reason API (system boot time) the app's privacy manifest does not declare. None
+/// when the clock cannot be read.
+#[cfg(target_vendor = "apple")]
+pub fn mach_host_ns() -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: writes the time into `ts`, which outlives the call.
+    let r = unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut ts) };
+    if r != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0 {
+        return None;
+    }
+    Some(ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
+}
+
+/// No Mach host clock off Apple platforms.
+#[cfg(not(target_vendor = "apple"))]
+pub fn mach_host_ns() -> Option<u64> {
+    None
+}
+
 /// Sleeps until an absolute deadline, spinning the last `spin_us` microseconds. Returns at once
 /// when the deadline has passed.
 pub fn sleep_until(deadline: Instant, spin_us: u64) {

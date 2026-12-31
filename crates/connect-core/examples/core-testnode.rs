@@ -59,7 +59,8 @@ fn show() -> ShowConfig {
 async fn main() {
     let shows = Arc::new(StaticShowSource::new(vec![show()]));
     let node = connect_server::run_for_test(shows, common::verifier()).await;
-    let node_url = format!("ws://{}/ws", node.ws);
+    // The Worker's answer: the node's origin (the core appends `/ws`).
+    let node_url = format!("http://{}", node.ws);
 
     let app = Router::new().route(
         "/api/guest",

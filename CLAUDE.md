@@ -165,7 +165,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - `crates/connect-core/` the shared native client core (spec 8; lib + staticlib; phase 2 plan). Task 1:
   `src/audio/` the client audio path (`RATE = 48_000`, `FRAME = 480`). `AudioPipe::new(JitterConfig)`
   returns the pipe and its two device ends: `CaptureEnd::push(mono, first_sample_host_ns)` stages
-  480-sample `CapturedFrame { pcm, host_ns }`s into a 20-frame (200 ms) rtrb ring and unparks the
+  480-sample `CapturedFrame { pcm, host_ns, probe }`s into a 20-frame (200 ms) rtrb ring and unparks the
   registered uplink thread (`register_uplink`) per frame; on a headset route with sidetone on it
   also writes `mono * gain` into a sidetone ring (4096 + 480 samples; render keeps at most one callback queued). `RenderEnd::pull(lr, host_ns)` copies
   interleaved stereo from a 200 ms render ring, writes silence for what is missing (an underrun,
@@ -313,7 +313,10 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `NameRefused`/`LinkInvalid`), `place_signed_in(origin, app_session, show) -> Placement`
   (`POST /api/join {show}`, `Authorization: ConnectApp <session>`, never a cookie; 401 `SignedOut`, 403
   `NotOnShow`, 409 `NotOpen`, 503 `at_capacity` or else `ServerError`), `Placement { node, token, ice }`
-  (`parse_ice` as web `parseIce`; a node must be `wss://`, or `ws://` on loopback), `PlaceError` ->
+  (`parse_ice` as web `parseIce`; `node` is the Worker's answer through `connect_proto::node_socket_url`,
+  the rule web `socketUrl` and `connect-load` share: `https://` -> `wss://`, `http://` -> `ws://` on
+  loopback only, `wss://` and loopback `ws://` kept, trailing `/` stripped and `/ws` appended, anything
+  else `ServerError`; `control::check_url` gates it again on connect), `PlaceError` ->
   `StopReason` (`From<&PlaceError>`). `Worker` (`with_pace` takes a `Pace`, the clock waits run on;
   tests use a virtual one) is reqwest 0.12 HTTP/1.1 over the core's own rustls config
   (`use_preconfigured_tls`, feature `rustls-tls-no-provider`: no ring, no bundled roots), no cookies,
@@ -322,8 +325,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   `redeem_app_code(origin, code, verifier) -> AppSession { session, person_name, expires_at }` (400
   `InvalidCode`), `fetch_me(origin, app_session) -> Me { person_name, multi_org, shows: [MeShow] }` (401
   `SignedOut`), `sign_out` (204), errors `AccountError { SignedOut, InvalidCode, Unavailable, Network }`.
-  `src/client.rs` `ConnectClient` (UniFFI object, the plan's shared interface minus `probe_start`/`probe_stop`,
-  which Task 12 adds): one tokio runtime (2 workers, `cc-client`) and one client task owning the
+  `src/client.rs` `ConnectClient` (UniFFI object, the plan's shared interface; `probe_start`/`probe_stop`
+  from Task 12): one tokio runtime (2 workers, `cc-client`) and one client task owning the
   `PanelState` and the live `Session`; `input(PanelInput)` and session messages go through `reduce`, then
   `set_tx(tx_enabled)` before the `outbound` messages (a released key stops audio before the node hears
   it); `ClientListener` (`on_state(ClientState)`, `on_panel(PanelSnapshot)` coalesced to at most one per
@@ -366,6 +369,49 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   raised on headset loss, the backoff spacing and `GaveUp` (`ClientOptions::give_up` shortened), a
   reconnect media timeout retried once after a network change and final without one, and
   every callback on `cc-client` over 20 s
+  Task 12, the on-device latency probe (decision 17's model, named as a model): `src/audio/tap.rs`
+  `ProbeGen` (the chirp probe, `chirp::SignalParams::default()`: 40 ms bursts every 2000 ms, the first
+  500 ms after probe start, alternating up/down, on the -45 dBFS bed) replaces the capture in
+  `CaptureEnd::push` while probe mode is on (no sidetone then) and pushes each burst's first-sample host
+  time to an emission ring; `RenderEnd::pull` copies each callback's output (mono (L+R)/2) and a `Mark
+  {host_ns, frames}` to the tap rings while recording; all rings preallocated with the pipe
+  (`AudioPipe::with_tap` also returns the `ProbeTap`; `ProbeSwitch` `arm` / `generating` / `stop_recording`
+  / `release(generation)`, atomics in `Ctl`). `CapturedFrame.probe` (every sample the probe): the uplink
+  sends a frame only when it matches probe mode now (`UplinkSide::sendable`, checked before tx), so the
+  mic is never sent in probe mode and the probe never outside it. `src/probe.rs`: `ProbeReport`
+  (UniFFI record, serde; JSON = `probe_report_json`), `pair(talker, listener) -> PairStats {n, missed,
+  p50_ms, p95_ms, max_ms}` (first heard in `[E, E + 1000 ms)`, nearest rank), `emitted_node_ms` (capture
+  host time - input latency) and `heard_node_ms` (render host time + output latency) through `NodeClock`
+  (`host_ms_to_node_ms`, `last_rtt_ms`); `ProbeRun`: the `cc-probe` thread (normal priority, never a
+  real-time or IO thread) drains the rings every 50 ms, runs `detect_onsets` on 4 s windows keeping 1 s
+  of overlap (a burst taken once: half a period apart), maps with the latest clock the client task
+  feeds it every 33 ms, and samples the jitter target (`Ctl::jitter_target_ms`, stored by each playout
+  fill), pong RTTs and render underruns. A device recording a probe drains its jitter at
+  `PROBE_QUIET_DBFS` (-40 dBFS, between the probe's -45 dBFS bed and its bursts; `Jitter::drain_below`)
+  instead of -50 (`QUIET_DBFS`, unchanged outside probe mode): the bed decodes at about -51 dBFS, right
+  at -50, so without it whether a probe drains depended on the codec build. Measured (fix round 1): a
+  drain to the WIRED floor (10 ms) underruns on the very next pop and the target returns to 20, in
+  probe mode and outside it, so `jitter_target_ms_p95` is 20 on the WIRED path. `host_ns` is the Mach host clock on Apple (`connect_rt::mach_host_ns`:
+  `clock_gettime(CLOCK_UPTIME_RAW)`, read beside the epoch `Instant`; never `mach_absolute_time`, a
+  required-reason API the privacy manifest does not declare and the Release symbol check refuses), so `AudioTimeStamp` host times, pings and the probe
+  share one clock. Client: `probe_start(talk_channel)` only while live: every key off, probe mode on,
+  the channel latched once the capture is the probe (again after each reconnect; never after a route
+  loss, interruption or mic kill), every keying input refused (`keys_on`); `probe_stop()` (sync, joins
+  `cc-probe`) and leave/stop: every key off and tx off before the mic is back (`release`), the report
+  (None when none ran). `audio::PortDevice` drives a client's `AudioPort` through the C ABI on the
+  softdev's real-time cycles. `src/bin/connect-probe.rs`: `run --link <url> --name <n> [--talk <ch>]
+  --seconds <s> --out <json>` (wired network, headset route, silence as the mic; https links, http on
+  loopback) and `pair <talker.json> <listener.json>` (one line of JSON). `tests/probe_e2e.rs` (two
+  clients on an in-process node, each on a 240-frame `PortDevice` with a 440 Hz "mic", WIRED floor): A
+  probes on 1 and B on 2 a second later for 60 s, each recording the other; both directions n >= 27,
+  missed <= 10%, p95 <= `core_path_p95_ms` (local: about 37 and 44 ms, constant), each listener's
+  `jitter_target_ms_p95` <= the WIRED floor + 10, every failure naming the listener's jitter p95 and
+  render underruns; and the latch never
+  outlives probe mode (keys refused while probing, unlatched by stop and by leave). Unit tests: `pair_*`,
+  `node_clock_mapping_subtracts_input_latency_adds_output_latency`, and `audio::tap` (probe frames
+  only, emissions to the sample, a straddling frame is not a probe frame, stale release ignored, render
+  tap marks); `tests/audio.rs` `probe_mode_never_allocates_on_the_io_callbacks` (60 s in probe mode
+  through the C ABI: zero allocations, 30 bursts, every callback tapped)
   Task 7, `examples/core-testnode.rs` (dev only, builds with the dev-dependencies, so it trusts the
   committed test key; loopback only): `run_for_test` with a two-channel show (guest `mb_c1` talks and
   listens on 1, listens on 2) and an axum `POST /api/guest` answering `{node, token, ice: []}` with a
@@ -564,6 +610,17 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
   the audit on every account screen dark and light at the default size and XL); the audit and wait
   helpers are in `UITestSupport.swift`.
   Design: `docs/design/iphone-panel.md`; owner guide: `docs/apple/iphone-build-sign-install.md`.
+  Task 12: `Sources/Probe/ProbeView.swift` (Settings > Probe, a button over the header's trailing edge so
+  the sheet keeps its height (a row of its own grew the iPad's medium sheet and `testTorchOnlyWhenEnabled`'s
+  tap stopped landing), opening full screen (a sheet over the iPad's
+  form sheet left the dimmed panel's text and the clipped foot in the audit): Talk (Off or a channel the
+  member may talk on, the first by default), Start/Stop (only while live), Share JSON (`ShareLink` of
+  `ProbeFile`, `probe.json`), the last report's numbers (`ProbeNumbers`: full-width 44 pt rows; an
+  adaptive `LazyVGrid` failed the audit's Dynamic Type and clipping checks), Done; Done or the view going away stops the probe, as does the show stopping); `ClientControl` gains `probeStart(talkChannel:)` and
+  `probeStop()`; the preview client latches the probe channel and returns `Fixture.probeReport`
+  (`-fixture-probe-report YES` shows it at once); `ProbeUITests` (behaviour in one orientation: default
+  channel, Start/Stop, numbers, Share, Done mid-run leaves the talk key unlatched; the audit on the Probe
+  screen dark and light, default and XL, every orientation).
   `apple/scripts/pick-simulators.py` (CI: newest iOS runtime with an iPhone and an iPad) and
   `package-scheme.py` (the package's `-Package` scheme)
 - `crates/connect-testclient/` headless test client (test-only crate, never in a node build): joins over
@@ -698,6 +755,19 @@ later placement, so reconnects never spend a use). `src/net/session.ts` `Connect
   ear gains 1/0 and 0/1 with the element muted, Both the plain element; remembered across reload; the live panel's
   group switches Left, Right, Both mid-session on one session; the join card fits 360 and 390 px with 16 px
   gutters; join card and live panel shots desktop and phone, dark and light, with axe)
+- `tools/lan-lab/` the LAN lab (plan Task 12, decision 18; macOS only, `README.md` there):
+  `lan-lab.sh [--ip <LAN IPv4>] [--host <name>]` builds devnode and connect-probe (release), starts
+  wrangler dev (127.0.0.1:8787, `ALLOW_TEST_KEY=1`, `STATIC_NODE_URL=https://<host>:8443`, node secrets
+  random per run via `openssl rand` (never committed),
+  `PUBLIC_ORIGIN=https://<host>:8444`, local D1 in `target/lan-lab/`), the dev harness (8788), devnode
+  (`CONNECT_HTTP_ADDR=127.0.0.1:8080`, `CONNECT_UDP_ADDR=0.0.0.0:3479`, `CONNECT_PUBLIC_IP=<LAN IP>`) and
+  Caddy (`Caddyfile.tmpl`: `tls internal`, `:8444 -> 8787`, `:8443 -> 8080`, no port 80) on
+  `<LocalHostName>.local`; `seed.ts` (node type stripping, ESM through `package.json`) seeds a
+  two-channel show and two one-use guest links (iPhone: talk 1, listen 2; Reference: talk 2, listen 1)
+  into `target/lan-lab/links.json`; prints them and Caddy's root path; Ctrl-C stops every process tree.
+  `.github/workflows/lan-lab.yml` (advisory, never required; pushes touching the lab or the probe CLI,
+  and on demand): shellcheck, the lab on a macOS runner, `caddy trust`, both links joined by two
+  `connect-probe run`s for 30 s and paired both ways
 - `tests/dev-harness/` dev-only Worker `corevideo-connect-dev-harness`: `POST /rpc/<method> {caller, args}`
   on loopback to the `ConnectAdmin` entrypoint (allowlist = its methods), for local seeding and the
   Playwright seed, and the fake CVP tally (`src/fakeTally.ts`, Durable Object `FAKE_TALLY` per show

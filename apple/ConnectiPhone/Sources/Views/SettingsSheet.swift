@@ -47,8 +47,9 @@ struct EarPicker: View {
 }
 
 /// The Settings sheet: the show, Sidetone (on headset routes: the member's own voice in the ear, at
-/// a level), Torch (the tally torch on program; only on a device with one), Leave (asks
-/// "Leave <show>?"), Sign out when signed in (asks "Sign out?"; leaves a signed-in show).
+/// a level), Torch (the tally torch on program; only on a device with one), Probe (the latency
+/// probe, Task 12, full screen), Leave (asks "Leave <show>?"), Sign out when signed in (asks
+/// "Sign out?"; leaves a signed-in show).
 struct SettingsSheet: View {
     @ObservedObject var model: AppModel
     let show: String
@@ -57,16 +58,22 @@ struct SettingsSheet: View {
     @Environment(\.colorScheme) private var scheme
     @State private var confirming = false
     @State private var confirmingSignOut = false
+    @State private var probeShown = false
 
     var body: some View {
         let theme = Theme.of(scheme)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                // Probe sits over the header's trailing edge, so the sheet keeps its height (a row of
+                // its own made the iPad's medium sheet taller, and a tap on Torch then missed).
                 Text(show)
                     .font(Typeface.showName)
                     .foregroundStyle(theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.trailing, 96)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
+                    .overlay(alignment: .topTrailing) { probeButton(theme) }
 
                 sidetone(theme)
 
@@ -117,6 +124,9 @@ struct SettingsSheet: View {
             }
             .padding(24)
         }
+        .fullScreenCover(isPresented: $probeShown) {
+            ProbeView(model: model, store: model.store, done: { probeShown = false })
+        }
         .alert(leaveTitle(show), isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button("Leave", role: .destructive, action: leave)
@@ -124,6 +134,28 @@ struct SettingsSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.ground.ignoresSafeArea())
         .environment(\.theme, theme)
+    }
+
+    /// Probe (Task 12): opens the latency probe full screen.
+    private func probeButton(_ theme: Theme) -> some View {
+        Button { probeShown = true } label: {
+            HStack(spacing: 4) {
+                Text("Probe")
+                    .font(Typeface.label)
+                    .foregroundStyle(theme.ink)
+                Image(systemName: "chevron.right")
+                    .font(Typeface.keyState)
+                    .foregroundStyle(theme.ink3)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offset(y: -8)
+        .accessibilityLabel("Probe")
+        .accessibilityIdentifier("probe")
     }
 
     @ViewBuilder private func sidetone(_ theme: Theme) -> some View {

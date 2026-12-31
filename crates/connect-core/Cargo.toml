@@ -17,6 +17,8 @@ connect-rt.workspace = true
 # Bundled libopus (CMake), as chirp's tests and the test client build it.
 opus.workspace = true
 rtrb.workspace = true
+# Probe mode (Task 12): the chirp probe replaces the capture; its detector finds the bursts heard.
+chirp = { path = "../chirp" }
 uniffi = { workspace = true, features = ["macro-scaffolding"] }
 # Session (Task 2): wire messages, str0m WebRTC (aws-lc-rs, as the node and the test client), the
 # WSS control channel on its own small tokio runtime.
@@ -70,7 +72,6 @@ turn-server-proto = "=0.8.0"
 # turn_e2e: the coturn certificate, and TURN REST credentials minted as services/connect/src/turn.ts.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 aws-lc-rs = "1.20.0"
-chirp = { path = "../chirp" }
 # tests/session_e2e.rs: an in-process node, the headless test client, and the node tests' shared
 # helpers (`#[path] mod common`), which sign with the committed test key, so it must be trusted.
 connect-server = { path = "../connect-server" }

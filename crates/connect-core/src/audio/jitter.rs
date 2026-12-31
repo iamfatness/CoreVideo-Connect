@@ -64,7 +64,7 @@ const MAX_PAYLOAD: usize = 1275;
 /// Frames without an underrun before a quiet frame may be dropped (2 s).
 const DRAIN_AFTER: u32 = 200;
 /// A frame under this level may be dropped to drain.
-const QUIET_DBFS: f32 = -50.0;
+pub const QUIET_DBFS: f32 = -50.0;
 /// A burst that leaves more than `target_ms` + this buffered is trimmed back to `target_ms`.
 const TRIM_SLACK_MS: u32 = 40;
 /// A sequence number this far from the last one starts a new stream.
@@ -288,7 +288,13 @@ impl Jitter {
     /// frame (2 s without an underrun, the frame is quiet, the target is above `min_ms`); the
     /// target has fallen 10 ms.
     pub fn drain_quiet(&mut self, frame_dbfs: f32) -> bool {
-        if self.since >= DRAIN_AFTER && frame_dbfs < QUIET_DBFS && self.target_ms > self.cfg.min_ms
+        self.drain_below(frame_dbfs, QUIET_DBFS)
+    }
+
+    /// [`Jitter::drain_quiet`] with the quiet level given: a frame under `quiet_dbfs` is quiet.
+    /// The playout passes [`QUIET_DBFS`], or `PROBE_QUIET_DBFS` while its device records a probe.
+    pub fn drain_below(&mut self, frame_dbfs: f32, quiet_dbfs: f32) -> bool {
+        if self.since >= DRAIN_AFTER && frame_dbfs < quiet_dbfs && self.target_ms > self.cfg.min_ms
         {
             self.target_ms -= FRAME_MS;
             self.since = 0;

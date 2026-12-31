@@ -267,5 +267,5 @@ Locally (smoke):
 ```sh
 CONNECT_LOAD_NODE_SECRET=local-load-secret-0123456789 cargo run --release -p connect-server --example load-node
 CONNECT_LOAD_NODE_SECRET=local-load-secret-0123456789 cargo run --release -p connect-testclient --bin connect-load -- \
-  run --node ws://127.0.0.1:18080/ws --test-key --max 120 --window-s 20
+  run --node http://127.0.0.1:18080 --test-key --max 120 --window-s 20
 ```

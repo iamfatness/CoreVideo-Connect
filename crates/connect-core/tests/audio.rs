@@ -12,8 +12,8 @@ use std::time::Duration;
 use chirp::{DetectorConfig, SignalParams, make_probe};
 use connect_core::audio::{
     AudioPipe, CC_ROUTE_HEADSET, CC_ROUTE_SPEAKER, CcAudio, Ear, EarFold, FRAME, Jitter,
-    JitterConfig, Pop, RATE, SoftDevice, Tones, UpEncoder, cc_audio_capture, cc_audio_render,
-    cc_audio_set_latency, cc_audio_set_route,
+    JitterConfig, PROBE_QUIET_DBFS, Pop, QUIET_DBFS, RATE, SoftDevice, Tones, UpEncoder,
+    cc_audio_capture, cc_audio_render, cc_audio_set_latency, cc_audio_set_route,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -318,6 +318,25 @@ fn jitter_drains_only_quiet_frames() {
     assert_eq!(w.target_ms(), 10);
     assert_eq!(play(&mut w, &mut seq, &mut ts, 1000, -70.0), 0);
     assert_eq!(w.target_ms(), 10);
+}
+
+/// Task 12 review I1: a probe listener drains at the probe's quiet level (-40 dBFS, between the
+/// probe's -45 dBFS bed and its -12 dBFS bursts); everything else keeps -50 dBFS.
+#[test]
+fn jitter_drains_below_a_given_level() {
+    assert_eq!(QUIET_DBFS, -50.0);
+    let p = SignalParams::default();
+    assert_eq!(f64::from(PROBE_QUIET_DBFS), p.bed_dbfs + 5.0);
+    assert!(f64::from(PROBE_QUIET_DBFS) < p.burst_dbfs - 20.0);
+
+    let (mut j, mut seq, mut ts) = jitter_at_40();
+    assert_eq!(play(&mut j, &mut seq, &mut ts, 200, -45.0), 0);
+    assert_eq!(j.target_ms(), 40, "a -45 dBFS frame is not quiet at -50");
+    j.push(seq, ts, &frame_payload(2));
+    assert!(matches!(j.pop(), Pop::Frame(_)));
+    assert!(!j.drain_below(-39.0, PROBE_QUIET_DBFS));
+    assert!(j.drain_below(-45.0, PROBE_QUIET_DBFS));
+    assert_eq!(j.target_ms(), 30);
 }
 
 #[test]
@@ -788,6 +807,110 @@ fn render_callback_never_allocates() {
     }
     assert!(peak(&out) > 0.1, "the render path carried audio");
     assert_eq!(allocs, 0, "allocations on the IO thread");
+}
+
+/// Probe mode (Task 12) on the IO callbacks: the generator replacing the capture and the render
+/// tap recording the output allocate nothing either (60 s, so a burst and a tap of every callback).
+#[test]
+fn probe_mode_never_allocates_on_the_io_callbacks() {
+    let (mut pipe, cap, ren, mut tap) = AudioPipe::with_tap(JitterConfig::DEFAULT);
+    let sw = tap.switch();
+    let generation = sw.arm();
+    let mut cc = CcAudio::new(cap, ren);
+    let a: *mut CcAudio = &mut *cc;
+    let mut enc = down_encoder();
+    let tone: Vec<f32> = (0..FRAME)
+        .map(|i| (0.2 * (TAU * 440.0 * i as f64 / f64::from(RATE)).sin()) as f32)
+        .collect();
+    let packet = encode_stereo(&mut enc, &tone);
+    let mic = vec![0.1f32; 240];
+    let mut out = vec![0.0f32; 2 * 240];
+    let mut block = Vec::with_capacity(4 * RATE as usize);
+    let (mut allocs, mut k, mut emits, mut marks) = (0, 0u32, 0, 0);
+    for cycle in 0..12_000u32 {
+        if cycle % 2 == 0 {
+            pipe.push_packet(k as u16, k * 480, &packet);
+            k += 1;
+        }
+        pipe.fill();
+        let host = u64::from(cycle) * 5_000_000;
+        allocs += allocations_in(|| {
+            // SAFETY: `a` points at the live CcAudio; this thread is its only caller; the buffers
+            // hold 240 and 480 samples.
+            unsafe {
+                cc_audio_capture(a, mic.as_ptr(), 240, host);
+                cc_audio_render(a, out.as_mut_ptr(), 240, host);
+            }
+        });
+        while let Some(f) = pipe.take_frame() {
+            assert!(f.probe, "a mic frame in probe mode");
+        }
+        while tap.pop_emit().is_some() {
+            emits += 1;
+        }
+        while tap.pop_block(&mut block).is_some() {
+            marks += 1;
+            block.clear();
+        }
+    }
+    assert!(sw.generating(generation));
+    assert_eq!(emits, 30, "a burst every 2 s from 0.5 s");
+    assert_eq!(marks, 12_000, "every render callback tapped");
+    assert_eq!(tap.drops(), 0);
+    assert_eq!(allocs, 0, "allocations on the IO thread in probe mode");
+}
+
+/// 8 s of a steady -45 dBFS tone (the probe bed's level) into a WIRED pipe in lockstep, packet 100
+/// held back 20 ms (underruns at 1 s). The highest jitter target seen and the target at the end.
+fn jitter_over_bed_level(probing: bool) -> (u32, u32) {
+    let amp = 10f64.powf(-45.0 / 20.0) * std::f64::consts::SQRT_2;
+    let tone: Vec<f32> = (0..8 * RATE as usize)
+        .map(|i| (amp * (TAU * 1000.0 * i as f64 / f64::from(RATE)).sin()) as f32)
+        .collect();
+    let mut enc = down_encoder();
+    let packets: Vec<Vec<u8>> = tone
+        .as_chunks::<FRAME>()
+        .0
+        .iter()
+        .map(|c| encode_stereo(&mut enc, c))
+        .collect();
+    let (mut pipe, cap, ren, tap) = AudioPipe::with_tap(JitterConfig::WIRED);
+    if probing {
+        // This device records its output: probe mode.
+        tap.switch().arm();
+    }
+    let mut dev = SoftDevice::lockstep(cap, ren, 240, Box::new(|mic: &mut [f32]| mic.fill(0.0)));
+    let release = |k: usize| if k == 100 { 102 } else { k };
+    let (mut k, mut max) = (0usize, 0u32);
+    // Stop before the stream ends (its end would underrun).
+    while dev.clock_frames() < 8 * u64::from(RATE) - 4 * FRAME as u64 {
+        while k < packets.len() && (release(k) * FRAME) as u64 <= dev.clock_frames() {
+            pipe.push_packet(k as u16, (k * FRAME) as u32, &packets[k]);
+            k += 1;
+            pipe.fill();
+        }
+        dev.step();
+        pipe.fill();
+        max = max.max(pipe.stats().jitter_target_ms);
+    }
+    dev.stop();
+    (max, pipe.stats().jitter_target_ms)
+}
+
+/// Task 12 review I1: the probe's -45 dBFS bed sits at the -50 dBFS drain level, so on a path
+/// that keeps it over -50 one underrun held the target high for a whole probe. A device recording
+/// a probe drains at -40 dBFS, as speech drains in its pauses; outside probe mode nothing changes.
+#[test]
+fn probe_listener_drains_its_jitter_over_the_bed() {
+    let (max, end) = jitter_over_bed_level(true);
+    println!("probing: jitter target max {max} ms, end {end} ms");
+    assert!(max >= 30, "the held packet made no underrun (max {max} ms)");
+    assert!(end < max, "probe mode: the target never fell");
+
+    let (max, end) = jitter_over_bed_level(false);
+    println!("not probing: jitter target max {max} ms, end {end} ms");
+    assert!(max >= 30, "the held packet made no underrun (max {max} ms)");
+    assert_eq!(end, max, "outside probe mode a -45 dBFS frame never drains");
 }
 
 #[test]

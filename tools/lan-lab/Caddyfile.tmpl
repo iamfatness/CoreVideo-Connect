@@ -1,0 +1,19 @@
+# The LAN lab's TLS front (plan decision 18), rendered by lan-lab.sh: @HOST@ becomes the Mac's
+# `<LocalHostName>.local`. Caddy's own local CA signs both sites (`tls internal`); its root is what
+# the iPhone installs and `caddy trust` adds on the Mac. Nothing listens on port 80.
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+# The Worker (wrangler dev on loopback 8787): the app's placements.
+https://@HOST@:8444 {
+	tls internal
+	reverse_proxy 127.0.0.1:8787
+}
+
+# The node's control WebSocket (devnode on loopback 8080). Media goes direct over UDP 3479.
+https://@HOST@:8443 {
+	tls internal
+	reverse_proxy 127.0.0.1:8080
+}

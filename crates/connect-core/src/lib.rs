@@ -14,6 +14,7 @@
 //! - [`session`] and [`net`]: one join (WSS control, str0m media on real-time threads, TURN).
 //! - [`api`]: the Connect Worker client (placements, the app's account calls).
 //! - [`client`]: `ConnectClient`, the object the apps drive: placement, session, panel, reconnect.
+//! - [`probe`]: the on-device latency probe (probe mode, `ProbeReport`, `pair`; Task 12).
 //!
 //! Control calls cross to Swift through UniFFI (proc-macro scaffolding below); the audio hot path
 //! never does (no UniFFI buffer or panic shim on the IO thread).
@@ -23,6 +24,7 @@ pub mod audio;
 pub mod client;
 pub mod net;
 pub mod panel;
+pub mod probe;
 pub mod session;
 
 uniffi::setup_scaffolding!();

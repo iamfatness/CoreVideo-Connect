@@ -57,8 +57,11 @@ The shared native client core (`crates/connect-core`, for the iPhone, Mac and Wi
 Rust library and static library: the client audio path (capture and render device ends behind a
 four-function C ABI, Opus, the adaptive jitter buffer, playout, Comms ear, key tones, sidetone), the
 node session (WSS control, str0m media, TURN), the panel model, the Connect Worker client and
-`ConnectClient`, the UniFFI object the apps drive (placement, panel, reconnect). `cargo test -p
-connect-core` runs its tests (libopus builds with CMake).
+`ConnectClient`, the UniFFI object the apps drive (placement, panel, reconnect, the latency probe).
+`cargo test -p connect-core` runs its tests (libopus builds with CMake). `connect-probe` (`cargo run -p
+connect-core --release --bin connect-probe -- run|pair ...`) is the probe's far end with no device I/O
+and pairs two probe reports; the LAN lab that puts Connect on a Mac for an iPhone, with TLS, is
+[tools/lan-lab](tools/lan-lab/README.md).
 
 On a Mac with Xcode, `apple/scripts/build-core.sh` builds it for the iPhone, the iPhone simulator and
 Apple Silicon Macs into `apple/build/ConnectCoreFFI.xcframework` with its UniFFI Swift bindings, and
@@ -69,8 +72,8 @@ core-testnode` first, then `swift test --package-path apple/ConnectKit`.
 
 The iPhone and iPad app is `apple/ConnectiPhone` (one universal app: full-width channel strips on the
 iPhone, a tile grid on the iPad; the pro panel: Reply, All talk, IFB keys, calls, call signals,
-feeds, tally edge and torch, the crew with a controller's Mic off, the Comms ear and sidetone;
-background audio with the screen off; guest links pasted or opened as universal links). Its Xcode project is generated from `project.yml` with XcodeGen and committed; open
+feeds, tally edge and torch, the crew with a controller's Mic off, the Comms ear and sidetone; the
+latency probe under Settings; background audio with the screen off; guest links pasted or opened as universal links). Its Xcode project is generated from `project.yml` with XcodeGen and committed; open
 `apple/ConnectiPhone/ConnectiPhone.xcodeproj` after `build-core.sh`. `xcodebuild build -project
 apple/ConnectiPhone/ConnectiPhone.xcodeproj -scheme ConnectiPhone -destination generic/platform=iOS
 CODE_SIGNING_ALLOWED=NO` builds it unsigned; `xcodebuild test` with an iPhone or iPad simulator

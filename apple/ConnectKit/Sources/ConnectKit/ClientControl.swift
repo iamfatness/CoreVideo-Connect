@@ -18,6 +18,10 @@ public protocol ClientControl: AnyObject {
     func audioInterrupted(began: Bool)
     func routeChanged(route: Route, lostPrevious: Bool)
     func leave()
+    /// Probe mode (Task 12): the mic replaced by the probe, `talkChannel` latched; only while live.
+    func probeStart(talkChannel: UInt16?)
+    /// Leaves probe mode (the latch goes, the mic comes back); the run's report, nil when none ran.
+    func probeStop() -> ProbeReport?
 }
 
 extension ConnectClient: ClientControl {}
