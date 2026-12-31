@@ -138,6 +138,7 @@ final class InterruptionTests: XCTestCase {
         rig.audio.start(micPermission: .granted)
         rig.audio.setForeground(false)
         rig.audio.interruptionBegan()
+        rig.log.clear()
         rig.session.failActivations = 1
         rig.audio.interruptionEnded(shouldResume: true)
         XCTAssertEqual(rig.audio.status, .resumeNeeded)
@@ -167,6 +168,7 @@ final class InterruptionTests: XCTestCase {
         rig.audio.start(micPermission: .granted)
         rig.audio.setForeground(false)
         rig.audio.interruptionBegan()
+        rig.log.clear()
         rig.session.failActivations = 1
         rig.audio.setForeground(true)
         XCTAssertEqual(rig.audio.status, .resumeNeeded)
