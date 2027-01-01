@@ -13,7 +13,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-license = "UNLICENSED"
+license = "Elastic-2.0"
 publish = false
 repository = "https://github.com/iamfatness/CoreVideo-Connect"
 
