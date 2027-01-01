@@ -16,6 +16,8 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - Phase 2 plan (connect-core + iPhone, with a dedicated iPad layout in the same app per owner 2026-12-26): `docs/superpowers/plans/2026-12-25-connect-phase2-core-iphone.md`
 - iPhone and iPad panel design (owner-approved mockups, comms-domain check, VoiceOver plan): `docs/design/iphone-panel.md`
 - Owner guide, build, sign and install the iPhone app: `docs/apple/iphone-build-sign-install.md`
+- Product brief (users, rulings, brand commitments): `PRODUCT.md`
+- Desktop panel design, Windows and Mac (owner-approved 2027-01-01 mockups: floating key panel, sizes, pop-ups, tray and menu bar, setup): `docs/design/desktop-panel.md`
 
 ## Layout
 

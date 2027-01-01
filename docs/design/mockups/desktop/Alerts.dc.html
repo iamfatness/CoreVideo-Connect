@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Connect calls, signals and alerts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&amp;family=Barlow+Semi+Condensed:wght@600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.cx{--ground:oklch(15% .025 262);--surface:oklch(19.5% .03 262);--raise:oklch(24% .035 262);--line:oklch(30% .035 262);--ink:oklch(95% .01 255);--ink2:oklch(78% .02 255);--ink3:oklch(68% .025 255);--ok:oklch(78% .15 150);--bad:oklch(72% .17 25);--pgm:oklch(66% .22 27);--pvw:oklch(76% .19 148);--ifb:oklch(76% .14 300);--call:oklch(76% .13 250);--on:oklch(16% .03 262);font:500 14px/1.3 Barlow,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink)}
+.cx *{box-sizing:border-box}
+.cap{font:600 13px/1 Barlow,sans-serif;color:oklch(68% .02 255);letter-spacing:.02em;margin:0 0 10px}
+.toast{width:380px;background:var(--ground);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.55);padding:12px 12px 12px 14px;display:flex;align-items:center;gap:12px}
+.toast .ic{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none}
+.toast .ic svg{width:18px;height:18px}
+.toast .tx{min-width:0;flex:1}
+.toast .h{font:700 17px/1.1 "Barlow Semi Condensed",sans-serif}
+.toast .sub{color:var(--ink2);font-size:13px}
+.btn{height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:600 13px/1 Barlow,sans-serif;display:inline-flex;align-items:center;gap:6px}
+.btn.go{background:var(--call);border-color:var(--call);color:var(--on)}
+.cx kbd{font:600 10px/1 Barlow,sans-serif;color:var(--ink3);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:3px 4px;background:var(--ground)}
+.btn.go kbd{background:transparent;color:var(--on);border-color:color-mix(in oklch,var(--on) 45%,transparent)}
+.win{position:relative;width:392px;background:var(--ground);border-radius:12px;border:1px solid var(--line);box-shadow:0 18px 40px rgba(0,0,0,.55);overflow:hidden}
+.win.pvw::after{content:"";position:absolute;inset:0;border:3px solid var(--pvw);border-radius:12px;pointer-events:none}
+.tb{height:40px;display:flex;align-items:center;gap:8px;padding:0 14px;background:var(--surface);border-bottom:1px solid var(--line)}
+.show{font:700 15px/1 "Barlow Semi Condensed",sans-serif}
+.pvw-t{font:700 12px/1 "Barlow Semi Condensed",sans-serif;letter-spacing:.1em;background:var(--pvw);color:var(--on);padding:4px 7px;border-radius:5px}
+.grow{flex:1}.dot{width:8px;height:8px;border-radius:50%;flex:none}
+.bar{display:flex;align-items:center;gap:10px;padding:10px 14px;font-weight:600;border-bottom:1px solid var(--line);background:color-mix(in oklch,var(--bad) 16%,var(--surface))}
+.bar svg{width:16px;height:16px;color:var(--bad);flex:none}
+.bar .btn{margin-left:auto;height:30px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:10px}
+.k{--c:oklch(76% .15 var(--h));position:relative;height:64px;border-radius:10px;background:var(--surface);border:1px solid var(--line);padding:7px 9px;display:flex;flex-direction:column;justify-content:space-between}
+.k .n{font:700 15px/1.05 "Barlow Semi Condensed",sans-serif;padding-right:34px;white-space:nowrap}
+.k .n::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--c);margin-right:6px;vertical-align:1px}
+.k kbd{position:absolute;right:7px;top:7px}
+.k .s{font-size:12px;color:var(--ink3)}
+.k.sig{background:color-mix(in oklch,var(--c) 30%,var(--surface));border:2px solid var(--c)}
+.k.sig .s{color:var(--ink);font-weight:700;letter-spacing:.06em}
+.k.dim{opacity:.5}
+</style>
+</helmet>
+<div class="cx" style="width: 1100px; height: 640px; background: #0b0d12; padding: 40px; display: flex; gap: 56px">
+
+<div style="display: flex; flex-direction: column; gap: 22px">
+<div>
+<p class="cap">Incoming call</p>
+<div class="toast" style="border-color: var(--call); background: color-mix(in oklch, var(--call) 12%, var(--ground))">
+<span class="ic" style="background: var(--call); color: var(--on)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 3.5h3l1.5 4-2 1.2a9 9 0 0 0 4.8 4.8l1.2-2 4 1.5v3a1.5 1.5 0 0 1-1.5 1.5A13.5 13.5 0 0 1 2.5 5 1.5 1.5 0 0 1 4 3.5z"/></svg></span>
+<span class="tx"><span class="h" style="display: block">Sam Ortiz</span><span class="sub">Stage</span></span>
+<button class="btn">Decline</button><button class="btn go">Answer <kbd>Num 0</kbd></button>
+</div>
+</div>
+<div>
+<p class="cap">Call signal</p>
+<div class="toast" style="border-color: oklch(76% .15 250)">
+<span class="ic" style="background: oklch(76% .15 250); color: var(--on)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3v2M4.5 5.5 6 7M15.5 5.5 14 7M6 16h8M7 16v-4a3 3 0 0 1 6 0v4"/></svg></span>
+<span class="tx"><span class="h" style="display: block">Director</span><span class="sub">Rae Chen</span></span>
+<button class="btn">Reply <kbd>F14</kbd></button>
+</div>
+</div>
+<div>
+<p class="cap">IFB in your ear</p>
+<div class="toast" style="border-color: var(--ifb)">
+<span class="ic" style="background: var(--ifb); color: var(--on)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 11v-1a6 6 0 0 1 12 0v1M4 11h2.5v5H5a1 1 0 0 1-1-1zM16 11h-2.5v5H15a1 1 0 0 0 1-1z"/></svg></span>
+<span class="tx"><span class="h" style="display: block">Jordan Lee</span><span class="sub">Program ducked 12 dB</span></span>
+</div>
+</div>
+<div>
+<p class="cap">Mic turned off by someone else</p>
+<div class="toast" style="border-color: var(--bad)">
+<span class="ic" style="background: var(--bad); color: var(--on)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7.5 5a2.5 2.5 0 0 1 5 0v4M12.3 11A2.5 2.5 0 0 1 7.5 10V8.5M5 9.5a5 5 0 0 0 8.2 3.8M15 9.5a5 5 0 0 1-.3 1.7M10 14.5V17M3 3l14 14"/></svg></span>
+<span class="tx"><span class="h" style="display: block">Mic off</span><span class="sub">Rae Chen</span></span>
+</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 22px">
+<div>
+<p class="cap">Panel · reconnecting, on preview</p>
+<div class="win pvw">
+<div class="tb"><span class="show">Evening Update</span><span class="pvw-t">PREVIEW</span><span class="grow"></span><span class="dot" style="background: var(--bad)"></span></div>
+<div class="bar"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 6.5a9 9 0 0 1 12 0M4.5 9a5.5 5.5 0 0 1 7 0M8 12.5h.01"/></svg>Reconnecting · 3</div>
+<div class="grid">
+<div class="k dim" style="--h:70"><span class="n">Production</span><kbd>F13</kbd><span class="s">80</span></div>
+<div class="k dim" style="--h:250"><span class="n">Director</span><kbd>F14</kbd><span class="s">75</span></div>
+<div class="k dim" style="--h:150"><span class="n">Camera</span><kbd>F15</kbd><span class="s">80</span></div>
+</div>
+</div>
+</div>
+<div>
+<p class="cap">Panel · call signal on Director</p>
+<div class="win">
+<div class="tb"><span class="show">Evening Update</span><span class="grow"></span><span class="dot" style="background: var(--ok)"></span><span style="color: var(--ink3); font-size: 12px">18 ms</span></div>
+<div class="grid">
+<div class="k" style="--h:70"><span class="n">Production</span><kbd>F13</kbd><span class="s">80</span></div>
+<div class="k sig" style="--h:250"><span class="n">Director</span><kbd>F14</kbd><span class="s">SIGNAL</span></div>
+<div class="k" style="--h:150"><span class="n">Camera</span><kbd>F15</kbd><span class="s">80</span></div>
+</div>
+</div>
+</div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1100,"height":640}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
