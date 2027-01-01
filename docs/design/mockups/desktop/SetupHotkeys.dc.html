@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Connect setup, hotkeys</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&amp;family=Barlow+Semi+Condensed:wght@600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.cx{--ground:oklch(15% .025 262);--surface:oklch(19.5% .03 262);--raise:oklch(24% .035 262);--line:oklch(30% .035 262);--ink:oklch(95% .01 255);--ink2:oklch(78% .02 255);--ink3:oklch(68% .025 255);--ok:oklch(78% .15 150);--call:oklch(76% .13 250);--ifb:oklch(76% .14 300);font:500 14px/1.3 Barlow,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+.cx *{box-sizing:border-box}
+.win{width:860px;height:580px;background:var(--ground);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.55);overflow:hidden;display:flex;flex-direction:column}
+.tb{height:40px;flex:none;display:flex;align-items:center;padding:0 14px;background:var(--surface);border-bottom:1px solid var(--line);font:700 15px/1 "Barlow Semi Condensed",sans-serif}
+.body{flex:1;display:flex;min-height:0}
+.nav{width:180px;flex:none;border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;height:36px;padding:0 12px;border-radius:8px;color:var(--ink2);text-decoration:none;font-weight:600}
+.nav a.cur{background:var(--raise);color:var(--ink)}
+.main{flex:1;padding:18px 22px;overflow:hidden}
+h1{margin:0 0 14px;font:700 20px/1 "Barlow Semi Condensed",sans-serif}
+.tbl{display:grid;grid-template-columns:1fr 1fr;column-gap:22px}
+.row{display:flex;align-items:center;gap:10px;height:36px;border-bottom:1px solid color-mix(in oklch,var(--line) 70%,transparent)}
+.row .sw{width:8px;height:8px;border-radius:2px;flex:none}
+.row .nm{font:700 14px/1 "Barlow Semi Condensed",sans-serif}
+.row .no{color:var(--ink3);font-size:12px;width:18px}
+.key{margin-left:auto;min-width:74px;height:26px;padding:0 8px;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;background:var(--surface);color:var(--ink);font:600 12px/1 Barlow,sans-serif;display:inline-flex;align-items:center;justify-content:center}
+.key.rec{border-color:var(--ok);color:var(--ok);background:color-mix(in oklch,var(--ok) 12%,var(--surface))}
+h2{margin:18px 0 6px;font:700 13px/1 "Barlow Semi Condensed",sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
+</style>
+</helmet>
+<div class="cx" style="width: 900px; height: 620px; background: #0b0d12; display: grid; place-items: center">
+<div class="win">
+<div class="tb">Setup</div>
+<div class="body">
+<nav class="nav"><a href="#">Show</a><a href="#">Audio</a><a href="#" class="cur">Hotkeys</a><a href="#">Tally bridge</a><a href="#">Account</a></nav>
+<div class="main">
+<h1>Hotkeys</h1>
+<div class="tbl">
+<div class="row"><span class="no">1</span><span class="sw" style="background: oklch(76% .15 70)"></span><span class="nm">Production</span><button class="key">F13</button></div>
+<div class="row"><span class="no">7</span><span class="sw" style="background: oklch(76% .15 330)"></span><span class="nm">Talent</span><button class="key">F19</button></div>
+<div class="row"><span class="no">2</span><span class="sw" style="background: oklch(76% .15 250)"></span><span class="nm">Director</span><button class="key">F14</button></div>
+<div class="row"><span class="no">8</span><span class="sw" style="background: oklch(76% .15 280)"></span><span class="nm">Replay</span><button class="key">F20</button></div>
+<div class="row"><span class="no">3</span><span class="sw" style="background: oklch(76% .15 150)"></span><span class="nm">Camera</span><button class="key">F15</button></div>
+<div class="row"><span class="no">9</span><span class="sw" style="background: oklch(76% .15 80)"></span><span class="nm">Lighting</span><button class="key">F21</button></div>
+<div class="row"><span class="no">4</span><span class="sw" style="background: oklch(76% .15 110)"></span><span class="nm">Audio</span><button class="key rec">Press a key</button></div>
+<div class="row"><span class="no">10</span><span class="sw" style="background: oklch(76% .15 220)"></span><span class="nm">Playback</span><button class="key">F22</button></div>
+<div class="row"><span class="no">5</span><span class="sw" style="background: oklch(76% .15 190)"></span><span class="nm">Graphics</span><button class="key">F17</button></div>
+<div class="row"><span class="no">11</span><span class="sw" style="background: oklch(76% .15 130)"></span><span class="nm">Engineering</span><button class="key">F23</button></div>
+<div class="row"><span class="no">6</span><span class="sw" style="background: oklch(76% .15 40)"></span><span class="nm">Stage</span><button class="key">F18</button></div>
+<div class="row"><span class="no">12</span><span class="sw" style="background: oklch(76% .15 350)"></span><span class="nm">Floor</span><button class="key">F24</button></div>
+</div>
+<h2>Keys</h2>
+<div class="tbl">
+<div class="row"><span class="sw" style="background: var(--call)"></span><span class="nm">Call talk</span><button class="key">Num 0</button></div>
+<div class="row"><span class="sw" style="background: var(--ink3)"></span><span class="nm">All talk</span><button class="key">Num +</button></div>
+<div class="row"><span class="sw" style="background: var(--ifb)"></span><span class="nm">IFB</span><button class="key">Num 1</button></div>
+<div class="row"><span class="sw" style="background: var(--ink3)"></span><span class="nm">All off</span><button class="key">Pause</button></div>
+<div class="row"><span class="sw" style="background: var(--ink3)"></span><span class="nm">Reply</span><button class="key">Num .</button></div>
+<div class="row"><span class="sw" style="background: var(--ink3)"></span><span class="nm">Show panel</span><button class="key">Ctrl+Shift+C</button></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":620}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

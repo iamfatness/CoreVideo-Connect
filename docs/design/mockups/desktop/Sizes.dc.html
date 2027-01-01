@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Connect panel sizes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&amp;family=Barlow+Semi+Condensed:wght@600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.cx{--ground:oklch(15% .025 262);--surface:oklch(19.5% .03 262);--raise:oklch(24% .035 262);--line:oklch(30% .035 262);--ink:oklch(95% .01 255);--ink2:oklch(78% .02 255);--ink3:oklch(68% .025 255);--ok:oklch(78% .15 150);--pgm:oklch(66% .22 27);--ifb:oklch(76% .14 300);--call:oklch(76% .13 250);--on:oklch(16% .03 262);font:500 14px/1.3 Barlow,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink)}
+.cx *{box-sizing:border-box}
+.cap{font:600 13px/1 Barlow,sans-serif;color:oklch(62% .02 255);letter-spacing:.02em;margin:0 0 12px}
+.win{position:relative;background:var(--ground);border-radius:12px;border:1px solid var(--line);box-shadow:0 18px 40px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.4);overflow:hidden}
+.win.air::after{content:"";position:absolute;inset:0;border:3px solid var(--pgm);border-radius:12px;pointer-events:none}
+.tb{height:40px;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px;background:var(--surface);border-bottom:1px solid var(--line)}
+.show{font:700 15px/1 "Barlow Semi Condensed",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.air-t{font:700 12px/1 "Barlow Semi Condensed",sans-serif;letter-spacing:.1em;background:var(--pgm);color:var(--on);padding:4px 7px;border-radius:5px;flex:none}
+.grow{flex:1}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.ms{color:var(--ink3);font-size:12px;white-space:nowrap}
+.ib{width:30px;height:30px;border:0;border-radius:6px;background:transparent;color:var(--ink3);display:grid;place-items:center;padding:0;flex:none}
+.ib svg{width:15px;height:15px}
+.meter{width:60px;height:5px;border-radius:3px;background:var(--line);overflow:hidden;flex:none}.meter i{display:block;height:100%;background:var(--ok)}
+.mic{display:flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-bottom:1px solid var(--line);color:var(--ink2);font-size:12px}
+.grid{display:grid;gap:8px;padding:10px}
+.k{--c:oklch(76% .15 var(--h));position:relative;height:64px;border-radius:10px;background:var(--surface);border:1px solid var(--line);padding:7px 9px;display:flex;flex-direction:column;justify-content:space-between;text-align:left;color:var(--ink);font:inherit}
+.k .n{font:700 15px/1.05 "Barlow Semi Condensed",sans-serif;padding-right:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.k .n::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--c);margin-right:6px;vertical-align:1px}
+.cx kbd{font:600 10px/1 Barlow,sans-serif;color:var(--ink3);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:3px 4px;background:var(--ground)}
+.k kbd{position:absolute;right:7px;top:7px}
+.k .s{font-size:12px;color:var(--ink3);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.lv{flex:1;height:4px;border-radius:2px;background:var(--line);overflow:hidden}.lv i{display:block;height:100%;background:var(--ink3)}
+.k.talk{background:var(--c);border-color:var(--c);color:var(--on)}
+.k.talk .n::before{background:var(--on)}.k.talk .s{color:var(--on);font-weight:700;letter-spacing:.06em}
+.k.talk kbd{background:transparent;border-color:color-mix(in oklch,var(--on) 45%,transparent);color:var(--on)}
+.k.talk .lv{background:color-mix(in oklch,var(--on) 25%,transparent)}.k.talk .lv i{background:var(--on)}
+.k.hear{border-color:var(--c);box-shadow:0 0 0 1px var(--c),0 0 16px -4px var(--c)}.k.hear .s{color:var(--c);font-weight:600}
+.k.off{opacity:.55}
+.f{height:48px;border-radius:10px;border:1px solid var(--line);background:var(--surface);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--ink2);font:inherit;text-align:left}
+.f b{font:700 14px/1 "Barlow Semi Condensed",sans-serif;color:var(--ink);white-space:nowrap}
+.f .t{font:700 11px/1 Barlow,sans-serif;letter-spacing:.08em}
+.f kbd{margin-left:auto}
+.f.ifb{border-color:var(--ifb)}.f.ifb .t{color:var(--ifb)}
+.f.call{border-color:var(--call);background:color-mix(in oklch,var(--call) 14%,var(--surface))}.f.call .t{color:var(--call)}
+.lite{display:flex;align-items:center;gap:10px;height:44px;padding:0 6px 0 12px;border-radius:22px}
+.lite .sw{width:10px;height:10px;border-radius:3px;flex:none}
+.lite b{font:700 15px/1 "Barlow Semi Condensed",sans-serif;white-space:nowrap}
+.lite .q{color:var(--ink3);font-size:13px}
+</style>
+</helmet>
+<div class="cx" style="width: 1480px; height: 700px; background: #0b0d12; padding: 40px; display: flex; gap: 48px; align-items: flex-start">
+
+<div>
+<p class="cap">Column · 2 × 6</p>
+<div class="win air" style="width: 268px">
+<div class="tb"><span class="show">Evening Update</span><span class="air-t">ON AIR</span><span class="grow"></span>
+<button class="ib" aria-label="Setup"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg></button></div>
+<div class="mic"><span>Mic</span><span class="meter"><i style="width: 62%"></i></span><span class="grow"></span><span class="dot"></span><span class="ms">18 ms</span></div>
+<div class="grid" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+<button class="k talk" style="--h:70"><span class="n">Production</span><kbd>F13</kbd><span class="s">TALK<span class="lv"><i style="width: 80%"></i></span></span></button>
+<button class="k hear" style="--h:250"><span class="n">Director</span><kbd>F14</kbd><span class="s">Rae Chen</span></button>
+<button class="k" style="--h:150"><span class="n">Camera</span><kbd>F15</kbd><span class="s">80<span class="lv"><i style="width: 80%"></i></span></span></button>
+<button class="k" style="--h:110"><span class="n">Audio</span><kbd>F16</kbd><span class="s">70<span class="lv"><i style="width: 70%"></i></span></span></button>
+<button class="k hear" style="--h:190"><span class="n">Graphics</span><kbd>F17</kbd><span class="s">Ana Ruiz</span></button>
+<button class="k" style="--h:40"><span class="n">Stage</span><kbd>F18</kbd><span class="s">80<span class="lv"><i style="width: 80%"></i></span></span></button>
+<button class="k" style="--h:330"><span class="n">Talent</span><kbd>F19</kbd><span class="s">65<span class="lv"><i style="width: 65%"></i></span></span></button>
+<button class="k off" style="--h:280"><span class="n">Replay</span><kbd>F20</kbd><span class="s">Off</span></button>
+<button class="k" style="--h:80"><span class="n">Lighting</span><kbd>F21</kbd><span class="s">50<span class="lv"><i style="width: 50%"></i></span></span></button>
+<button class="k" style="--h:220"><span class="n">Playback</span><kbd>F22</kbd><span class="s">70<span class="lv"><i style="width: 70%"></i></span></span></button>
+<button class="k off" style="--h:130"><span class="n">Engineering</span><kbd>F23</kbd><span class="s">Off</span></button>
+<button class="k" style="--h:350"><span class="n">Floor</span><kbd>F24</kbd><span class="s">80<span class="lv"><i style="width: 80%"></i></span></span></button>
+</div>
+<div style="display: grid; gap: 8px; padding: 0 10px 10px">
+<button class="f ifb"><span class="t">IFB</span><b>Maya Okafor</b><kbd>Num 1</kbd></button>
+<button class="f call"><span class="t">CALL</span><b>Sam Ortiz</b><kbd>Num 0</kbd></button>
+</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 48px">
+<div>
+<p class="cap">Row · 6 × 2</p>
+<div class="win" style="width: 1040px">
+<div class="tb"><span class="show">Evening Update</span><span class="grow"></span><span style="color: var(--ink2); font-size: 12px">Mic</span><span class="meter"><i style="width: 40%"></i></span><span class="dot"></span><span class="ms">18 ms</span>
+<button class="ib" aria-label="Setup"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg></button></div>
+<div style="display: flex">
+<div class="grid" style="grid-template-columns: repeat(6, minmax(0, 1fr)); flex: 1">
+<button class="k" style="--h:70"><span class="n">Production</span><kbd>F13</kbd><span class="s">80<span class="lv"><i style="width: 80%"></i></span></span></button>
+<button class="k hear" style="--h:250"><span class="n">Director</span><kbd>F14</kbd><span class="s">Rae Chen</span></button>
+<button class="k" style="--h:150"><span class="n">Camera</span><kbd>F15</kbd><span class="s">80<span class="lv"><i style="width: 80%"></i></span></span></button>
+<button class="k" style="--h:110"><span class="n">Audio</span><kbd>F16</kbd><span class="s">70<span class="lv"><i style="width: 70%"></i></span></span></button>
+<button class="k" style="--h:190"><span class="n">Graphics</span><kbd>F17</kbd><span class="s">60<span class="lv"><i style="width: 60%"></i></span></span></button>
+<button class="k" style="--h:40"><span class="n">Stage</span><kbd>F18</kbd><span class="s">80<span class="lv"><i style="width: 80%"></i></span></span></button>
+<button class="k" style="--h:330"><span class="n">Talent</span><kbd>F19</kbd><span class="s">65<span class="lv"><i style="width: 65%"></i></span></span></button>
+<button class="k off" style="--h:280"><span class="n">Replay</span><kbd>F20</kbd><span class="s">Off</span></button>
+<button class="k" style="--h:80"><span class="n">Lighting</span><kbd>F21</kbd><span class="s">50<span class="lv"><i style="width: 50%"></i></span></span></button>
+<button class="k" style="--h:220"><span class="n">Playback</span><kbd>F22</kbd><span class="s">70<span class="lv"><i style="width: 70%"></i></span></span></button>
+<button class="k off" style="--h:130"><span class="n">Engineering</span><kbd>F23</kbd><span class="s">Off</span></button>
+<button class="k" style="--h:350"><span class="n">Floor</span><kbd>F24</kbd><span class="s">80<span class="lv"><i style="width: 80%"></i></span></span></button>
+</div>
+<div style="width: 190px; display: grid; gap: 8px; padding: 10px 10px 10px 0; align-content: start">
+<button class="f ifb" style="height: 64px"><span class="t">IFB</span><b>Maya Okafor</b></button>
+<button class="f" style="height: 64px"><span class="t" style="color: var(--call)">CALL</span><b style="color: var(--ink2)">Crew</b></button>
+</div>
+</div>
+</div>
+</div>
+
+<div style="display: flex; gap: 48px">
+<div>
+<p class="cap">Talk light · on air, talking</p>
+<div class="win air lite" style="width: 320px">
+<span class="air-t">ON AIR</span><span class="sw" style="background: oklch(76% .15 70)"></span><b>Production</b><span class="grow"></span><span class="meter" style="width: 44px"><i style="width: 62%"></i></span>
+<button class="ib" aria-label="Open panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg></button>
+</div>
+</div>
+<div>
+<p class="cap">Talk light · off air, Director talking</p>
+<div class="win lite" style="width: 320px">
+<span class="dot"></span><span class="sw" style="background: oklch(76% .15 250)"></span><b>Director</b><span class="q">Rae Chen</span><span class="grow"></span>
+<button class="ib" aria-label="Open panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg></button>
+</div>
+</div>
+<div>
+<p class="cap">Talk light · idle</p>
+<div class="win lite" style="width: 220px">
+<span class="dot"></span><b>Evening Update</b><span class="grow"></span>
+<button class="ib" aria-label="Open panel"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg></button>
+</div>
+</div>
+</div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1480,"height":700}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
