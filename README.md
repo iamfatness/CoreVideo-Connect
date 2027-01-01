@@ -85,3 +85,12 @@ every other macOS job (simulator tests included) is advisory.
 
 After changing a `connect-proto` type, regenerate the committed TypeScript bindings in
 `web/src/protocol/` with `cargo test -p connect-proto --features export-ts`.
+
+## Licence
+
+Copyright 2026-2027 John Wallace.
+
+The source is published under the [Elastic License 2.0](LICENSE). You may use, copy, change and
+share it, with three limits: you may not offer it to others as a hosted or managed service; you may
+not move, change, disable or get around its licence keys or licence checks; and you may not remove
+or hide licensing, copyright or other notices. Third-party components keep their own licences.
