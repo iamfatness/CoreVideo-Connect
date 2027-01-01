@@ -1,6 +1,6 @@
 # CoreVideo Connect: production intercom for web, iPhone, Mac and Windows
 
-Status: **approved by the owner 2026-12-19; cloud capacity amended at the owner's request 2026-12-22; LAN latency target amended 2026-12-23 after the latency spike; iPhone, TURN and client jitter amended 2026-12-25 (owner, phase 2 plan)**.
+Status: **approved by the owner 2026-12-19; cloud capacity amended at the owner's request 2026-12-22; LAN latency target amended 2026-12-23 after the latency spike; iPhone, TURN and client jitter amended 2026-12-25 (owner, phase 2 plan); phase order, desktop ASIO and desktop feed publishing amended 2027-01-01 (owner, phase 4 plan)**.
 Decisions marked **(owner)** were made by the owner in conversation; decisions marked **(call)** were
 made by the designer and can be overruled.
 
@@ -338,7 +338,9 @@ Model (stored per show in the Connect Worker):
 - **Mac (SwiftUI, macOS 14+, Apple Silicon only (owner 2026-12-25); mostly shared with iPhone).** Menu-bar presence, global PTT hotkeys,
   separate input/output device choice, float-on-top mini panel, tally bridge.
 - **Windows (WinUI 3, Windows 10 22H2+, call; matches CVP).** Global PTT hotkeys that work while CVP or
-  OBS has focus, WASAPI device choice, tray presence, mini panel, tally bridge.
+  OBS has focus, WASAPI device choice, tray presence, mini panel, tally bridge. **Owner 2027-01-01:** also an
+  ASIO device path (pro interfaces, Dante Virtual Soundcard) and feed publishing (a program feed from an
+  input device or a loopback of an output device).
 
 ## 9. Local box and the cloud link
 
@@ -440,8 +442,8 @@ task follows the platform spec section 12.1 table.
 | 0 | Latency spike (full budget measured, browser and native), repo, protocol, `connect-server` mixer (party lines, private calls), web client, Connect Worker, platform sign-in and guest links, CI isolation and latency harness, capacity manager (placement, automatic start/stop and launch of AWS nodes), measured node capacity | Two browsers talk on two channels with isolation proven and latency measured on a cloud node; a full node causes a second to launch and idle nodes stop, with no session cut |
 | 1 | Feeds, IFB, tally (CVP via tally service), admin page, roles, call signal, reply key, remote mic kill, all-talk, Servers page in manage.corevideo.io | A CVP show's producer IFBs talent while tally shows on air; the owner runs the fleet from the Servers page |
 | 2 | `connect-core` + iPhone | iPhone member with headset meets latency target, keeps working with the screen off |
-| 3 | Mac | Global PTT hotkey, device choice, tally bridge (ATEM/vMix/OBS) |
-| 4 | Windows | Same as Mac, PTT works while CVP has focus |
+| 3 | Mac (runs after phase 4: owner 2027-01-01, Windows first) | Global PTT hotkey, device choice, tally bridge (ATEM/vMix/OBS) |
+| 4 | Windows (runs before phase 3, owner 2027-01-01) | Same as Mac, PTT works while CVP has focus; ASIO devices and feed publishing from the desktop (owner 2027-01-01) |
 | 4a | Customer AWS accounts (section 5, "Customer AWS accounts"): CloudFormation quick-create stack, cross-account role with external ID, node image sharing, per-account capacity manager, Manage connect/disconnect | An org connects its own AWS account from Manage, a show starts a node in that account and nowhere else, and deleting the stack stops new starts without cutting a live show |
 | 5 | Local box (Windows, Mac), hardware ports, offline joins, cloud link (everything crosses), failover | Venue show with a 4-wire port and Dante, linked to a remote producer who IFBs venue talent; survives an internet pull (new crew still join) and a box kill (clients fail over) |
 | 6 | Seats, event pass, Stripe, security review, website, first customer release | Section 12 gates pass on all clients |

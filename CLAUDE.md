@@ -17,6 +17,7 @@ Intercom replacement. For talkback to people inside a Zoom meeting, see ZComms, 
 - iPhone and iPad panel design (owner-approved mockups, comms-domain check, VoiceOver plan): `docs/design/iphone-panel.md`
 - Owner guide, build, sign and install the iPhone app: `docs/apple/iphone-build-sign-install.md`
 - Product brief (users, rulings, brand commitments): `PRODUCT.md`
+- Phase 4 plan (Windows desktop app: connect-desk, WASAPI and ASIO, APM, raw-input PTT, WinUI 3, feed publishing, tally bridge): `docs/superpowers/plans/2027-01-01-connect-phase4-windows.md`
 - Desktop panel design, Windows and Mac (owner-approved 2027-01-01 mockups: floating key panel, sizes, pop-ups, tray and menu bar, setup): `docs/design/desktop-panel.md`
 
 ## Layout
